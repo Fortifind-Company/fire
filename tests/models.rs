@@ -56,6 +56,11 @@ const HABITS: &[(&str, &str, &str)] = &[
     ("let a: int? = some(1)\nprint(a + 1)", "?? default", "let a: int? = some(1)\nif (a ?? 0) + 1 == 2 { print(\"ok\") }"),
     ("if 1 > 0:\n    print(1)", "without `:`", "if 1 > 0 { print(\"ok\") }"),
     ("let mut xs = [:]\nxs.push(1)", "an empty list is `let mut xs: [int] = []`", "let mut xs: [int] = []\nxs.push(1)\nif xs == [1] { print(\"ok\") }"),
+    ("let m = [\"b\": 1, \"a\": 2]\nfor k, v in m.sort_by(x => x.0) { }", "there are no tuples", "let m = [\"k\": 1, \"o\": 2]\nfor key, value in m { if value == 2 { print(key + \"k\") } }"),
+    ("let m = [\"b\": 1]\nprint(m.sort())", "map.keys().sort_by(key => map[key])", "let map = [\"k\": 2, \"o\": 1]\nprint(map.keys().sort_by(key => map[key]).join(\"\"))"),
+    ("let m = [\"b\": 1]\nprint(m.map(x => x))", "map.values()", "let map = [\"b\": 1]\nfor key, value in map { if map.values() == [value] && map.keys() == [key] { print(\"ok\") } }"),
+    ("let xs = [0; 5]", "range(0, 5).map(i => 0)", "if range(0, 5).map(i => 0) == [0, 0, 0, 0, 0] { print(\"ok\") }"),
+    ("let xs: [int; 2] = [1, 2]", "write `[int]`", "let xs: [int] = [1, 2]\nif xs.len() == 2 { print(\"ok\") }"),
     ("let xs: [int] = [:]", "an empty list is `[]`", "let xs: [int] = []\nif xs.len() == 0 { print(\"ok\") }"),
     ("let m: [str: int] = []", "an empty map is `[:]`", "let m: [str: int] = [:]\nif m.len() == 0 { print(\"ok\") }"),
     ("let n = 3\nprint(n.to_int())", "already `int`; leave `.to_int()` out", "let n = 3\nif n == 3 { print(\"ok\") }"),
@@ -142,6 +147,8 @@ fn main() {
         if i { print("a" - 1) }
     }
     print(sorted[0].name)
+    let sum = 0.0
+    for i in 0..3 { sum += i * 2 }
 }
 "#;
     let (_, _, err) = on("check", code);
@@ -154,6 +161,8 @@ fn main() {
         "error: `[str]` has no field `length`",
         "error: `int` has no method `foo`",
         "error: expected `bool`, found `int`",
+        "error: `sum` can't be changed",
+        "error: can't use `+` on `float` and `int`",
     ];
     assert_eq!(found, want, "{err}");
 }

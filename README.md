@@ -48,7 +48,7 @@ bin\fire mcp                           # how to connect AI apps
 | Apps for others | `fire build <file>` makes one `.exe` with everything in it. The text of the program is inside and can be read, so keep no secrets in it |
 | Let AI models write Fire | `fire mcp` for apps such as Claude, Codex, Gemini CLI and Cursor, and [SDKs for Python and JavaScript](sdk/README.md) that work with every model, also small ones that can't use tools |
 
-[GUIDE.md](GUIDE.md) explains the language. It is written for AI models: the first two pages are enough for most programs, and the rest is there to look up. When code has a habit from Python, JavaScript, Rust, Go or Java in it, the error says what to write instead.
+[GUIDE.md](GUIDE.md) explains the language. It is written for AI models: the first two pages are enough for most programs, and the rest is there to look up. When code has a habit from Python, JavaScript, Rust, Go or Java in it, the error says what to write instead, and `fire check` shows all mistakes at once.
 
 ## The language
 
@@ -67,7 +67,7 @@ bin\fire mcp                           # how to connect AI apps
 | Generics | `struct Stack<T> { items: [T] }`, `fn last<T>(xs: [T]) -> T? { ... }`. `<T: Ord>` allows `<` and sorting, `<T: Num>` allows arithmetic too, `<T: Json>` allows `from_json` |
 | Branches | `if a { 1 } else { 2 }`, `match s { .Circle(r) => r, .Empty => 0.0 }` |
 | Loops | `while c { }`, `for i in 0..10 { }`, `for x in xs { }`, `for i, x in xs { }`, `for key, value in m { }`, `break`, `continue` |
-| Optional values | `some(1)`, `none`, `value ?? default`, `value?` to return early with `none` |
+| Optional values | `some(1)`, `none`, `value ?? default` (before comparisons: `x ?? 0 == 2` is `(x ?? 0) == 2`), `value?` to return early with `none` |
 | Errors | `Result<int, str>` is `.Ok(1)` or `.Err("why")`. `value?` returns early with the error |
 | Services | `service`, `layer`, `needs { }`, `provide { } { }` |
 | Tests | `test "name" { assert a == b }` |

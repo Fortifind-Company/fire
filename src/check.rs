@@ -975,6 +975,18 @@ impl Frame {
     fn find(&self, name: &str) -> Option<&Var> {
         self.scopes.iter().rev().flat_map(|s| s.iter().rev()).find(|v| v.name == name)
     }
+
+    /// After the mistake `told` that a variable can't be changed, goes on as if it could.
+    fn make_mutable(&mut self, name: &str, told: &str) -> bool {
+        let mut vars = self.scopes.iter_mut().rev().flat_map(|s| s.iter_mut().rev());
+        match vars.find(|v| v.name == name) {
+            Some(v) if !v.mutable && told == format!("`{name}` can't be changed") => {
+                v.mutable = true;
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 impl<'a> Cx<'a> {
@@ -1354,6 +1366,7 @@ impl<'a> Cx<'a> {
     fn after_mistake(&mut self, s: &Stmt, mut d: Diag, errs: &mut Vec<Diag>) {
         let more = std::mem::take(&mut d.more);
         let from_block = d.kept;
+        let told = d.msg.clone();
         if !d.kept {
             let follows = self.failed && (self.uses_broken || d.msg == UNKNOWN_TYPE);
             // Such as a variable that is missing in several lines.
@@ -1368,6 +1381,12 @@ impl<'a> Cx<'a> {
                 Some(ty) => drop(self.declare(&l.name.text, ty, l.mutable)),
                 None => self.declare_broken(&l.name, l.mutable),
             },
+            // The line can have more mistakes than this one.
+            Stmt::Assign { target: Expr { kind: ExprKind::Name(n), .. }, .. } if self.f.make_mutable(n, &told) => {
+                if let Err(d) = self.stmt(s) {
+                    self.after_mistake(s, d, errs);
+                }
+            }
             // The mistake was before the body, so the body is still to be checked.
             Stmt::For { var, second, body, .. } if !from_block => {
                 let before = self.place_now();
@@ -2315,6 +2334,12 @@ impl<'a> Cx<'a> {
                             (Type::Str, "join") => Some("write `list.join(\", \")`: the list comes first".to_string()),
                             (Type::Map(..), "push" | "append" | "add" | "push_back" | "pop") => {
                                 Some("this is a map; an empty list is `let mut xs: [int] = []`, and `[:]` is an empty map".to_string())
+                            }
+                            (Type::Map(..), "sort" | "sorted" | "sort_by") => Some(
+                                "a map is already in the order of its keys: `for key, value in map { ... }`; by value it is `map.keys().sort_by(key => map[key])`".to_string(),
+                            ),
+                            (Type::Map(..), "map" | "filter" | "fold" | "any" | "all" | "find" | "forEach" | "for_each" | "each") => {
+                                Some("go through it with `for key, value in map { ... }`, or use the lists `map.keys()` and `map.values()`".to_string())
                             }
                             (Type::Int, "to_int") | (Type::Float, "to_float") => {
                                 Some(format!("it is already `{}`; leave `.{}()` out", self.show(t), m.text))
