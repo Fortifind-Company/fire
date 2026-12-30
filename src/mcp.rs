@@ -91,7 +91,7 @@ pub fn serve(args: &[&str]) -> ExitCode {
         }
     };
     if let Err(name) = allowed(&allow) {
-        eprintln!("error: `{name}` isn't a service that can be allowed\n  help: these are: Fs, Env, Http, Server");
+        eprintln!("error: `{name}` isn't a service that can be allowed\n  help: these are: Fs, Env, Http, Server, Window");
         return ExitCode::from(2);
     }
     if std::io::stdin().is_terminal() {

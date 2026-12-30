@@ -1,11 +1,11 @@
 //! Checks names, types and services, and lowers the syntax tree to `ir`.
 
 use crate::ast::*;
-use crate::diag::{habit, method_habit, type_habit, Diag, Res, Span};
+use crate::diag::{habit, method_habit, type_habit, Diag, Res, Span, BUILT_IN};
 use crate::exhaustive;
 use crate::gen::Gen;
 use crate::json::{Shape, JSON};
-use crate::ir::{self, Builtin, Kind, Loc, Method, Node, Pat, Place, Program, Repr, Step, TypeId};
+use crate::ir::{self, Builtin, Kind, Loc, Math, Method, Node, Pat, Place, Program, Repr, Step, TypeId};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -90,17 +90,20 @@ enum Limit {
     Ord,
     /// Can be calculated with: int and float.
     Num,
+    /// Can be read from JSON. A function with this limit gets the form of the type as a hidden
+    /// parameter, which is a number for the VM.
+    Json,
 }
 
 type Limits = Rc<Vec<Option<Limit>>>;
 
 /// The prelude is always the first file.
 const PRELUDE: u32 = 0;
-/// In place of a file number, for the public names of the prelude.
+/// In place of a file number, for the public names of the prelude and other built-in files.
 const LIBRARY: Option<u32> = Some(u32::MAX);
 
 /// Declared names. A private one is only found from its own file, where it wins over a public one.
-/// Names of the prelude come last, so programs can use them for something else.
+/// Names of built-in files come last, so programs can use them for something else.
 struct Table<V> {
     /// The file is set for private names.
     map: HashMap<(String, Option<u32>), V>,
@@ -119,7 +122,7 @@ impl<V> Table<V> {
     fn insert(&mut self, n: &Name, v: V) -> bool {
         let place = match (n.private, n.span.src) {
             (true, file) => Some(file),
-            (false, PRELUDE) => LIBRARY,
+            (false, file) if file < BUILT_IN => LIBRARY,
             _ => None,
         };
         self.seen.insert((n.text.clone(), n.span.src)) && self.map.insert((n.text.clone(), place), v).is_none()
@@ -127,7 +130,7 @@ impl<V> Table<V> {
 
     fn get(&self, n: &str, at: Span) -> Option<&V> {
         let places = match at.src {
-            PRELUDE => [Some(PRELUDE), LIBRARY, LIBRARY],
+            file if file < BUILT_IN => [Some(file), LIBRARY, LIBRARY],
             file => [Some(file), None, LIBRARY],
         };
         places.iter().find_map(|p| self.map.get(&(n.to_string(), *p)))
@@ -147,7 +150,7 @@ impl<V> Table<V> {
 
     /// An error for a name that wasn't found. `more` are other names that would work.
     fn unknown(&self, span: Span, what: &str, n: &str, more: &[&str]) -> Diag {
-        if self.map.keys().any(|(name, f)| name == n && *f != Some(PRELUDE)) {
+        if self.map.keys().any(|(name, f)| name == n && f.is_some_and(|f| f >= BUILT_IN)) {
             return Diag::new(span, format!("`{n}` is private to another file")).help("remove `private` there to share it");
         }
         unknown(span, what, n, self.names(span).chain(more.iter().copied()))
@@ -207,17 +210,22 @@ pub struct Var {
     pub loc: Loc,
 }
 
-const BUILTIN_FNS: &[&str] = &["print", "panic", "str", "parse_int", "parse_float", "some", "to_json", "from_json", "url_encode", "url_decode"];
+const BUILTIN_FNS: &[&str] = &[
+    "print", "panic", "str", "parse_int", "parse_float", "some", "to_json", "from_json", "url_encode", "url_decode",
+    "base64_encode", "base64_decode", "to_png", "integrity",
+];
 const BUILTIN_TYPES: &[&str] = &["int", "float", "bool", "str"];
 
 /// How many services `fire run` provides, counted from the top of the prelude.
-pub const REAL_SERVICES: usize = 7;
-pub const REAL_NAMES: [&str; REAL_SERVICES] = ["Console", "Fs", "Clock", "Random", "Env", "Http", "Server"];
+pub const REAL_SERVICES: usize = 8;
+pub const REAL_NAMES: [&str; REAL_SERVICES] = ["Console", "Fs", "Clock", "Random", "Env", "Http", "Server", "Window"];
 /// `Console`, `Clock` and `Random` can do no harm. One bit for each service.
 pub const ALWAYS_SAFE: u32 = 0b1101;
 
 /// `Result` is the first enum of the prelude.
 const RESULT: usize = 0;
+/// `Picture` is the third struct.
+const PICTURE: usize = 2;
 
 /// Checks a whole program. On failure it reports the first error in each item.
 pub fn check(items: &[Item]) -> Result<(Program, Defs), Vec<Diag>> {
@@ -333,6 +341,8 @@ fn generator(defs: &Defs, ty: &Type, path: &mut Vec<Type>) -> Result<Option<Gen>
 #[derive(Default)]
 struct Shapes {
     out: Vec<Shape>,
+    /// Type parameters whose shapes the function receives.
+    params: Vec<Rc<str>>,
     /// Types that contain themselves point back to their own position.
     known: Vec<(Type, usize)>,
 }
@@ -389,7 +399,7 @@ impl Shapes {
             Type::Fn(..) => return Err(NoShape::Fn),
             Type::Var(_) | Type::Param(_) if writing => Shape::Unit,
             Type::Var(_) => return Err(NoShape::Unknown),
-            Type::Param(_) => return Err(NoShape::Param),
+            Type::Param(n) => Shape::Param(self.params.iter().position(|p| p == n).ok_or(NoShape::Param)?),
         };
         self.out[at] = shape;
         Ok(at)
@@ -420,6 +430,10 @@ fn check_fn(defs: &Defs, f: &FnDecl, sig: &Sig, outer: &[Var], avail: &[usize]) 
     for (name, ty) in &sig.params {
         cx.declare(name, ty.clone(), false);
     }
+    let hidden = cx.json_params();
+    for name in &hidden {
+        cx.declare(&shape_var(name), Type::Int, false);
+    }
     let (body, ty) = cx.block(&f.body, Some(&sig.ret))?;
     if !cx.unify(&sig.ret, &ty) {
         // Point at the value if there is one, otherwise at the name.
@@ -440,7 +454,7 @@ fn check_fn(defs: &Defs, f: &FnDecl, sig: &Sig, outer: &[Var], avail: &[usize]) 
             },
         });
     }
-    let func = cx.func(&sig.name, sig.params.len(), body, &sig.ret);
+    let func = cx.func(&sig.name, sig.params.len() + hidden.len(), body, &sig.ret);
     cx.finish()?;
     Ok(func)
 }
@@ -554,7 +568,7 @@ fn methods_of(t: &Type) -> &'static str {
         Type::List(_) => "len push pop contains join reverse sort slice min max map filter fold any all find sort_by",
         Type::Map(..) => "len has get remove keys values",
         Type::Int => "to_float abs",
-        Type::Float => "to_int sqrt floor round abs",
+        Type::Float => "to_int sqrt pow exp ln sin cos tan asin acos atan atan2 tanh floor ceil round abs",
         _ => "",
     }
 }
@@ -716,10 +730,11 @@ impl Defs {
                 None => None,
                 Some("Ord") => Some(Limit::Ord),
                 Some("Num") => Some(Limit::Num),
+                Some("Json") => Some(Limit::Json),
                 Some(t) => {
                     let span = l.as_ref().map_or(s.name.span, |l| l.span);
                     return Err(Diag::new(span, format!("unknown limit `{t}`"))
-                        .help("use `Ord` for values you can compare, or `Num` for numbers"));
+                        .help("use `Ord` for values you can compare, `Num` for numbers, or `Json` for `from_json`"));
                 }
             });
         }
@@ -858,6 +873,11 @@ struct Cx<'a> {
 
 type Typed = (Node, Type);
 
+/// The variable with the shape of a type parameter. Programs can't have a name like this.
+fn shape_var(name: &str) -> String {
+    format!("shape of {name}")
+}
+
 fn node(kind: Kind, span: Span) -> Node {
     Node { kind, span, ty: 0 }
 }
@@ -903,12 +923,35 @@ impl<'a> Cx<'a> {
     fn instantiate(&self, sig: &Sig, span: Span) -> Rc<Vec<Type>> {
         let args = self.fresh_args(&sig.tparams);
         for ((name, limit), t) in sig.tparams.iter().zip(sig.limits.iter()).zip(args.iter()) {
-            if let Some(l) = limit {
+            if let Some(l) = limit.filter(|l| *l != Limit::Json) {
                 let text = format!("`{}` needs `{name}: {l:?}`", sig.name);
-                self.pending.borrow_mut().push((t.clone(), *l, span, text));
+                self.pending.borrow_mut().push((t.clone(), l, span, text));
             }
         }
         args
+    }
+
+    /// The type parameters that can be read from JSON.
+    fn json_params(&self) -> Vec<Rc<str>> {
+        let all = self.tparams.iter().zip(self.limits.iter());
+        all.filter(|(_, l)| **l == Some(Limit::Json)).map(|(n, _)| n.clone()).collect()
+    }
+
+    /// The shapes that this function received, for a node that may need them.
+    fn shape_args(&mut self, span: Span) -> Vec<Node> {
+        let names = self.json_params();
+        let load = |name: Rc<str>| {
+            let var = self.lookup(&shape_var(&name)).expect("declared with the parameters");
+            Node { ty: self.type_id(&Type::Int), ..node(Kind::Load(var.loc), span) }
+        };
+        names.into_iter().map(load).collect()
+    }
+
+    /// A place for the shape of a type, which is known after checking.
+    fn shape_later(&self, t: &Type, span: Span) -> Rc<OnceCell<Vec<Shape>>> {
+        let place = Rc::new(OnceCell::new());
+        self.json.borrow_mut().push((t.clone(), span, Some(place.clone())));
+        place
     }
 
     fn type_id(&self, t: &Type) -> TypeId {
@@ -948,11 +991,12 @@ impl<'a> Cx<'a> {
                 return Err(Diag::new(*span, format!("{text}, but here it is `{}`", self.show(t))).help(match limit {
                     Limit::Ord => "`Ord` allows int, float, str and type parameters with a limit",
                     Limit::Num => "`Num` allows int, float and type parameters with `Num`",
+                    Limit::Json => unreachable!("checked with the types for JSON"),
                 }));
             }
         }
         for (t, span, place) in self.json.borrow().iter() {
-            let mut shapes = Shapes::default();
+            let mut shapes = Shapes { params: self.json_params(), ..Default::default() };
             let made = shapes.add(self.defs, &self.resolve(t), place.is_none());
             let d = match (made, place) {
                 (Ok(_), None) => continue,
@@ -963,7 +1007,7 @@ impl<'a> Cx<'a> {
                 (Err(NoShape::Unknown), _) => Diag::new(*span, "can't tell which type to read here")
                     .help("say it, for example `let user: User = from_json(text)?`"),
                 (Err(NoShape::Param), _) => Diag::new(*span, "`from_json` can't read a type parameter")
-                    .help("read the JSON where the type is known, and pass the value on"),
+                    .help("allow it with a limit: `<T: Json>`"),
                 (Err(NoShape::Fn), _) => Diag::new(*span, "a function can't be turned into JSON"),
                 (Err(NoShape::Key), _) => Diag::new(*span, "the keys of a map in JSON must be `str` or `int`"),
                 (Err(NoShape::Large), _) => Diag::new(*span, "this type is too large for JSON"),
@@ -1244,7 +1288,7 @@ impl<'a> Cx<'a> {
                 let (n, ty) = self.infer(e, None)?;
                 // A line like `xs.sort()` looks as if it did something.
                 let fault = match &n.kind {
-                    Kind::Method(m, ..) if (*m as usize) < Method::ListMap as usize => "gives a new value and changes nothing",
+                    Kind::Method(m, ..) if !m.calls() => "gives a new value and changes nothing",
                     Kind::Binary(op, ..) if !matches!(op, BinOp::And | BinOp::Or | BinOp::Coalesce) => "only works out a value",
                     _ => return Ok((n, ty)),
                 };
@@ -1375,6 +1419,10 @@ impl<'a> Cx<'a> {
                     let sig = &self.defs.fns[id];
                     // The function value keeps the services that are available here.
                     self.need(&sig.needs, &format!("`{n}`"), span)?;
+                    if sig.limits.contains(&Some(Limit::Json)) {
+                        return Err(Diag::new(span, format!("`{n}` reads JSON of any type, so it can't be a value itself"))
+                            .help(format!("wrap it: `x => {n}(x)`")));
+                    }
                     let args = self.instantiate(sig, span);
                     let params = sig.params.iter().map(|p| p.1.subst(&sig.tparams, &args)).collect();
                     (Kind::FnValue(id), Type::func(params, sig.ret.subst(&sig.tparams, &args)))
@@ -1409,7 +1457,7 @@ impl<'a> Cx<'a> {
                 (Kind::Map(out), Type::Map(Rc::new(k), Rc::new(v)))
             }
             ExprKind::Lambda(params, body) => return self.lambda(params, body, span, want),
-            ExprKind::StructLit(name, fields) => self.struct_lit(name, fields, want)?,
+            ExprKind::StructLit(name, fields, base) => self.struct_lit(name, fields, base.as_deref(), want)?,
             ExprKind::Field(inner, f) => {
                 if let ExprKind::Name(n) = &inner.kind {
                     if !self.has(n) {
@@ -1564,7 +1612,14 @@ impl<'a> Cx<'a> {
         Ok(if op.is_comparison() { Type::Bool } else { t })
     }
 
-    fn struct_lit(&mut self, name: &Name, fields: &[(Name, Expr)], want: Option<&Type>) -> Res<(Kind, Type)> {
+    /// `base` gives the fields that aren't written, as in `User { ..old, age: 3 }`.
+    fn struct_lit(
+        &mut self,
+        name: &Name,
+        fields: &[(Name, Expr)],
+        base: Option<&Expr>,
+        want: Option<&Type>,
+    ) -> Res<(Kind, Type)> {
         let id = match self.defs.type_names.get(&name.text, name.span) {
             Some(TypeName::Struct(i)) => *i,
             Some(_) => return Err(Diag::new(name.span, format!("`{}` is not a struct", name.text))),
@@ -1578,6 +1633,10 @@ impl<'a> Cx<'a> {
             _ => self.fresh_args(&self.defs.structs[id].2),
         };
         let ty = Type::Struct(id, args);
+        let base = match base {
+            Some(b) => Some((self.check(b, &ty)?, self.declare("old value", ty.clone(), false))),
+            None => None,
+        };
         let mut out: Vec<(usize, Node)> = Vec::new();
         for (f, value) in fields {
             let (i, ty) = self.field(&ty, f)?;
@@ -1587,6 +1646,24 @@ impl<'a> Cx<'a> {
             out.push((i, self.check(value, &ty)?));
         }
         let all = &self.defs.structs[id].1;
+        if let Some((b, slot)) = base {
+            if out.len() == all.len() {
+                return Err(Diag::new(name.span, "every field is set here, so `..` does nothing").help("remove it"));
+            }
+            for (i, f) in all.iter().enumerate() {
+                if !out.iter().any(|o| o.0 == i) {
+                    let old = Node { ty: self.type_id(&ty), ..node(Kind::Load(Loc::Local(slot)), b.span) };
+                    let field = match &ty {
+                        Type::Struct(_, args) => f.1.subst(&self.defs.structs[id].2, args),
+                        _ => unreachable!("made above"),
+                    };
+                    out.push((i, Node { ty: self.type_id(&field), ..node(Kind::Field(Box::new(old), i), b.span) }));
+                }
+            }
+            let make = Node { ty: self.type_id(&ty), ..node(Kind::Struct(id, out), name.span) };
+            let keep = Kind::Let(slot, Box::new(b));
+            return Ok((Kind::Block(vec![node(keep, name.span), make], true), ty));
+        }
         let missing: Vec<String> = (0..all.len())
             .filter(|i| !out.iter().any(|o| o.0 == *i))
             .map(|i| format!("`{}`", all[i].0))
@@ -1746,11 +1823,11 @@ impl<'a> Cx<'a> {
         if n == "from_json" {
             let ty = self.fresh();
             let x = self.args(n, &text, args, span)?.remove(0);
-            let place = Rc::new(OnceCell::new());
-            self.json.borrow_mut().push((ty.clone(), span, Some(place.clone())));
-            return Ok((node(Kind::FromJson(Box::new(x), place), span), Type::Enum(RESULT, Rc::new(vec![ty, Type::Str]))));
+            let kind = Kind::FromJson(Box::new(x), self.shape_later(&ty, span), self.shape_args(span));
+            return Ok((node(kind, span), Type::Enum(RESULT, Rc::new(vec![ty, Type::Str]))));
         }
         let any = [("value".to_string(), self.fresh())];
+        let picture = [("picture".to_string(), Type::Struct(PICTURE, Rc::default()))];
         let builtin = match n {
             "print" => Some((Builtin::Print, &any, Type::Unit)),
             "str" => Some((Builtin::Str, &any, Type::Str)),
@@ -1763,6 +1840,10 @@ impl<'a> Cx<'a> {
             }
             "url_encode" => Some((Builtin::UrlEncode, &text, Type::Str)),
             "url_decode" => Some((Builtin::UrlDecode, &text, Type::Str)),
+            "base64_encode" => Some((Builtin::Base64Encode, &text, Type::Str)),
+            "base64_decode" => Some((Builtin::Base64Decode, &text, Type::opt(Type::Str))),
+            "integrity" => Some((Builtin::Integrity, &text, Type::Str)),
+            "to_png" => Some((Builtin::ToPng, &picture, Type::Str)),
             _ => None,
         };
         if let Some((b, params, ret)) = builtin {
@@ -1793,6 +1874,10 @@ impl<'a> Cx<'a> {
         }
         for (t, a) in params.zip(args) {
             out.push(self.check(a, &t)?);
+        }
+        for (t, _) in targs.iter().zip(sig.limits.iter()).filter(|(_, l)| **l == Some(Limit::Json)) {
+            let kind = Kind::Shape(self.shape_later(t, span), self.shape_args(span));
+            out.push(Node { ty: self.type_id(&Type::Int), ..node(kind, span) });
         }
         self.need(&sig.needs, &format!("`{}`", sig.name), span)?;
         Ok((node(Kind::CallFn(id, out), span), sig.ret.subst(&sig.tparams, &targs)))
@@ -1889,6 +1974,12 @@ impl<'a> Cx<'a> {
             (Type::Float, "floor") => (Method::FloatFloor, vec![], Type::Float),
             (Type::Float, "round") => (Method::FloatRound, vec![], Type::Float),
             (Type::Float, "abs") => (Method::FloatAbs, vec![], Type::Float),
+            (Type::Float, "pow") => (Method::FloatPow, vec![Type::Float], Type::Float),
+            (Type::Float, "atan2") => (Method::FloatAtan2, vec![Type::Float], Type::Float),
+            (Type::Float, name) if Math::ALL.iter().any(|f| f.0 == name) => {
+                let f = Math::ALL.iter().find(|f| f.0 == name).expect("just checked").1;
+                (Method::FloatMath(f), vec![], Type::Float)
+            }
             (Type::Opt(_), "is_some") => (Method::OptIsSome, vec![], Type::Bool),
             (Type::Opt(_), "is_none") => (Method::OptIsNone, vec![], Type::Bool),
             // `x.f(y)` is another way to write `f(x, y)`.

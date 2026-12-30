@@ -5,14 +5,20 @@ use crate::ast::BinOp;
 use crate::check::REAL_SERVICES;
 use crate::diag::{Diag, Span};
 use crate::ir::*;
-use crate::web::{self, Request, Response};
-use crate::json;
+use crate::json::{self, Shape};
 use crate::values::{Fields, Key, Map};
+use crate::web::{self, Request, Response};
+use crate::window::{self, Window};
+use crate::bytes;
+use sha2::{Digest, Sha256};
 use std::alloc::Layout;
-use std::cell::UnsafeCell;
+use std::cell::{OnceCell, UnsafeCell};
 use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::hash::BuildHasher;
 use std::io::{BufRead, IsTerminal, Write};
 use std::rc::Rc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 
 /// Values are copied on assignment. Lists and structs share memory until one copy changes.
 ///
@@ -144,7 +150,12 @@ pub struct Vm<'p> {
     current: Option<Rc<Instance>>,
     /// Set when a call reports failure.
     error: Option<Box<RunError>>,
-    random: u64,
+    /// A secret from the system and how many numbers were made.
+    random: (std::hash::RandomState, u64),
+    /// Shapes of types for functions that read any type from JSON, and their numbers by where
+    /// they come from.
+    shapes: Vec<Rc<Vec<Shape>>>,
+    shape_ids: HashMap<(*const OnceCell<Vec<Shape>>, Vec<i64>), i64>,
     out: std::io::BufWriter<std::io::Stdout>,
     /// Writes each line at once.
     pub flush_lines: bool,
@@ -185,7 +196,6 @@ impl<'p> Vm<'p> {
                     .then(|| Rc::new(Instance { layer: None, state: UnsafeCell::default(), env: empty.clone() }))
             })
             .collect();
-        let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
         // Zeroed memory is a row of `Value::Int(0)`.
         let region: *mut Value = unsafe { std::alloc::alloc_zeroed(region_layout()) }.cast();
         if region.is_null() {
@@ -201,7 +211,9 @@ impl<'p> Vm<'p> {
             outer_envs: vec![],
             current: None,
             error: None,
-            random: time.map_or(1, |t| t.as_nanos() as u64) | 1,
+            random: Default::default(),
+            shapes: vec![],
+            shape_ids: HashMap::new(),
             out: std::io::BufWriter::new(std::io::stdout()),
             flush_lines: std::io::stdout().is_terminal(),
             args: vec![],
@@ -370,7 +382,7 @@ impl<'p> Vm<'p> {
         r
     }
 
-    /// Services in prelude order: Console, Fs, Clock, Random, Env, Http, Server.
+    /// Services in prelude order: Console, Fs, Clock, Random, Env, Http, Server, Window.
     fn real_service(&mut self, service: usize, method: usize, args: &[Value], span: Span) -> Run<Value> {
         let some = |s: String| Value::Some(Rc::new(Value::Str(Rc::new(s))));
         Ok(match (service, method, args) {
@@ -393,6 +405,9 @@ impl<'p> Vm<'p> {
             (1, 1, [Value::Str(path), Value::Str(text)]) => {
                 Value::Bool(std::fs::write(&**path, text.as_bytes()).is_ok())
             }
+            (1, 2, [Value::Str(path)]) => {
+                std::fs::read(&**path).map_or(Value::None, |b| some(bytes::to_base64(&b)))
+            }
             (2, 0, []) => {
                 let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
                 Value::Int(t.map_or(0, |t| t.as_millis() as i64))
@@ -401,11 +416,9 @@ impl<'p> Vm<'p> {
                 if low > high {
                     return fail(span, "Random.int: low is greater than high");
                 }
-                // xorshift64*
-                self.random ^= self.random >> 12;
-                self.random ^= self.random << 25;
-                self.random ^= self.random >> 27;
-                let r = self.random.wrapping_mul(0x2545_F491_4F6C_DD1D);
+                // Hashing with a secret key can't be predicted, so programs can use this for secrets.
+                self.random.1 += 1;
+                let r = self.random.0.hash_one(self.random.1);
                 let size = (*high as i128 - *low as i128 + 1) as u128;
                 // Scaling uses the high bits, which are the good ones.
                 Value::Int((*low as i128 + ((r as u128 * size) >> 64) as i128) as i64)
@@ -430,9 +443,17 @@ impl<'p> Vm<'p> {
             }
             (5, 1, [r]) => result(self.fetch(to_request(r)).map(from_response)),
             (6, 0, [Value::Str(address), handle]) => match web::listen(address) {
-                Ok(jobs) => self.serve(jobs, handle, span),
+                Ok(jobs) => self.serve(jobs, handle, None, span),
                 Err(e) => result(Err(e)),
             },
+            (7, 0, [Value::Int(width), Value::Int(height), handle]) => {
+                let window = web::listen_privately()
+                    .and_then(|(jobs, host)| Ok((jobs, window::open(&format!("http://{host}/"), *width, *height)?)));
+                match window {
+                    Ok((jobs, window)) => self.serve(jobs, handle, Some(window), span),
+                    Err(e) => result(Err(e)),
+                }
+            }
             _ => unreachable!("prelude services have checked signatures"),
         })
     }
@@ -442,13 +463,28 @@ impl<'p> Vm<'p> {
         web::send(self.agent.get_or_insert_with(web::agent), r)
     }
 
-    /// Answers requests until the program is stopped. A failure only ends the request it happens in.
-    fn serve(&mut self, jobs: std::sync::mpsc::Receiver<web::Job>, handle: &Value, span: Span) -> Value {
+    /// Answers requests until the program is stopped or its window is closed. A failure only ends
+    /// the request it happens in.
+    fn serve(&mut self, jobs: Receiver<web::Job>, handle: &Value, mut window: Option<Window>, span: Span) -> Value {
         self.flush();
-        for (request, answer) in jobs {
+        loop {
+            let job = match &mut window {
+                None => jobs.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                Some(w) => {
+                    if w.is_closed() {
+                        return result(Ok(Value::Unit));
+                    }
+                    jobs.recv_timeout(std::time::Duration::from_millis(100))
+                }
+            };
+            let (request, answer) = match job {
+                Ok(job) => job,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => return result(Err("the server stopped".to_string())),
+            };
             let place = format!("{} {}", request.method, request.url);
             let r = self.call1(handle, &from_request(request), span).map(|v| to_response(&v));
-            let r = r.and_then(|r| match web::fault(&r) {
+            let r = r.and_then(|mut r| match web::check(&mut r) {
                 Some(why) => fail(span, format!("can't send the answer to {place}: {why}")),
                 None => Ok(r),
             });
@@ -457,12 +493,25 @@ impl<'p> Vm<'p> {
                 if let Some(report) = self.report {
                     report(&e);
                 }
-                Response { status: 500, headers: vec![], body: "something went wrong".to_string() }
+                Response { status: 500, body: "something went wrong".to_string(), ..Default::default() }
             });
             // The client may be gone already.
             let _ = answer.send(r);
         }
-        result(Err("the server stopped".to_string()))
+    }
+
+    /// The number of a shape in `shapes`. `params` are the numbers of those that go into it.
+    fn shape(&mut self, place: &OnceCell<Vec<Shape>>, params: &[Value]) -> i64 {
+        let params: Vec<i64> = params.iter().map(|v| if let Value::Int(i) = v { *i } else { 0 }).collect();
+        let key = (std::ptr::from_ref(place), params);
+        if let Some(id) = self.shape_ids.get(&key) {
+            return *id;
+        }
+        let inner: Vec<_> = key.1.iter().map(|i| self.shapes[*i as usize].clone()).collect();
+        self.shapes.push(Rc::new(json::fill(place.get().expect("set after checking"), &inner)));
+        let id = self.shapes.len() as i64 - 1;
+        self.shape_ids.insert(key, id);
+        id
     }
 
     /// Adds a layer to the current environment.
@@ -529,13 +578,15 @@ impl<'p> Vm<'p> {
             }
             Kind::CallService(s, m, _) => return self.call_service(*s, *m, args, n.span),
             Kind::CallBuiltin(b, _) => return self.builtin(*b, args[0].take(), n.span),
-            Kind::FromJson(_, shapes) => {
+            Kind::FromJson(_, place, _) => {
+                let shapes = self.shape(place, &args[1..]);
                 let Value::Str(text) = &args[0] else { unreachable!("the checker saw a text") };
-                result(json::read(self.p, shapes.get().expect("set after checking"), text))
+                result(json::read(self.p, &self.shapes[shapes as usize], text))
             }
+            Kind::Shape(place, _) => Value::Int(self.shape(place, args)),
             Kind::Method(m, ..) => {
                 let recv = args[0].take();
-                if *m as usize >= Method::ListMap as usize {
+                if m.calls() {
                     return self.method_with_fn(*m, &recv, &args[1..], n.span);
                 }
                 return method(*m, recv, &args[1..], n.span);
@@ -576,6 +627,24 @@ impl<'p> Vm<'p> {
             }
             (Builtin::UrlEncode, Value::Str(s)) => Value::Str(Rc::new(web::url_encode(s))),
             (Builtin::UrlDecode, Value::Str(s)) => Value::Str(Rc::new(web::url_decode(s))),
+            (Builtin::Base64Encode, Value::Str(s)) => text(bytes::to_base64(s.as_bytes())),
+            (Builtin::Integrity, Value::Str(s)) => text(format!("sha256-{}", bytes::to_base64(&Sha256::digest(s.as_bytes())))),
+            (Builtin::Base64Decode, Value::Str(s)) => {
+                opt(bytes::from_base64(s).and_then(|b| String::from_utf8(b).ok()).map(text))
+            }
+            // `Picture`, the third struct of the prelude.
+            (Builtin::ToPng, Value::Struct(_, f)) => {
+                let (Value::Int(width), Value::List(colors), Value::List(points)) = (&f[0], &f[1], &f[2]) else {
+                    unreachable!("a picture has these fields")
+                };
+                let colors: Vec<&str> =
+                    colors.iter().map(|c| if let Value::Str(s) = c { s.as_str() } else { "" }).collect();
+                let points = points.iter().map(|p| if let Value::Int(i) = p { *i } else { -1 });
+                match bytes::png(*width, &colors, points) {
+                    Ok(b) => text(bytes::to_base64(&b)),
+                    Err(why) => return fail(span, why),
+                }
+            }
             (Builtin::ParseInt, Value::Str(s)) => opt(s.trim().parse().ok().map(Value::Int)),
             (Builtin::ParseFloat, Value::Str(s)) => opt(s.trim().parse().ok().map(Value::Float)),
             _ => unreachable!("builtins have checked signatures"),
@@ -642,7 +711,7 @@ fn to_request(v: &Value) -> Request {
 fn to_response(v: &Value) -> Response {
     let Value::Struct(_, f) = v else { unreachable!("expected a response, got {v:?}") };
     let Value::Int(status) = f[0] else { unreachable!("a status is an int") };
-    Response { status, headers: to_headers(&f[1]), body: to_text(&f[2]) }
+    Response { status, headers: to_headers(&f[1]), body: to_text(&f[2]), bytes: None }
 }
 
 /// The value as `print` shows it.
@@ -701,6 +770,14 @@ pub mod rt {
 
     pub unsafe extern "C" fn drop(v: *mut Value) {
         *v = Value::Unit;
+    }
+
+    pub extern "C" fn pow(a: f64, b: f64) -> f64 {
+        a.powf(b)
+    }
+
+    pub extern "C" fn atan2(a: f64, b: f64) -> f64 {
+        a.atan2(b)
     }
 
     pub unsafe extern "C" fn clear(v: *mut Value, n: usize) {
@@ -1068,6 +1145,9 @@ fn method(m: Method, recv: Value, args: &[Value], span: Span) -> Run<Value> {
         }
         (Method::FloatSqrt, Value::Float(f), _) => Value::Float(f.sqrt()),
         (Method::FloatFloor, Value::Float(f), _) => Value::Float(f.floor()),
+        (Method::FloatMath(m), Value::Float(f), _) => Value::Float(m.function()(*f)),
+        (Method::FloatPow, Value::Float(a), [Value::Float(b)]) => Value::Float(a.powf(*b)),
+        (Method::FloatAtan2, Value::Float(a), [Value::Float(b)]) => Value::Float(a.atan2(*b)),
         (Method::FloatRound, Value::Float(f), _) => Value::Float(f.round()),
         (Method::FloatAbs, Value::Float(f), _) => Value::Float(f.abs()),
         (Method::OptIsSome, v, _) => Value::Bool(matches!(v, Value::Some(_))),

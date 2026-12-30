@@ -617,16 +617,21 @@ impl Parser {
                 let name = Name { text, span: self.next().span, private: false };
                 let is_type = name.text.starts_with(char::is_uppercase);
                 if is_type && self.struct_ok && self.at("{") && !self.tok().nl {
+                    let mut base = None;
                     let fields = self.entries(|p| {
+                        if base.is_none() && p.eat("..") {
+                            base = Some(Box::new(p.expr()?));
+                            return Ok(None);
+                        }
                         let f = p.name("a field name")?;
                         let value = if p.eat(":") {
                             p.expr()?
                         } else {
                             Expr { kind: ExprKind::Name(f.text.clone()), span: f.span }
                         };
-                        Ok((f, value))
+                        Ok(Some((f, value)))
                     })?;
-                    ExprKind::StructLit(name, fields)
+                    ExprKind::StructLit(name, fields.into_iter().flatten().collect(), base)
                 } else {
                     ExprKind::Name(name.text)
                 }

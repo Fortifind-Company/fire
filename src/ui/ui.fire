@@ -1,0 +1,788 @@
+// `import "ui"`: pages and apps that look good and move well, without HTML, CSS or JavaScript.
+// Text is always shown as it is, so nothing that a visitor writes can turn into code.
+
+// A part of a page. Most programs make them with the functions below.
+enum Ui {
+    Text(str)
+    // HTML that is used as it is. Never put text from visitors in it.
+    Html(str)
+    // Name, attributes and what is inside.
+    Tag(str, [str: str], [Ui])
+}
+
+struct Theme {
+    // Colors: behind everything, behind cards, text, less important text, and buttons.
+    ground: str
+    raised: str
+    ink: str
+    soft: str
+    accent: str
+    title_font: str
+    text_font: str
+    // How round corners are, in pixels.
+    round: int
+    motion: Motion
+}
+
+enum Look { Dusk, Paper, Bloom, Signal, Plum, Meadow }
+enum Motion { Off, Calm, Lively }
+enum Backdrop { Plain, Glow, Embers, Stars, Waves }
+enum Reveal { Still, Up, Left, Right, Fade, Grow }
+enum Hover { Still, Lift, Glow, Tilt, Grow }
+
+struct Page {
+    title: str
+    theme: Theme
+    backdrop: Backdrop
+    // A sentence for search engines and shared links.
+    about: str
+    language: str
+    // A letter or emoji for the browser tab.
+    icon: str
+    top: [Ui]
+    body: [Ui]
+    bottom: [Ui]
+    styles: [str]
+    scripts: [str]
+    timers: [str]
+    keys: [str]
+}
+
+// ---- themes ----
+
+fn theme(look: Look) -> Theme {
+    let sign = "Bahnschrift, 'DIN Alternate', 'Avenir Next Condensed', 'Roboto Condensed', system-ui, sans-serif"
+    let book = "'Sitka Display', 'Iowan Old Style', Charter, Georgia, serif"
+    let plain = "'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif"
+    let display = "'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif"
+    let swiss = "'Helvetica Neue', 'Nimbus Sans', Arial, sans-serif"
+    let soft_serif = "Constantia, 'Hoefler Text', 'Palatino Linotype', Palatino, serif"
+    let dusk = Theme {
+        ground: "#1b3444", raised: "#25475a", ink: "#f1ece1", soft: "#b4c6cf", accent: "#ff8a3d"
+        title_font: sign, text_font: plain, round: 6, motion: .Calm
+    }
+    match look {
+        .Dusk => dusk
+        .Paper => Theme {
+            ground: "#eef1ec", raised: "#ffffff", ink: "#16231c", soft: "#4d5f55", accent: "#0c6b4a"
+            title_font: book, text_font: plain, round: 2, motion: .Calm
+        }
+        .Bloom => Theme {
+            ground: "#fbe9ee", raised: "#fff8f9", ink: "#3a1026", soft: "#7a4660", accent: "#c81e5b"
+            title_font: soft_serif, text_font: plain, round: 22, motion: .Lively
+        }
+        .Signal => Theme {
+            ground: "#ffffff", raised: "#ecebff", ink: "#0d0a2c", soft: "#524f73", accent: "#3a2bff"
+            title_font: swiss, text_font: swiss, round: 0, motion: .Lively
+        }
+        .Plum => Theme {
+            ground: "#25172f", raised: "#372445", ink: "#f6ecfa", soft: "#c4b0cf", accent: "#ffc145"
+            title_font: display, text_font: plain, round: 14, motion: .Calm
+        }
+        .Meadow => Theme {
+            ground: "#14392c", raised: "#1e4d3c", ink: "#f0f5e4", soft: "#b3cbb9", accent: "#c9ee67"
+            title_font: display, text_font: plain, round: 10, motion: .Calm
+        }
+    }
+}
+
+// ---- pages ----
+
+fn page(title: str, look: Theme, body: [Ui]) -> Page {
+    Page {
+        title: title, theme: look, backdrop: .Plain, about: "", language: "en", icon: ""
+        top: [], body: body, bottom: [], styles: [], scripts: [], timers: [], keys: []
+    }
+}
+
+// The bar at the top, with the name of the site and links.
+fn with_nav(page: Page, name: str, links: [Ui]) -> Page {
+    let home = tag("a", [Ui.Text(name)]).attr("href", "/").class("brand")
+    let bar = tag("nav", [home, tag("div", links).class("links")]).attr("aria-label", "Main")
+    Page { ..page, top: [tag("header", [bar]).class("top")] }
+}
+
+fn with_footer(page: Page, blocks: [Ui]) -> Page {
+    Page { ..page, bottom: [tag("footer", blocks).class("bottom")] }
+}
+
+fn with_backdrop(page: Page, backdrop: Backdrop) -> Page { Page { ..page, backdrop: backdrop } }
+fn with_icon(page: Page, icon: str) -> Page { Page { ..page, icon: icon } }
+fn with_about(page: Page, about: str) -> Page { Page { ..page, about: about } }
+
+// Your own CSS, after the built-in style.
+fn with_css(page: Page, css: str) -> Page { Page { ..page, styles: page.styles + [css] } }
+
+// Your own JavaScript. It runs once the page is there.
+fn with_script(page: Page, script: str) -> Page { Page { ..page, scripts: page.scripts + [script] } }
+
+// Sends a message to the app again and again.
+fn every<M>(page: Page, ms: int, message: M) -> Page {
+    Page { ..page, timers: page.timers + ["[${ms},${to_json(message)}]"] }
+}
+
+// Sends a message when a key is pressed, such as "ArrowLeft", " " or "a".
+fn on_key<M>(page: Page, key: str, message: M) -> Page {
+    Page { ..page, keys: page.keys + ["[${to_json(key)},${to_json(message)}]"] }
+}
+
+// ---- text ----
+
+fn heading(words: str) -> Ui { tag("h2", [Ui.Text(words)]) }
+fn small_heading(words: str) -> Ui { tag("h3", [Ui.Text(words)]) }
+fn text(words: str) -> Ui { tag("p", [Ui.Text(words)]) }
+fn lead(words: str) -> Ui { text(words).class("lead") }
+fn quiet(words: str) -> Ui { text(words).class("quiet") }
+fn bold(words: str) -> Ui { tag("strong", [Ui.Text(words)]) }
+fn code(words: str) -> Ui { tag("pre", [tag("code", [Ui.Text(words)])]).attr("tabindex", "0") }
+fn link(words: str, url: str) -> Ui { tag("a", [Ui.Text(words)]).attr("href", safe_url(url)) }
+
+// Text with links and bold words in it.
+fn line(parts: [Ui]) -> Ui { tag("p", parts) }
+
+// ---- layout ----
+
+// A part of the page with a heading. Its blocks come in one after the other.
+fn section(title: str, blocks: [Ui]) -> Ui {
+    let head = if title == "" { [] } else { [heading(title).reveal(.Up)] }
+    tag("section", head + blocks).class("part")
+}
+
+fn row(blocks: [Ui]) -> Ui { tag("div", blocks).class("row") }
+fn stack(blocks: [Ui]) -> Ui { tag("div", blocks).class("stack") }
+
+// One thing in a list. The first block takes the space, and the others, such as buttons, go to the end.
+fn item(blocks: [Ui]) -> Ui { tag("div", blocks).class("item") }
+
+// As many columns as fit.
+fn grid(blocks: [Ui]) -> Ui { tag("div", blocks).class("grid") }
+
+// Two halves, one below the other on a phone.
+fn split(left: Ui, right: Ui) -> Ui { tag("div", [left, right]).class("split") }
+
+// A stripe over the whole width, in the color of the buttons.
+fn band(blocks: [Ui]) -> Ui { tag("section", [tag("div", blocks).class("inner")]).class("band") }
+
+// ---- blocks ----
+
+// The start of a page: a large title whose words come in one by one, a sentence and buttons.
+fn hero(title: str, words: str, actions: [Ui]) -> Ui {
+    let mut parts: [Ui] = []
+    for i, word in title.split(" ") {
+        if i > 0 { parts.push(Ui.Text(" ")) }
+        let inner = tag("span", [Ui.Text(word)]).css("--i:${i}")
+        parts.push(tag("span", [inner]).class("word"))
+    }
+    let mut all = [tag("h1", parts)]
+    if words != "" { all.push(lead(words)) }
+    if actions.len() > 0 { all.push(row(actions)) }
+    tag("div", all).class("hero")
+}
+
+fn card(title: str, words: str) -> Ui { panel([small_heading(title), text(words)]) }
+
+// A card with anything in it.
+fn panel(blocks: [Ui]) -> Ui { tag("div", blocks).class("card").reveal(.Up) }
+
+// A large number that counts up when it comes into view, such as "1,200" or "98%".
+fn stat(value: str, words: str) -> Ui {
+    let number = tag("span", [Ui.Text(value)]).class("number").attr("data-count", "")
+    tag("div", [number, tag("span", [Ui.Text(words)]).class("quiet")]).class("stat").reveal(.Up)
+}
+
+fn quote(words: str, who: str) -> Ui {
+    let said = tag("blockquote", [text(words)])
+    tag("figure", [said, tag("figcaption", [Ui.Text(who)])]).class("quote").reveal(.Fade)
+}
+
+// A picture from an address. `words` say what it shows, for people who can't see it.
+fn image(url: str, words: str) -> Ui {
+    tag("img", []).attr("src", safe_url(url)).attr("alt", words).attr("loading", "lazy").class("image")
+}
+
+// A picture that the program draws.
+fn drawing(picture: Picture, words: str) -> Ui {
+    let height = if picture.width > 0 { picture.points.len() / picture.width } else { 0 }
+    image("data:image/png;base64,${to_png(picture)}", words)
+        .attr("width", str(picture.width)).attr("height", str(height))
+}
+
+fn bullets(items: [str]) -> Ui { tag("ul", items.map(i => tag("li", [Ui.Text(i)]))) }
+
+// Numbered steps, for things that have an order.
+fn steps(items: [str]) -> Ui {
+    tag("ol", items.map(i => tag("li", [Ui.Text(i)]).reveal(.Left))).class("steps")
+}
+
+// A question that opens to show its answer.
+fn question(ask: str, answer: str) -> Ui {
+    tag("details", [tag("summary", [Ui.Text(ask)]), text(answer)])
+}
+
+fn table(columns: [str], rows: [[str]]) -> Ui {
+    let head = tag("tr", columns.map(c => tag("th", [Ui.Text(c)]).attr("scope", "col")))
+    let body = rows.map(r => tag("tr", r.map(c => tag("td", [Ui.Text(c)]))))
+    let all = tag("table", [tag("thead", [head]), tag("tbody", body)])
+    tag("div", [all]).class("table").attr("tabindex", "0")
+}
+
+// Bars with their values, for numbers that aren't below zero.
+fn bars(names: [str], values: [float]) -> Ui {
+    let most = values.max() ?? 0.0
+    let mut rows: [Ui] = []
+    for i, value in values {
+        let part = if most > 0.0 { value / most * 100.0 } else { 0.0 }
+        let shown = if value == value.floor() { str(value.to_int()) } else { str(value) }
+        let bar = tag("span", []).class("bar").css("--part:${part}%")
+        rows.push(tag("div", [
+            tag("dt", [Ui.Text(if i < names.len() { names[i] } else { "" })])
+            , tag("dd", [bar, tag("span", [Ui.Text(shown)])])
+        ]))
+    }
+    tag("dl", rows).class("bars").reveal(.Fade)
+}
+
+// How far something is, from 0.0 to 1.0.
+fn progress(part: float, words: str) -> Ui {
+    let shown = [[part, 0.0].max() ?? 0.0, 1.0].min() ?? 0.0
+    let bar = tag("span", []).class("bar").css("--part:${shown * 100.0}%")
+    tag("div", [bar]).class("progress").attr("role", "progressbar").attr("aria-label", words)
+        .attr("aria-valuenow", str((shown * 100.0).round().to_int()))
+}
+
+fn badge(words: str) -> Ui { tag("span", [Ui.Text(words)]).class("badge") }
+
+// Words that run past without end.
+fn ticker(items: [str]) -> Ui {
+    let once = tag("ul", items.map(i => tag("li", [Ui.Text(i)])))
+    tag("div", [once, once.attr("aria-hidden", "true")]).class("ticker")
+}
+
+// ---- icons ----
+
+enum Icon {
+    Arrow, Back, Check, Cross, Plus, Minus, Search, Star, Heart, Bolt, Flame, Shield, Lock, Clock, Calendar, Mail
+    Person, Home, Gear, Chart, Code, Globe, Play, Pause, Trash, Pencil, Download, Sun, Moon, Cloud, Warning, Eye
+}
+
+fn icon(which: Icon) -> Ui {
+    let path = match which {
+        .Arrow => "M4 12h16M14 6l6 6-6 6"
+        .Back => "M20 12H4M10 6l-6 6 6 6"
+        .Check => "M4 13l5 5L20 6"
+        .Cross => "M6 6l12 12M18 6L6 18"
+        .Plus => "M12 5v14M5 12h14"
+        .Minus => "M5 12h14"
+        .Search => "M10.5 4a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13zM15.5 15.5L20 20"
+        .Star => "M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9L3.500 9.700l5.9-.8z"
+        .Heart => "M12 20S4 15 4 9a4 4 0 0 1 8-1 4 4 0 0 1 8 1c0 6-8 11-8 11z"
+        .Bolt => "M13 3L5 14h6l-1 7 8-11h-6z"
+        .Flame => "M12.500 3c.5 4 5.500 6 5.500 11a6 6 0 0 1-12 0c0-3 2-4 2.500-6.500C10 8 10.500 9.500 10.500 11 12 9 13 6 12.500 3z"
+        .Shield => "M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z"
+        .Lock => "M6 11h12v9H6zM8.500 11V8a3.500 3.500 0 0 1 7 0v3"
+        .Clock => "M12 4a8 8 0 1 1 0 16 8 8 0 0 1 0-16zM12 8v4l3 2"
+        .Calendar => "M5 6h14v14H5zM5 10h14M9 3v4M15 3v4"
+        .Mail => "M4 6h16v12H4zM4 7l8 6 8-6"
+        .Person => "M12 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM5 20c0-4 3-6 7-6s7 2 7 6"
+        .Home => "M4 11l8-7 8 7v9h-5v-6H9v6H4z"
+        .Gear => "M12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6zM12 3v3M12 18v3M3 12h3M18 12h3M5.600 5.600l2.100 2.100M16.300 16.300l2.100 2.100M18.400 5.600l-2.100 2.100M7.700 16.300l-2.100 2.100"
+        .Chart => "M4 20h16M7 16v-5M12 16V6M17 16V9"
+        .Code => "M8 7l-5 5 5 5M16 7l5 5-5 5"
+        .Globe => "M12 4a8 8 0 1 1 0 16 8 8 0 0 1 0-16zM4 12h16M12 4c3 3 3 13 0 16-3-3-3-13 0-16z"
+        .Play => "M7 5l12 7-12 7z"
+        .Pause => "M8 5v14M16 5v14"
+        .Trash => "M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13"
+        .Pencil => "M4 20l1-4L16 5l3 3L8 19z"
+        .Download => "M12 4v11M7 11l5 5 5-5M5 20h14"
+        .Sun => "M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.500 1.500M17.500 17.500L19 19M19 5l-1.500 1.500M6.500 17.500L5 19"
+        .Moon => "M19 14A8 8 0 0 1 10 5a8 8 0 1 0 9 9z"
+        .Cloud => "M7 18a4 4 0 0 1 0-8 5.500 5.500 0 0 1 10.500 1A3.500 3.500 0 0 1 17 18z"
+        .Warning => "M12 4l9 16H3zM12 10v4M12 17v.1"
+        .Eye => "M3 12c3-5 6-6 9-6s6 1 9 6c-3 5-6 6-9 6s-6-1-9-6zM12 9.500a2.500 2.500 0 1 1 0 5 2.500 2.500 0 0 1 0-5z"
+    }
+    let shape = tag("path", []).attr("d", path)
+    tag("svg", [shape]).attr("viewBox", "0 0 24 24").attr("aria-hidden", "true").class("icon")
+}
+
+// ---- buttons and forms ----
+
+// Sends a message to the app when it is clicked.
+fn button<M>(words: str, message: M) -> Ui {
+    tag("button", [Ui.Text(words)]).attr("type", "button").attr("data-do", to_json(message)).class("button")
+}
+
+// A button with only an icon. `words` are for people who can't see it.
+fn icon_button<M>(which: Icon, words: str, message: M) -> Ui {
+    tag("button", [icon(which)]).attr("type", "button").attr("data-do", to_json(message))
+        .attr("aria-label", words).attr("title", words).class("button icon-only")
+}
+
+// A link that looks like a button.
+fn go(words: str, url: str) -> Ui { link(words, url).class("button") }
+
+// The one button on a page that matters most.
+fn primary(ui: Ui) -> Ui { ui.class("primary") }
+
+// A button that can't be used now.
+fn off(ui: Ui, is_off: bool) -> Ui { if is_off { ui.attr("aria-disabled", "true") } else { ui } }
+
+// Sends its message with what is written in the fields. The message is an example: a field called
+// `name` replaces `name` in the last value of the message.
+//   form(Msg.Add(Person { name: "", age: 0 }), [field("Name", "name"), field("Age", "age"), submit("Add")])
+fn form<M>(message: M, blocks: [Ui]) -> Ui {
+    let example = to_json(message)
+    let names = field_names(tag("form", blocks))
+    for name in names {
+        if names.len() > 1 && !example.contains("\"${name}\":") {
+            panic("the form has a field \"${name}\", but its message has no such field: ${example}")
+        }
+    }
+    tag("form", blocks).attr("data-do", example).class("form")
+}
+
+private fn field_names(ui: Ui) -> [str] {
+    match ui {
+        .Tag(_, attrs, inside) => {
+            let mut all: [str] = []
+            let name = attrs.get("name") ?? ""
+            if is_input(ui) && name != "" && !attrs.has("data-do") { all.push(name) }
+            for part in inside { all = all + field_names(part) }
+            all
+        }
+        _ => []
+    }
+}
+
+fn submit(words: str) -> Ui { tag("button", [Ui.Text(words)]).class("button primary") }
+
+private fn labeled(label: str, input: Ui) -> Ui {
+    tag("label", [tag("span", [Ui.Text(label)]), input]).class("field")
+}
+
+fn field(label: str, name: str) -> Ui {
+    labeled(label, tag("input", []).attr("name", name).attr("required", "").attr("autocomplete", "off"))
+}
+
+fn long_field(label: str, name: str) -> Ui {
+    labeled(label, tag("textarea", []).attr("name", name).attr("rows", "3").attr("required", ""))
+}
+
+fn choice(label: str, name: str, options: [str]) -> Ui {
+    labeled(label, tag("select", options.map(o => tag("option", [Ui.Text(o)]).attr("value", o))).attr("name", name))
+}
+
+fn slider(label: str, name: str, low: int, high: int) -> Ui {
+    labeled(label, tag("input", []).attr("type", "range").attr("name", name)
+        .attr("min", str(low)).attr("max", str(high)))
+}
+
+// A box to tick, for `true` or `false`.
+fn check(label: str, name: str, on: bool) -> Ui {
+    let box = tag("input", []).attr("type", "checkbox").attr("name", name)
+    tag("label", [if on { box.attr("checked", "") } else { box }, tag("span", [Ui.Text(label)])]).class("check")
+}
+
+private fn is_input(ui: Ui) -> bool {
+    match ui {
+        .Tag(name, _, _) => ["input", "textarea", "select"].contains(name)
+        _ => false
+    }
+}
+
+// Changes the input inside a field.
+private fn on_input(ui: Ui, change: fn(Ui) -> Ui) -> Ui {
+    if is_input(ui) { return change(ui) }
+    match ui {
+        .Tag(name, attrs, inside) => .Tag(name, attrs, inside.map(u => on_input(u, change)))
+        other => other
+    }
+}
+
+// What a field has in it at first.
+fn value(ui: Ui, value: str) -> Ui {
+    on_input(ui, input => match input {
+        .Tag("textarea", attrs, _) => .Tag("textarea", attrs, [Ui.Text(value)])
+        .Tag("select", attrs, options) => .Tag("select", attrs, options.map(o => match o {
+            .Tag(name, own, inside) => if own.get("value") == some(value) { o.attr("selected", "") } else { o }
+            other => other
+        }))
+        other => other.attr("value", value)
+    })
+}
+
+// "email", "password", "number", "date", "color", "search" and so on.
+fn kind(ui: Ui, kind: str) -> Ui { on_input(ui, input => input.attr("type", kind)) }
+
+// A field that may stay empty.
+fn optional(ui: Ui) -> Ui {
+    on_input(ui, input => match input {
+        .Tag(name, attrs, inside) => {
+            let mut rest = attrs
+            let was = rest.remove("required")
+            .Tag(name, rest, inside)
+        }
+        other => other
+    })
+}
+
+// The most letters a field can have.
+fn limit(ui: Ui, letters: int) -> Ui { on_input(ui, input => input.attr("maxlength", str(letters))) }
+
+// An example inside an empty field.
+fn example(ui: Ui, words: str) -> Ui { on_input(ui, input => input.attr("placeholder", words)) }
+
+// Sends a message at every change of a field, without a form. The new value replaces the last
+// value of the message: `field("Search", "search").sends(Msg.Search(""))`.
+fn sends<M>(ui: Ui, message: M) -> Ui { on_input(ui, input => input.attr("data-do", to_json(message))) }
+
+// Sends where a picture was clicked, from 0.0 to 1.0: `drawing(...).picks(Msg.Click(Point { x: 0.0, y: 0.0 }))`.
+fn picks<M>(ui: Ui, words: str, message: M) -> Ui {
+    tag("button", [ui]).attr("type", "button").attr("data-do", to_json(message)).attr("data-pick", "")
+        .attr("aria-label", words).class("pick")
+}
+
+// ---- changes to any part ----
+
+fn tag(name: str, inside: [Ui]) -> Ui { Ui.Tag(name, [:], inside) }
+
+fn attr(ui: Ui, name: str, value: str) -> Ui {
+    match ui {
+        .Tag(tag, attrs, inside) => {
+            let mut next = attrs
+            next[name] = value
+            .Tag(tag, next, inside)
+        }
+        other => tag("span", [other]).attr(name, value)
+    }
+}
+
+private fn attr_of(ui: Ui, name: str) -> str {
+    match ui {
+        .Tag(_, attrs, _) => attrs.get(name) ?? ""
+        _ => ""
+    }
+}
+
+fn class(ui: Ui, name: str) -> Ui { ui.attr("class", "${attr_of(ui, "class")} ${name}".trim()) }
+
+// CSS for this part only: `card(...).css("max-width: 20rem")`.
+fn css(ui: Ui, style: str) -> Ui {
+    let old = attr_of(ui, "style")
+    ui.attr("style", if old == "" { style } else { "${old};${style}" })
+}
+
+// Has changes in this part read out to people who can't see them.
+fn announced(ui: Ui) -> Ui { ui.attr("aria-live", "polite") }
+
+// A name for links such as `/#prices`.
+fn id(ui: Ui, name: str) -> Ui { ui.attr("id", name) }
+
+// Tells the items of a list apart, so that they glide to their new places when the list changes.
+fn key(ui: Ui, name: str) -> Ui { ui.attr("data-key", name) }
+
+// How a part comes in when it is scrolled into view.
+fn reveal(ui: Ui, how: Reveal) -> Ui {
+    ui.attr("data-reveal", match how {
+        .Still => "still"
+        .Up => "up"
+        .Left => "left"
+        .Right => "right"
+        .Fade => "fade"
+        .Grow => "grow"
+    })
+}
+
+// What a part does under the mouse.
+fn hover(ui: Ui, how: Hover) -> Ui {
+    ui.attr("data-hover", match how {
+        .Still => "still"
+        .Lift => "lift"
+        .Glow => "glow"
+        .Tilt => "tilt"
+        .Grow => "grow"
+    })
+}
+
+// Moves slower or faster than the page when it scrolls, which gives depth. Good values are from -1.0 to 1.0.
+fn drift(ui: Ui, speed: float) -> Ui { ui.attr("data-drift", "").css("--drift:${speed}") }
+
+// ---- from parts to text ----
+
+// Links to websites, mail and phone numbers, and within the site. Others could run code.
+private fn safe_url(url: str) -> str {
+    let clean = url.trim()
+    let colon = clean.find(":") ?? return clean
+    let start = clean.slice(0, colon).lower()
+    if start.contains("/") || start.contains("?") || start.contains("#") { return clean }
+    if ["http", "https", "mailto", "tel"].contains(start) || clean.starts_with("data:image/") { clean } else { "#" }
+}
+
+fn to_html(ui: Ui) -> str {
+    match ui {
+        .Text(words) => html_escape(words)
+        .Html(html) => html
+        .Tag(name, attrs, inside) => {
+            let mut out = "<${name}"
+            for key, value in attrs { out += if value == "" { " ${key}" } else { " ${key}='${html_escape(value)}'" } }
+            out += ">"
+            if ["img", "input", "br", "hr"].contains(name) { return out }
+            for part in inside { out += to_html(part) }
+            out + "</${name}>"
+        }
+    }
+}
+
+// How light a color like "#ff8000" is, from 0.0 to 1.0. Other forms count as dark.
+private fn light(color: str) -> float {
+    let digits = color.lower().chars().filter(c => c != "#").map(c => "0123456789abcdef".find(c) ?? 0)
+    let wide = digits.len() >= 6
+    if !wide && digits.len() < 3 { return 0.0 }
+    let part = i => {
+        let n = if wide { digits[2 * i] * 16 + digits[2 * i + 1] } else { digits[i] * 17 }
+        let c = n.to_float() / 255.0
+        if c <= 0.04 { c / 12.92 } else { ((c + 0.055) / 1.055).pow(2.4) }
+    }
+    0.2126 * part(0) + 0.7152 * part(1) + 0.0722 * part(2)
+}
+
+private fn contrast(a: str, b: str) -> float {
+    let x = light(a) + 0.05
+    let y = light(b) + 0.05
+    if x > y { x / y } else { y / x }
+}
+
+// The color of text on the accent color: one of the theme if it can be read well.
+private fn on_accent(t: Theme) -> str {
+    let own = if contrast(t.accent, t.ground) > contrast(t.accent, t.ink) { t.ground } else { t.ink }
+    if contrast(t.accent, own) >= 4.5 { return own }
+    if contrast(t.accent, "#000000") > contrast(t.accent, "#ffffff") { "#000000" } else { "#ffffff" }
+}
+
+private fn look_css(page: Page) -> str {
+    let t = page.theme
+    let scheme = if light(t.ground) < 0.2 { "dark" } else { "light" }
+    ":root{color-scheme:${scheme};--on-color:${on_accent(t)};--ground:${t.ground};--raised:${t.raised};--ink:${t.ink};--soft:${t.soft};--accent-color:${t.accent};--title-font:${t.title_font};--text-font:${t.text_font};--round:${t.round}px}"
+}
+
+private fn motion_name(motion: Motion) -> str {
+    match motion {
+        .Off => "off"
+        .Calm => "calm"
+        .Lively => "lively"
+    }
+}
+
+private fn backdrop_html(backdrop: Backdrop) -> str {
+    match backdrop {
+        .Plain => ""
+        .Glow => "<div class='backdrop glow' aria-hidden='true'><i></i><i></i><i></i></div>"
+        .Embers => "<canvas class='backdrop' data-sky='embers' aria-hidden='true'></canvas>"
+        .Stars => "<canvas class='backdrop' data-sky='stars' aria-hidden='true'></canvas>"
+        .Waves => "<div class='backdrop waves' aria-hidden='true'><i></i><i></i><i></i></div>"
+    }
+}
+
+private fn all_html(parts: [Ui]) -> str { parts.map(p => to_html(p)).join("") }
+
+private fn inner_html(page: Page) -> str {
+    "${all_html(page.top)}<main id='main'>${all_html(page.body)}</main>${all_html(page.bottom)}"
+}
+
+private fn style_text() -> str { "@ui.css" }
+private fn script_text() -> str { "@ui.js" }
+
+// JavaScript and CSS can't contain the end of the tag they are in.
+private fn inside_tag(code: str) -> str { code.replace("</", "<\\/") }
+
+private fn own_script(page: Page) -> str { page.scripts.map(s => "{\n${s}\n}").join("\n") }
+
+private fn whole_html(page: Page, live: bool) -> str {
+    let title = html_escape(page.title)
+    let about = html_escape(page.about)
+    let mut head = "<meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>${title}</title>"
+    head += "<meta property='og:title' content='${title}'><meta name='theme-color' content='${html_escape(page.theme.ground)}'>"
+    if about != "" { head += "<meta name='description' content='${about}'><meta property='og:description' content='${about}'>" }
+    let letter = if page.icon == "" { page.title.slice(0, if page.title == "" { 0 } else { 1 }) } else { page.icon }
+    let back = if page.icon == "" { "<rect width='32' height='32' rx='7' fill='${page.theme.accent}'/>" } else { "" }
+    let mark = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'>${back}<text x='16' y='24' font-size='23' text-anchor='middle' font-family='sans-serif' fill='${page.theme.ground}'>${html_escape(letter)}</text></svg>"
+    head += "<link rel='icon' href='data:image/svg+xml,${url_encode(mark)}'>"
+    head += "<style id='look'>${inside_tag(look_css(page))}</style><style>${style_text()}</style>"
+    for css in page.styles { head += "<style>${inside_tag(css)}</style>" }
+    head += "<script>${script_text()}</script>"
+    let mut data = " data-timers='${html_escape("[${page.timers.join(",")}]")}' data-keys='${html_escape("[${page.keys.join(",")}]")}'"
+    if live { data += " data-live" }
+    let own = if page.scripts.len() > 0 { "<script>${inside_tag(own_script(page))}</script>" } else { "" }
+    let app = "<div id='app'${data}>${inner_html(page)}</div>"
+    "<!doctype html><html lang='${html_escape(page.language)}' data-motion='${motion_name(page.theme.motion)}'><head>${head}</head><body><a class='skip' href='#main'>Skip to the content</a>${backdrop_html(page.backdrop)}${app}${own}</body></html>"
+}
+
+// The whole page as HTML. One file has everything in it, so it works anywhere, also without Fire.
+fn page_html(page: Page) -> str { whole_html(page, false) }
+
+// Whether a page or part shows some words, for tests.
+fn shows(page: Page, words: str) -> bool { (page.top + page.body + page.bottom).any(p => part_shows(p, words)) }
+
+private fn part_shows(ui: Ui, words: str) -> bool {
+    match ui {
+        .Text(own) => own.contains(words)
+        .Html(html) => html.contains(words)
+        .Tag(_, attrs, inside) => {
+            (attrs.get("value") ?? "").contains(words) || all_text(ui).contains(words) || inside.any(p => part_shows(p, words))
+        }
+    }
+}
+
+private fn all_text(ui: Ui) -> str {
+    match ui {
+        .Text(own) => own
+        .Html(_) => ""
+        .Tag(_, _, inside) => inside.map(p => all_text(p)).join("")
+    }
+}
+
+// ---- websites ----
+
+private fn send_page(status: int, page: Page, live: bool) -> Response {
+    // Only the scripts that this library wrote may run, even if a page has HTML from somewhere else.
+    let own = if page.scripts.len() > 0 { " '${integrity(inside_tag(own_script(page)))}'" } else { "" }
+    let scripts = "script-src '${integrity(script_text())}'${own}"
+    let rest = "style-src 'unsafe-inline' https:; img-src 'self' data: https:; media-src 'self' https:; font-src 'self' data: https:; connect-src 'self'; form-action 'self'; frame-ancestors 'self'"
+    let headers = [
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-cache",
+        "content-security-policy": "default-src 'none'; base-uri 'none'; ${scripts}; ${rest}",
+        "referrer-policy": "strict-origin-when-cross-origin",
+        "x-content-type-options": "nosniff"
+    ]
+    Response { status: status, headers: headers, body: whole_html(page, live) }
+}
+
+fn page_reply(status: int, page: Page) -> Response { send_page(status, page, false) }
+
+// A file from a folder next to the program, such as `folder_reply("photos", "/cat.jpg")`.
+fn folder_reply(folder: str, path: str) -> Response needs { Fs } {
+    let name = url_decode(path)
+    let kinds = [
+        "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp",
+        "avif": "image/avif", "svg": "image/svg+xml", "ico": "image/x-icon", "css": "text/css; charset=utf-8",
+        "js": "text/javascript; charset=utf-8", "json": "application/json", "txt": "text/plain; charset=utf-8",
+        "woff2": "font/woff2", "mp4": "video/mp4", "webm": "video/webm", "mp3": "audio/mpeg", "pdf": "application/pdf"
+    ]
+    let parts = name.split(".")
+    let kind = kinds.get(parts[parts.len() - 1].lower())
+    // Names that would lead out of the folder.
+    let leaves = name.contains("..") || name.contains("\\") || name.contains(":") || name.contains("\0")
+    match kind {
+        some(kind) => if leaves { text_reply(404, "not found") } else {
+            match Fs.read_base64("${folder}/${name}") {
+                some(data) => file_reply(kind, data)
+                none => text_reply(404, "not found")
+            }
+        }
+        none => text_reply(404, "not found")
+    }
+}
+
+// ---- apps ----
+
+// Where an app keeps its values between clicks, as JSON.
+private service Memory {
+    fn load(who: str) -> str?
+    fn save(who: str, state: str)
+}
+
+private fn most_visitors() -> int { 10000 }
+
+private layer Visitors: Memory {
+    let mut states: [str: str] = [:]
+    let mut order: [str] = []
+    fn load(who: str) -> str? { states.get(who) }
+    fn save(who: str, state: str) {
+        if !states.has(who) {
+            order.push(who)
+            if order.len() > most_visitors() {
+                let gone = states.remove(order[0])
+                order = order.slice(1, order.len())
+            }
+        }
+        states[who] = state
+    }
+}
+
+// One file for everyone who uses the app.
+private layer Saved(file: str): Memory needs { Fs } {
+    fn load(who: str) -> str? { Fs.read_text(file) }
+    fn save(who: str, state: str) { if !Fs.write_text(file, state) { panic("can't write ${file}") } }
+}
+
+private struct Answer { title: str, look: str, html: str, timers: str, keys: str, motion: str }
+
+private fn new_name() -> str needs { Random } {
+    let letters = "abcdefghijklmnopqrstuvwxyz234567".chars()
+    let mut out = ""
+    for i in 0..32 { out += letters[Random.int(0, 31)] }
+    out
+}
+
+private fn cookie(request: Request, name: str) -> str? {
+    let start = "${name}="
+    (request.headers.get("cookie") ?? "").split(";").map(c => c.trim()).find(c => c.starts_with(start))
+        .map(c => c.slice(start.len(), c.len()))
+}
+
+private fn read_state<S: Json>(text: str) -> S {
+    let state: Result<S, str> = from_json(text)
+    match state {
+        .Ok(state) => state
+        .Err(why) => panic("the saved values of this app don't fit the program any more: ${why}")
+    }
+}
+
+private fn serve_app<S: Json, M: Json>(
+    request: Request, start: S, update: fn(S, M) -> S, view: fn(S) -> Page
+) -> Response needs { Random, Memory } {
+    let who = cookie(request, "fire") ?? ""
+    let known = Memory.load(who)
+    // Other websites can't send this header, so only the app's own pages can change something.
+    if request.method == "POST" && request.headers.get("x-fire") == some("1") {
+        let state: S = match known {
+            some(text) => read_state(text)
+            none => return text_reply(409, "this app was started again")
+        }
+        let message: Result<M, str> = from_json(request.body)
+        let next = match message {
+            .Ok(message) => update(state, message)
+            .Err(why) => return text_reply(422, why)
+        }
+        Memory.save(who, to_json(next))
+        let page = view(next)
+        return json_reply(200, Answer {
+            title: page.title, look: look_css(page), html: inner_html(page), motion: motion_name(page.theme.motion)
+            timers: "[${page.timers.join(",")}]", keys: "[${page.keys.join(",")}]"
+        })
+    }
+    if request.method != "GET" { return text_reply(405, "this page can only be read") }
+    match known {
+        some(text) => send_page(200, view(read_state(text)), true)
+        none => {
+            let new = new_name()
+            Memory.save(new, to_json(start))
+            let mut reply = send_page(200, view(start), true)
+            reply.headers["set-cookie"] = "fire=${new}; Path=/; HttpOnly; SameSite=Lax"
+            reply
+        }
+    }
+}
+
+// An app is a value, a function that changes it for each message, and a function that shows it.
+// Every visitor has a value of their own. Give the result to `Server.listen` or `Window.show`.
+fn app<S: Json, M: Json>(start: S, update: fn(S, M) -> S, view: fn(S) -> Page) -> fn(Request) -> Response needs { Random } {
+    provide { Visitors } { request => serve_app(request, start, update, view) }
+}
+
+// An app that keeps its value in a file, so it is still there next time.
+fn saved_app<S: Json, M: Json>(
+    file: str, start: S, update: fn(S, M) -> S, view: fn(S) -> Page
+) -> fn(Request) -> Response needs { Random, Fs } {
+    provide { Saved(file) } { request => serve_app(request, start, update, view) }
+}

@@ -60,6 +60,10 @@ pub enum Builtin {
     ToJson,
     UrlEncode,
     UrlDecode,
+    Base64Encode,
+    Base64Decode,
+    ToPng,
+    Integrity,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -93,6 +97,9 @@ pub enum Method {
     FloatFloor,
     FloatRound,
     FloatAbs,
+    FloatMath(Math),
+    FloatPow,
+    FloatAtan2,
     OptIsSome,
     OptIsNone,
     MapLen,
@@ -100,7 +107,7 @@ pub enum Method {
     MapGet,
     MapKeys,
     MapValues,
-    // These call a function value.
+    // These call a function value. Add new ones to `calls`.
     ListMap,
     ListFilter,
     ListFold,
@@ -109,6 +116,68 @@ pub enum Method {
     ListFind,
     ListSortBy,
     OptMap,
+}
+
+impl Method {
+    /// Whether this method calls a function value, which may do anything.
+    pub fn calls(self) -> bool {
+        use Method::*;
+        matches!(self, ListMap | ListFilter | ListFold | ListAny | ListAll | ListFind | ListSortBy | OptMap)
+    }
+}
+
+/// Functions from a float to a float.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Math {
+    Exp,
+    Ln,
+    Sin,
+    Cos,
+    Tan,
+    Asin,
+    Acos,
+    Atan,
+    Tanh,
+    Ceil,
+}
+
+impl Math {
+    pub const ALL: [(&'static str, Math); 10] = [
+        ("exp", Math::Exp),
+        ("ln", Math::Ln),
+        ("sin", Math::Sin),
+        ("cos", Math::Cos),
+        ("tan", Math::Tan),
+        ("asin", Math::Asin),
+        ("acos", Math::Acos),
+        ("atan", Math::Atan),
+        ("tanh", Math::Tanh),
+        ("ceil", Math::Ceil),
+    ];
+
+    /// For machine code to call.
+    pub fn function(self) -> extern "C" fn(f64) -> f64 {
+        macro_rules! f {
+            ($name:ident) => {{
+                extern "C" fn f(x: f64) -> f64 {
+                    x.$name()
+                }
+                f
+            }};
+        }
+        match self {
+            Math::Exp => f!(exp),
+            Math::Ln => f!(ln),
+            Math::Sin => f!(sin),
+            Math::Cos => f!(cos),
+            Math::Tan => f!(tan),
+            Math::Asin => f!(asin),
+            Math::Acos => f!(acos),
+            Math::Atan => f!(atan),
+            Math::Tanh => f!(tanh),
+            Math::Ceil => f!(ceil),
+        }
+    }
 }
 
 pub enum Kind {
@@ -142,8 +211,11 @@ pub enum Kind {
     CallFn(usize, Vec<Node>),
     CallService(usize, usize, Vec<Node>),
     CallBuiltin(Builtin, Vec<Node>),
-    /// The type to read is known once the function around it is checked.
-    FromJson(Box<Node>, Rc<OnceCell<Vec<Shape>>>),
+    /// The type to read is known once the function around it is checked. If it has type parameters
+    /// in it, their shapes are in the list.
+    FromJson(Box<Node>, Rc<OnceCell<Vec<Shape>>>, Vec<Node>),
+    /// The number of a shape in the VM, for a function with a type parameter that is read from JSON.
+    Shape(Rc<OnceCell<Vec<Shape>>>, Vec<Node>),
     Method(Method, Box<Node>, Vec<Node>),
     Push(Place, Box<Node>),
     Pop(Place),

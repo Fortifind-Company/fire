@@ -186,7 +186,8 @@ pub enum ExprKind {
     List(Vec<Expr>),
     Map(Vec<(Expr, Expr)>),
     Lambda(Vec<(Name, Option<TypeExpr>)>, Box<Expr>),
-    StructLit(Name, Vec<(Name, Expr)>),
+    /// The last part is the value after `..`, which gives the other fields.
+    StructLit(Name, Vec<(Name, Expr)>, Option<Box<Expr>>),
     Field(Box<Expr>, Name),
     Index(Box<Expr>, Box<Expr>),
     Call(Box<Expr>, Vec<Expr>),

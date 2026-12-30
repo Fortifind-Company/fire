@@ -1,5 +1,8 @@
 //! Source files, spans and error rendering.
 
+/// Files with a lower number are part of Fire: the prelude and `ui`.
+pub const BUILT_IN: u32 = 2;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Span {
     pub src: u32,
@@ -68,7 +71,7 @@ pub fn habit(word: &str) -> Option<&'static str> {
         "top let" => "variables live in functions; for a constant, write `fn limit() -> int { 10 }`",
         "=> if" => "`match` arms have no conditions; use `if` inside the arm",
         "0.." => "a range only works in `for`; a list of numbers can be built with `push`",
-        "{ .." => "copy it and change the copy: `let mut b = a`, then `b.x = 2`",
+        "{ .." => "the old value comes first: `User { ..old, age: 3 }`",
         "(," => "there are no tuples; use a `struct`",
         "assert," => "`assert` takes only a condition, and shows both sides when it fails",
         "a =" => "parameters have no default values",
@@ -110,7 +113,9 @@ pub fn method_habit(word: &str) -> Option<&'static str> {
         "clone" | "copy" => "assigning already copies: `let mut b = a`",
         "iter" | "into_iter" | "collect" => "lists have `map`, `filter` and `fold` themselves",
         "enumerate" => "write `for i, x in list { ... }`",
-        "pow" => "multiply in a loop; there is no power operator",
+        "pow" => "write `x.pow(2.0)` on a float; multiply an `int` in a loop",
+        "log" => "write `x.ln()`; divide by `base.ln()` for another base",
+        "sinh" | "cosh" => "write it with `exp`: `(x.exp() - (-x).exp()) / 2.0`",
         _ => return None,
     })
 }

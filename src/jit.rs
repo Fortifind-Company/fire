@@ -222,7 +222,7 @@ fn quiet(n: &Node) -> bool {
         Kind::Int(_) | Kind::Float(_) | Kind::Bool(_) | Kind::Str(_) | Kind::Unit | Kind::None | Kind::Load(_) => true,
         Kind::Field(x, _) | Kind::Not(x) | Kind::Neg(x) | Kind::Some(x) => quiet(x),
         Kind::Index(a, b) | Kind::Key(a, b) | Kind::Binary(_, a, b) => quiet(a) && quiet(b),
-        Kind::Method(m, x, args) => (*m as usize) < Method::ListMap as usize && quiet(x) && args.iter().all(quiet),
+        Kind::Method(m, x, args) => !m.calls() && quiet(x) && args.iter().all(quiet),
         _ => false,
     }
 }
@@ -1478,7 +1478,8 @@ impl<'a, 'p> Gen<'a, 'p> {
             }
             Kind::CallValue(f, args) => self.call_value(n, f, args),
             Kind::CallService(_, _, args) | Kind::CallBuiltin(_, args) => self.op_with(n, args),
-            Kind::FromJson(x, _) => self.op_with(n, std::iter::once(&**x)),
+            Kind::FromJson(x, _, shapes) => self.op_with(n, std::iter::once(&**x).chain(shapes)),
+            Kind::Shape(_, shapes) => self.op_with(n, shapes),
             Kind::CallFn(id, args) => self.call(n, *id, args),
             Kind::Method(m, x, args) => self.method(n, *m, x, args),
             Kind::Binary(op, a, b) => self.binary(n, op, a, b),
@@ -2002,6 +2003,19 @@ impl<'a, 'p> Gen<'a, 'p> {
                 let v = self.eval(x);
                 let v = self.scalar(v, Repr::Float);
                 Val::Float(if m == Method::FloatSqrt { self.b.ins().sqrt(v) } else { self.b.ins().fabs(v) })
+            }
+            Method::FloatMath(_) | Method::FloatPow | Method::FloatAtan2 => {
+                let f = match m {
+                    Method::FloatMath(f) => f.function() as *const u8,
+                    Method::FloatPow => rt::pow as *const u8,
+                    _ => rt::atan2 as *const u8,
+                };
+                let mut parts = vec![];
+                for x in std::iter::once(x).chain(args) {
+                    let v = self.eval(x);
+                    parts.push(self.scalar(v, Repr::Float));
+                }
+                Val::Float(self.rt(f, &parts, Some(F64)).expect("gives a float"))
             }
             _ => self.op_with(n, std::iter::once(x).chain(args)),
         }

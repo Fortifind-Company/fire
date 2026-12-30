@@ -50,12 +50,16 @@ impl Files {
     }
 
     /// Writes `fire` and the files that were read as one program. The first file is the main one.
-    pub fn write_app(&self, to: &Path) -> std::result::Result<(), String> {
+    /// A `windowed` app starts without a console on Windows.
+    pub fn write_app(&self, to: &Path, windowed: bool) -> std::result::Result<(), String> {
         if to.exists() && !matches!(open(to), Ok(Some(_))) {
             return Err(format!("{} exists and wasn't made by `fire build`, so it stays as it is", to.display()));
         }
         let fail = |e: Error| format!("can't write {}: {e}", to.display());
         let mut out = std::fs::read(std::env::current_exe().map_err(fail)?).map_err(fail)?;
+        if windowed && cfg!(windows) {
+            hide_console(&mut out);
+        }
         let start = out.len();
         let read = self.read.borrow();
         for (name, id, text) in read.iter() {
@@ -75,6 +79,15 @@ impl Files {
             std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o755)).map_err(fail)?;
         }
         Ok(())
+    }
+}
+
+/// Marks a Windows program as one with windows instead of a console.
+fn hide_console(exe: &mut [u8]) {
+    let head = exe.get(0x3C..0x40).map(|b| u32::from_le_bytes(b.try_into().expect("4 bytes")) as usize);
+    // The field `Subsystem`: 3 is a console program, 2 has windows.
+    if let Some([kind, _]) = head.and_then(|h| exe.get_mut(h + 24 + 68..h + 24 + 70)) {
+        *kind = 2;
     }
 }
 
@@ -139,8 +152,8 @@ pub fn own_app() -> Option<(String, Files)> {
     open(&std::env::current_exe().ok()?).ok()?
 }
 
-/// Whether the window closes when this program ends, as after a double click.
-pub fn owns_window() -> bool {
+/// Whether the console closes when this program ends, as after a double click.
+pub fn owns_console() -> bool {
     #[cfg(windows)]
     {
         #[link(name = "kernel32")]

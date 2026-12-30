@@ -1,6 +1,7 @@
 //! The `fire` command.
 
 mod ast;
+mod bytes;
 mod check;
 mod diag;
 mod exhaustive;
@@ -16,6 +17,7 @@ mod repl;
 mod runtime;
 mod values;
 mod web;
+mod window;
 
 use ast::Item;
 use diag::{Diag, Sources};
@@ -65,7 +67,7 @@ fn start() -> ExitCode {
     let args: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     if let Some((main, files)) = files::own_app() {
         let ok = run(&files, &main, &args, u32::MAX);
-        if files::owns_window() {
+        if files::owns_console() {
             println!("\nPress Enter to close this window.");
             let _ = std::io::stdin().read_line(&mut String::new());
         }
@@ -109,9 +111,27 @@ fn start() -> ExitCode {
     }
 }
 
-/// The items every program starts with.
+/// The items every program starts with. The files here are the `diag::BUILT_IN` first ones.
 fn prelude(sources: &mut Sources) -> Vec<Item> {
-    parse(sources, "<prelude>", include_str!("prelude.fire")).expect("the prelude parses")
+    let items = parse(sources, "<prelude>", include_str!("prelude.fire")).expect("the prelude parses");
+    sources.add(UI, &ui_library());
+    items
+}
+
+/// `import "ui"` adds this library, which is written in Fire. Its style and script are texts in it.
+const UI: &str = "ui";
+const UI_FILE: u32 = 1;
+
+fn ui_library() -> String {
+    let text = |t: &str| {
+        // Every page has these in it, so notes and spaces at the start of lines stay out.
+        let lines = t.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//") && !l.starts_with("/*"));
+        let short = lines.collect::<Vec<_>>().join("\n");
+        short.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$")
+    };
+    include_str!("ui/ui.fire")
+        .replace("@ui.css", &text(include_str!("ui/ui.css")))
+        .replace("@ui.js", &text(include_str!("ui/ui.js")))
 }
 
 fn parse(sources: &mut Sources, name: &str, text: &str) -> Result<Vec<Item>, Diag> {
@@ -134,6 +154,12 @@ fn load_imports(
             out.push(item);
             continue;
         };
+        if path == UI {
+            if seen.insert(PathBuf::from(UI)) {
+                out.extend(parser::Parser::new(lexer::lex(sources.text(UI_FILE), UI_FILE)?).items()?);
+            }
+            continue;
+        }
         let file = dir.join(&path);
         let (id, text) =
             files.read(&file).map_err(|e| Diag::new(span, format!("can't import {}: {e}", file.display())))?;
@@ -222,7 +248,9 @@ fn build(file: &str, app: Option<&str>) -> bool {
     if to.extension().is_none() {
         to.set_extension(std::env::consts::EXE_EXTENSION);
     }
-    match files.write_app(&to) {
+    // An app with a window of its own needs no console.
+    let windowed = p.main_needs.iter().any(|(s, _)| check::REAL_NAMES.get(*s) == Some(&"Window"));
+    match files.write_app(&to, windowed) {
         Ok(()) => println!("made {}", to.display()),
         Err(e) => {
             eprintln!("error: {e}");
@@ -256,7 +284,9 @@ fn run(files: &Files, file: &str, args: &[&str], real: u32) -> bool {
     match vm.run(&p.fns[main], &[]) {
         Ok(_) => true,
         Err(e) => {
-            eprint!("{}", show_error(&sources, &e));
+            let text = show_error(&sources, &e);
+            eprint!("{text}");
+            window::show_error(&text);
             false
         }
     }

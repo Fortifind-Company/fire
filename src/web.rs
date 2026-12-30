@@ -1,5 +1,6 @@
 //! HTTP: requests to websites, and a small web server. Everything is UTF-8 text.
 
+use crate::bytes;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,10 +17,13 @@ pub struct Request {
     pub body: String,
 }
 
+#[derive(Default)]
 pub struct Response {
     pub status: i64,
     pub headers: Headers,
     pub body: String,
+    /// Sent in place of `body`. `check` fills it in for pictures and other files.
+    pub bytes: Option<Vec<u8>>,
 }
 
 /// The largest answer that is read from a website.
@@ -79,7 +83,7 @@ pub fn send(agent: &ureq::Agent, r: Request) -> Result<Response, String> {
     let headers = join_headers(answer.headers().iter().map(|(n, v)| (n.as_str().to_string(), text(v))));
     let bytes = answer.body_mut().with_config().limit(MAX_ANSWER).read_to_vec().map_err(|e| fail(&e))?;
     let body = String::from_utf8(bytes).map_err(|_| fail(&NOT_TEXT))?;
-    Ok(Response { status: answer.status().as_u16() as i64, headers, body })
+    Ok(Response { status: answer.status().as_u16() as i64, headers, body, bytes: None })
 }
 
 // ---- server ----
@@ -92,10 +96,24 @@ const MAX_BODY: u64 = 16 << 20;
 const MAX_CONNECTIONS: usize = 500;
 const PATIENCE: Duration = Duration::from_secs(30);
 
+/// Starts to listen on a free port, for a page that only this computer's own window should use.
+/// Also returns the address.
+pub fn listen_privately() -> Result<(Receiver<Job>, String), String> {
+    let fail = |e: std::io::Error| format!("can't listen: {e}");
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(fail)?;
+    let host = listener.local_addr().map_err(fail)?.to_string();
+    let (jobs, out) = std::sync::mpsc::channel();
+    accept(listener, jobs, Arc::default(), Some(host.clone().into()));
+    Ok((out, host))
+}
+
 /// Starts to listen. Connections are read and written in the background, and their requests come
 /// out one at a time.
 pub fn listen(address: &str) -> Result<Receiver<Job>, String> {
     let fail = |e: std::io::Error| format!("can't listen on {address}: {e}");
+    if !address.contains(':') {
+        return Err(format!("can't listen on {address:?}: write it like \"localhost:8080\""));
+    }
     // `localhost` can mean either of two addresses, and browsers try both.
     let listeners = match address.strip_prefix("localhost:") {
         Some(port) => {
@@ -107,30 +125,34 @@ pub fn listen(address: &str) -> Result<Receiver<Job>, String> {
     let (jobs, out) = std::sync::mpsc::channel();
     let open = Arc::new(AtomicUsize::new(0));
     for l in listeners {
-        let (jobs, open) = (jobs.clone(), open.clone());
-        std::thread::spawn(move || {
-            for stream in l.incoming() {
-                let Ok(stream) = stream else {
-                    // For example too many open files. Trying again at once wouldn't help.
-                    std::thread::sleep(Duration::from_millis(50));
-                    continue;
-                };
-                if open.fetch_add(1, Ordering::Relaxed) >= MAX_CONNECTIONS {
-                    open.fetch_sub(1, Ordering::Relaxed);
-                    continue;
-                }
-                let (jobs, done) = (jobs.clone(), open.clone());
-                let started = std::thread::Builder::new().spawn(move || {
-                    let _ = connection(stream, jobs);
-                    done.fetch_sub(1, Ordering::Relaxed);
-                });
-                if started.is_err() {
-                    open.fetch_sub(1, Ordering::Relaxed);
-                }
-            }
-        });
+        accept(l, jobs.clone(), open.clone(), None);
     }
     Ok(out)
+}
+
+/// Accepts connections in the background. `open` counts them.
+fn accept(l: TcpListener, jobs: Sender<Job>, open: Arc<AtomicUsize>, only: Option<Arc<str>>) {
+    std::thread::spawn(move || {
+        for stream in l.incoming() {
+            let Ok(stream) = stream else {
+                // For example too many open files. Trying again at once wouldn't help.
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            };
+            if open.fetch_add(1, Ordering::Relaxed) >= MAX_CONNECTIONS {
+                open.fetch_sub(1, Ordering::Relaxed);
+                continue;
+            }
+            let (jobs, done, only) = (jobs.clone(), open.clone(), only.clone());
+            let started = std::thread::Builder::new().spawn(move || {
+                let _ = connection(stream, jobs, only.as_deref());
+                done.fetch_sub(1, Ordering::Relaxed);
+            });
+            if started.is_err() {
+                open.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+    });
 }
 
 /// Why a request can't be read: the connection ended, or the client made a mistake.
@@ -145,7 +167,14 @@ impl From<std::io::Error> for Bad {
     }
 }
 
-fn connection(mut stream: TcpStream, jobs: Sender<Job>) -> std::io::Result<()> {
+/// Whether another website sent this request, or one that gave its own name to this computer.
+fn is_foreign(r: &Request, host: &str) -> bool {
+    let get = |name: &str| r.headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str());
+    get("host") != Some(host) || get("origin").is_some_and(|o| o.strip_prefix("http://") != Some(host))
+}
+
+/// With `only`, requests must be for that host and come from its own pages.
+fn connection(mut stream: TcpStream, jobs: Sender<Job>, only: Option<&str>) -> std::io::Result<()> {
     stream.set_read_timeout(Some(PATIENCE))?;
     stream.set_write_timeout(Some(PATIENCE))?;
     stream.set_nodelay(true)?;
@@ -155,7 +184,7 @@ fn connection(mut stream: TcpStream, jobs: Sender<Job>) -> std::io::Result<()> {
             Ok(r) => r,
             Err(Bad::Gone) => return Ok(()),
             Err(Bad::Fault(status, why)) => {
-                let r = Response { status, headers: vec![], body: why.to_string() };
+                let r = Response { status, body: why.to_string(), ..Default::default() };
                 stream.write_all(&encode(&r, false, false))?;
                 // Closing with unread data would throw the answer away, so read a little of it.
                 stream.shutdown(std::net::Shutdown::Write)?;
@@ -163,6 +192,10 @@ fn connection(mut stream: TcpStream, jobs: Sender<Job>) -> std::io::Result<()> {
                 return Ok(());
             }
         };
+        if only.is_some_and(|host| is_foreign(&request, host)) {
+            let r = Response { status: 403, body: "this page is private".to_string(), ..Default::default() };
+            return stream.write_all(&encode(&r, false, false));
+        }
         // `HEAD` asks for the answer to `GET` without its body.
         let head = request.method == "HEAD";
         if head {
@@ -278,15 +311,27 @@ fn read_request(input: &mut impl BufRead, output: &mut impl Write) -> Result<(Re
     Ok((Request { method, url, headers, body }, keep))
 }
 
-/// What is wrong with an answer, if anything. A line break in a header would let text from a user
-/// add headers of its own.
-pub fn fault(r: &Response) -> Option<String> {
+/// The header of an answer whose body is Base64 for the bytes to send.
+const CODED: &str = "content-transfer-encoding";
+
+/// Makes an answer ready, and says what is wrong with it, if anything. A line break in a header
+/// would let text from a user add headers of its own.
+pub fn check(r: &mut Response) -> Option<String> {
     if !(200..600).contains(&r.status) {
         return Some(format!("the status must be from 200 to 599, not {}", r.status));
     }
     let name_ok = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
-    let bad = r.headers.iter().find(|(n, v)| !name_ok(n) || v.chars().any(char::is_control));
-    bad.map(|(n, _)| format!("the header {n:?} has characters that aren't allowed"))
+    if let Some((n, _)) = r.headers.iter().find(|(n, v)| !name_ok(n) || v.chars().any(char::is_control)) {
+        return Some(format!("the header {n:?} has characters that aren't allowed"));
+    }
+    if let Some(i) = r.headers.iter().position(|(n, v)| n.eq_ignore_ascii_case(CODED) && v == "base64") {
+        r.headers.remove(i);
+        r.bytes = bytes::from_base64(&r.body);
+        if r.bytes.is_none() {
+            return Some("the body isn't Base64".to_string());
+        }
+    }
+    None
 }
 
 fn encode(r: &Response, head: bool, keep: bool) -> Vec<u8> {
@@ -315,18 +360,20 @@ fn encode(r: &Response, head: bool, keep: bool) -> Vec<u8> {
             out.push_str(&format!("{n}: {v}\r\n"));
         }
     }
+    let body = r.bytes.as_deref().unwrap_or(r.body.as_bytes());
     let empty = matches!(r.status, 204 | 304);
     if !has("content-type") && !empty {
         out.push_str("content-type: text/plain; charset=utf-8\r\n");
     }
     if !empty {
-        out.push_str(&format!("content-length: {}\r\n", r.body.len()));
+        out.push_str(&format!("content-length: {}\r\n", body.len()));
     }
     out.push_str(if keep { "connection: keep-alive\r\n\r\n" } else { "connection: close\r\n\r\n" });
+    let mut out = out.into_bytes();
     if !head && !empty {
-        out.push_str(&r.body);
+        out.extend(body);
     }
-    out.into_bytes()
+    out
 }
 
 // ---- addresses ----

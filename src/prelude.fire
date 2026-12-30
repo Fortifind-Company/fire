@@ -1,5 +1,5 @@
 // Services and test layers that every Fire program can use.
-// The first seven services must stay in this order: `fire run` provides real versions of them.
+// The first eight services must stay in this order: `fire run` provides real versions of them.
 // Programs can use all names here for something else, except `Result`.
 
 // A value, or the reason there is none. It must stay the first enum, because `?` looks for it.
@@ -18,8 +18,8 @@ enum Json {
     Map([str: Json])
 }
 
-// `Request` and `Response` must stay the first two structs. Names of headers are in lower case
-// in what a program receives.
+// `Request`, `Response` and `Picture` must stay the first three structs. Names of headers are in
+// lower case in what a program receives.
 struct Request {
     method: str
     url: str
@@ -33,6 +33,14 @@ struct Response {
     body: str
 }
 
+// A picture that a program draws: up to 256 colors like "#ff8000", and for every point the number
+// of its color, row by row.
+struct Picture {
+    width: int
+    colors: [str]
+    points: [int]
+}
+
 service Console {
     fn write(text: str)
     fn read_line() -> str?
@@ -41,6 +49,8 @@ service Console {
 service Fs {
     fn read_text(path: str) -> str?
     fn write_text(path: str, text: str) -> bool
+    // Any file, such as a photo, as Base64.
+    fn read_base64(path: str) -> str?
 }
 
 service Clock {
@@ -67,6 +77,11 @@ service Http {
 service Server {
     // Answers requests to an address like "localhost:8080" until the program is stopped.
     fn listen(address: str, handle: fn(Request) -> Response) -> Result<(), str>
+}
+
+service Window {
+    // Shows the pages of `handle` in a window of its own, until it is closed.
+    fn show(width: int, height: int, handle: fn(Request) -> Response) -> Result<(), str>
 }
 
 // What is said in a conversation with an AI model.
@@ -114,6 +129,12 @@ layer MemFs: Fs {
         paths.push(path)
         texts.push(text)
         true
+    }
+    fn read_base64(path: str) -> str? {
+        for i in 0..paths.len() {
+            if paths[i] == path { return some(base64_encode(texts[i])) }
+        }
+        none
     }
 }
 
@@ -183,6 +204,12 @@ fn html_reply(status: int, html: str) -> Response {
 
 fn json_reply<T>(status: int, value: T) -> Response {
     Response { status: status, headers: ["content-type": "application/json"], body: to_json(value) }
+}
+
+// A file from Base64, such as `file_reply("image/png", to_png(picture))`.
+fn file_reply(kind: str, base64: str) -> Response {
+    let headers = ["content-type": kind, "content-transfer-encoding": "base64"]
+    Response { status: 200, headers: headers, body: base64 }
 }
 
 // Text that shows up in a web page as it is, even if it contains tags.

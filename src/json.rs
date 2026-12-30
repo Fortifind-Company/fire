@@ -14,6 +14,7 @@ pub const JSON: usize = 1;
 
 /// The type that `from_json` should produce. Parts are positions in the list this is in, because
 /// types can contain themselves.
+#[derive(Clone)]
 pub enum Shape {
     Int,
     Float,
@@ -26,6 +27,37 @@ pub enum Shape {
     Struct(usize, Vec<usize>),
     Enum(usize, Vec<Vec<usize>>),
     Json,
+    /// A type parameter of the function around it. `fill` replaces it.
+    Param(usize),
+}
+
+impl Shape {
+    /// The same shape in a list where its parts are `by` places further on.
+    fn moved(&self, by: usize) -> Shape {
+        match self {
+            Shape::List(t) => Shape::List(t + by),
+            Shape::Opt(t) => Shape::Opt(t + by),
+            Shape::Map(k, v) => Shape::Map(k + by, v + by),
+            Shape::Struct(id, fields) => Shape::Struct(*id, fields.iter().map(|t| t + by).collect()),
+            Shape::Enum(id, variants) => {
+                Shape::Enum(*id, variants.iter().map(|v| v.iter().map(|t| t + by).collect()).collect())
+            }
+            other => other.clone(),
+        }
+    }
+}
+
+/// Puts shapes in place of the type parameters in `shapes`.
+pub fn fill(shapes: &[Shape], params: &[Rc<Vec<Shape>>]) -> Vec<Shape> {
+    let mut out = shapes.to_vec();
+    for at in 0..shapes.len() {
+        if let Shape::Param(i) = shapes[at] {
+            let by = out.len();
+            out[at] = params[i][0].moved(by);
+            out.extend(params[i].iter().map(|s| s.moved(by)));
+        }
+    }
+    out
 }
 
 /// How deep values can be nested in a text.
@@ -484,6 +516,7 @@ impl Builder<'_> {
                 Value::Variant(i as u16, *id as u32, parts.into_iter().collect())
             }
             (Shape::Json, j) => self.raw(j),
+            (Shape::Param(_), _) => unreachable!("filled in before reading"),
         })
     }
 
