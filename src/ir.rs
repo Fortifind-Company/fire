@@ -354,7 +354,7 @@ pub struct Func {
     /// The place in `Program::function`, which is the same whenever the program is checked.
     pub number: Cell<usize>,
     /// Known once the function around it is checked.
-    pub types: Rc<OnceCell<Vec<Repr>>>,
+    pub types: Rc<OnceCell<Vec<(Repr, bool)>>>,
     /// Keep every variable in memory, so the REPL can read them afterwards.
     pub in_memory: bool,
     /// The machine code, called with the VM and the frame.
@@ -363,7 +363,12 @@ pub struct Func {
 
 impl Func {
     pub fn repr(&self, t: TypeId) -> Repr {
-        self.types.get().expect("set after checking")[t as usize]
+        self.types.get().expect("set after checking")[t as usize].0
+    }
+
+    /// Whether this can be any type, as in `fn first<T>(xs: [T])`.
+    pub fn is_open(&self, t: TypeId) -> bool {
+        self.types.get().expect("set after checking")[t as usize].1
     }
 }
 

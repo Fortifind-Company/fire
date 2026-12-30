@@ -165,6 +165,9 @@ impl Hash for Key {
             Value::Unit | Value::None => 0.hash(h),
             Value::Some(v) => Key::of(v).hash(h),
             Value::List(vs) => all(vs, h),
+            Value::Ints(_) | Value::Reals(_) | Value::Bools(_) => {
+                self.0.items().for_each(|v| Key::of(&v).hash(h));
+            }
             Value::Struct(_, vs) => all(vs, h),
             Value::Variant(i, _, vs) => {
                 i.hash(h);
@@ -242,11 +245,11 @@ impl Map {
     }
 
     /// The value of a key. A missing one is added, with unit as its value.
-    pub fn place(&mut self, k: Key) -> &mut Value {
-        if let Some(i) = self.again(&k) {
+    pub fn place(&mut self, k: &Key) -> &mut Value {
+        if let Some(i) = self.again(k) {
             return self.items.get_index_mut(i).expect("just found").1;
         }
-        match self.items.entry(k) {
+        match self.items.entry(k.clone()) {
             Entry::Occupied(e) => {
                 self.last.set(e.index());
                 e.into_mut()

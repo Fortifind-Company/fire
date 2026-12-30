@@ -158,7 +158,7 @@ fn main() {
     print(data.hex())                 // ff006869
     for i, b in data { print("${i}: ${b}") }
 
-    let mut xs = new_floats(1000)     // much smaller and faster than [float]
+    let mut xs = new_floats(1000)     // 1000 zeros. `floats` works like [float], and "learn" uses it
     for i in 0..xs.len() { xs[i] = i.to_float().sqrt() }
     print(xs[9])
 }

@@ -74,7 +74,7 @@ impl Gen {
             Gen::List(None) => Value::List(Rc::default()),
             Gen::List(Some(g)) => {
                 let n = many(rng);
-                Value::List(Rc::new((0..n).map(|_| g.make(rng, size)).collect()))
+                Value::list((0..n).map(|_| g.make(rng, size)).collect())
             }
             Gen::Opt(Some(g)) if rng.below(4) > 0 => Value::Some(Rc::new(g.make(rng, size))),
             Gen::Opt(_) => Value::None,
@@ -140,10 +140,11 @@ impl Gen {
                 out.into_iter().map(|b| Value::Bytes(Rc::new(b))).collect()
             }
             (_, Value::Floats(f)) => shorter(f).into_iter().map(|f| Value::Floats(Rc::new(f))).collect(),
-            (Gen::List(Some(g)), Value::List(l)) => {
-                let mut out = shorter(l);
+            (Gen::List(Some(g)), Value::List(_) | Value::Ints(_) | Value::Reals(_) | Value::Bools(_)) => {
+                let l = v.unpacked();
+                let mut out = shorter(&l);
                 out.extend(one_simpler(&mut l.iter().map(|v| (&**g, v))));
-                out.into_iter().map(|l| Value::List(Rc::new(l))).collect()
+                out.into_iter().map(Value::list).collect()
             }
             (Gen::Opt(Some(g)), Value::Some(v)) => {
                 let inner = g.simpler(v).into_iter().map(|v| Value::Some(Rc::new(v)));

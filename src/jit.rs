@@ -44,6 +44,7 @@ const POINTERS: i64 = 5;
 const SOME: i64 = 6;
 const STRUCT: i64 = 10;
 const VARIANT: i64 = 11;
+const LIST: i64 = 7;
 
 // The first fields of `Vm`.
 const VM_DEPTH: i32 = 0;
@@ -121,11 +122,61 @@ enum Slot {
     Nothing,
 }
 
+/// How a list keeps numbers or bools next to each other, without a tag for each.
+#[derive(Clone, Copy, PartialEq)]
+enum Tight {
+    Bytes,
+    Floats,
+    Ints,
+    Reals,
+    Bools,
+}
+
+impl Tight {
+    /// For lists of a type with this representation.
+    fn of(r: Repr) -> Option<Tight> {
+        match r {
+            Repr::Int => Some(Tight::Ints),
+            Repr::Float => Some(Tight::Reals),
+            Repr::Bool => Some(Tight::Bools),
+            _ => None,
+        }
+    }
+
+    fn repr(self) -> Repr {
+        match self {
+            Tight::Bytes | Tight::Ints => Repr::Int,
+            Tight::Floats | Tight::Reals => Repr::Float,
+            Tight::Bools => Repr::Bool,
+        }
+    }
+
+    /// The tag of the list, and the function that adds an item when it isn't simple.
+    fn list(self) -> (i64, *const u8) {
+        match self {
+            Tight::Bytes => (12, rt::push_byte as *const u8),
+            Tight::Floats => (13, rt::push_float as *const u8),
+            Tight::Ints => (14, rt::push_int as *const u8),
+            Tight::Reals => (15, rt::push_real as *const u8),
+            Tight::Bools => (16, rt::push_bool as *const u8),
+        }
+    }
+}
+
+impl From<Packed> for Tight {
+    fn from(p: Packed) -> Tight {
+        match p {
+            Packed::Bytes => Tight::Bytes,
+            Packed::Floats => Tight::Floats,
+        }
+    }
+}
+
 /// A step into a place, with its index already worked out.
 enum Stepped<'p> {
     Field(usize),
     Index(V, &'p Node),
-    Item(Packed, V, &'p Node),
+    Item(Tight, V, &'p Node),
     Key(usize, &'p Node),
 }
 
@@ -133,8 +184,10 @@ enum Stepped<'p> {
 #[derive(Clone, Copy, PartialEq)]
 enum Whole {
     List,
+    /// A list with any kind of items, which is only known when the program runs.
+    Open,
     Map,
-    Packed(Packed),
+    Tight(Tight),
 }
 
 struct Loop {
@@ -1376,33 +1429,49 @@ impl<'a, 'p> Gen<'a, 'p> {
         self.b.ins().iadd(data, offset)
     }
 
-    /// The address of a number in a packed list, after checking the index.
-    fn packed_item(&mut self, list: V, i: V, n: &Node, p: Packed) -> V {
+    /// The address of an item that has no tag, after checking the index.
+    fn tight_item(&mut self, list: V, i: V, n: &Node, t: Tight) -> V {
         let len = self.load(list, self.layout.len);
         let c = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, i, len);
         self.fail_if(c, n, Failure::Index, Some(i), Some(len));
         let data = self.load(list, self.layout.data);
-        self.packed_at(data, i, p)
+        self.tight_at(data, i, t)
     }
 
-    fn packed_at(&mut self, data: V, i: V, p: Packed) -> V {
-        let offset = if p == Packed::Floats { self.b.ins().ishl_imm_u(i, 3) } else { i };
+    fn tight_at(&mut self, data: V, i: V, t: Tight) -> V {
+        let offset = if matches!(t, Tight::Bytes | Tight::Bools) { i } else { self.b.ins().ishl_imm_u(i, 3) };
         self.b.ins().iadd(data, offset)
     }
 
-    fn load_packed(&mut self, at: V, p: Packed) -> Val {
-        match p {
-            Packed::Bytes => Val::Int(self.b.ins().uload8(I64, FLAGS, at, 0)),
-            Packed::Floats => Val::Float(self.b.ins().load(F64, FLAGS, at, 0)),
+    fn load_tight(&mut self, at: V, t: Tight) -> Val {
+        match t {
+            Tight::Bytes => Val::Int(self.b.ins().uload8(I64, FLAGS, at, 0)),
+            Tight::Ints => Val::Int(self.b.ins().load(I64, FLAGS, at, 0)),
+            Tight::Floats | Tight::Reals => Val::Float(self.b.ins().load(F64, FLAGS, at, 0)),
+            Tight::Bools => Val::Bool(self.b.ins().load(I8, FLAGS, at, 0)),
         }
     }
 
-    fn store_packed(&mut self, at: V, p: Packed, v: V, n: &Node) {
-        if p == Packed::Bytes {
-            self.check_byte(v, n);
+    /// The caller checks bytes.
+    fn store_tight(&mut self, at: V, t: Tight, v: V) {
+        if t == Tight::Bytes {
             self.b.ins().istore8(FLAGS, v, at, 0);
         } else {
             self.b.ins().store(FLAGS, v, at, 0);
+        }
+    }
+
+    /// In debug builds, stops when the list at this address isn't kept in the way its type says.
+    fn trust(&mut self, at: V, offset: i32, t: Tight) {
+        if cfg!(debug_assertions) {
+            let found = self.b.ins().load(I8, FLAGS, at, offset);
+            let wrong = self.b.ins().icmp_imm_u(IntCC::NotEqual, found, t.list().0);
+            let list = self.load(at, offset + PAYLOAD);
+            let len = self.load(list, self.layout.len);
+            let zero = self.b.ins().iconst(I8, 0);
+            let some = self.b.ins().icmp_imm_u(IntCC::NotEqual, len, 0);
+            let c = self.b.ins().select(some, wrong, zero);
+            self.b.ins().trapnz(c, TrapCode::unwrap_user(2));
         }
     }
 
@@ -1452,17 +1521,49 @@ impl<'a, 'p> Gen<'a, 'p> {
         } else {
             let i = self.scalar(i, Repr::Int);
             let list = self.load(at, offset + PAYLOAD);
-            if let Whole::Packed(p) = kind {
-                let at = self.packed_item(list, i, n, p);
-                let x = self.load_packed(at, p);
-                self.free(v);
-                self.tmp = tmp;
-                return x;
+            match kind {
+                Whole::Tight(t) => {
+                    self.trust(at, offset, t);
+                    let at = self.tight_item(list, i, n, t);
+                    let x = self.load_tight(at, t);
+                    self.free(v);
+                    self.tmp = tmp;
+                    return x;
+                }
+                Whole::Open => {
+                    let pair = self.open_item((at, offset), list, i, n);
+                    self.free(v);
+                    self.put(self.base, self.offset(tmp), pair);
+                    self.set_tmp(tmp + 1);
+                    return Val::Temp(tmp);
+                }
+                _ => self.item(list, i, n),
             }
-            self.item(list, i, n)
         };
         self.tmp = tmp;
         self.part(v, found, 0, r)
+    }
+
+    /// A copy of an item from a list with any kind of items.
+    fn open_item(&mut self, (at, offset): (V, i32), list: V, i: V, n: &Node) -> (V, V) {
+        let (plain, other, end) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+        let out = [self.b.append_block_param(end, I64), self.b.append_block_param(end, I64)];
+        let item = self.item(list, i, n);
+        let c = self.has_tag(at, offset, LIST);
+        self.branch(c, plain, other);
+        self.b.switch_to_block(plain);
+        let (head, payload) = self.copy(item, 0);
+        self.jump(end, &[head, payload]);
+        self.b.switch_to_block(other);
+        // Only numbers and bools, so the temporary needs no cleaning up.
+        let t = self.tmp;
+        self.max_tmp = self.max_tmp.max(t + 1);
+        let args = [self.address(at, offset), i, self.temp_address(t)];
+        self.rt(rt::item as *const u8, &args, None);
+        let (head, payload) = (self.load(self.base, self.offset(t)), self.load(self.base, self.offset(t) + PAYLOAD));
+        self.jump(end, &[head, payload]);
+        self.b.switch_to_block(end);
+        (out[0], out[1])
     }
 
     /// Looks up a key. Also returns where the key is, for the caller to drop.
@@ -1473,16 +1574,22 @@ impl<'a, 'p> Gen<'a, 'p> {
     }
 
     fn steps(&mut self, place: &'p Place) -> Vec<Stepped<'p>> {
-        (place.steps.iter())
-            .map(|s| match s {
+        let last = place.steps.len().wrapping_sub(1);
+        let item = Tight::of(self.f.repr(place.ty));
+        (place.steps.iter().enumerate())
+            .map(|(k, s)| match s {
                 Step::Field(i) => Stepped::Field(*i),
                 Step::Index(n) => {
                     let v = self.eval(n);
-                    Stepped::Index(self.scalar(v, Repr::Int), n)
+                    let i = self.scalar(v, Repr::Int);
+                    match item.filter(|_| k == last) {
+                        Some(t) => Stepped::Item(t, i, n),
+                        None => Stepped::Index(i, n),
+                    }
                 }
                 Step::Item(p, n) => {
                     let v = self.eval(n);
-                    Stepped::Item(*p, self.scalar(v, Repr::Int), n)
+                    Stepped::Item((*p).into(), self.scalar(v, Repr::Int), n)
                 }
                 Step::Key(n) => {
                     let v = self.eval(n);
@@ -1525,9 +1632,10 @@ impl<'a, 'p> Gen<'a, 'p> {
                     let list = self.own(at, offset);
                     (self.item(list, *i, n), 0)
                 }
-                Stepped::Item(p, i, n) => {
+                Stepped::Item(t, i, n) => {
+                    self.trust(at, offset, *t);
                     let list = self.own(at, offset);
-                    (self.packed_item(list, *i, n, *p), 0)
+                    (self.tight_item(list, *i, n, *t), 0)
                 }
                 Stepped::Key(key, n) => {
                     let insert = self.b.ins().iconst(I8, (insert && i + 1 == steps.len()) as i64);
@@ -1535,6 +1643,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                     let at = self.rt(rt::map_place as *const u8, &args, Some(I64)).expect("returns an address");
                     let missing = self.b.ins().icmp_imm_u(IntCC::Equal, at, 0);
                     self.check(Some(missing));
+                    self.drop_at(self.base, self.offset(*key));
                     (at, 0)
                 }
             };
@@ -1575,6 +1684,18 @@ impl<'a, 'p> Gen<'a, 'p> {
         // Indexes are worked out before the value, in reading order.
         let steps = self.steps(place);
         let v = self.eval(x);
+        if let (Some((Stepped::Index(i, at), outer)), true) = (steps.split_last(), self.f.is_open(place.ty)) {
+            // The list can have any kind of items.
+            let t = self.to_temp(v);
+            let whole = self.walk(place, outer, false);
+            let list = self.own(whole.0, whole.1);
+            self.item(list, *i, at);
+            let args = [self.vm, self.pin(n), self.address(whole.0, whole.1), *i, self.temp_address(t)];
+            let status = self.rt(rt::set_item as *const u8, &args, Some(I8));
+            self.check(status);
+            self.tmp = tmp;
+            return;
+        }
         // The place can be inside what `v` borrows from.
         let v = match v {
             Val::Borrow(..) if in_registers(r) => {
@@ -1584,15 +1705,18 @@ impl<'a, 'p> Gen<'a, 'p> {
             Val::Borrow(..) => Val::Temp(self.to_temp(v)),
             v => v,
         };
-        if let Some(Stepped::Item(p, ..)) = steps.last() {
+        if let Some(Stepped::Item(t, ..)) = steps.last() {
             let mut v = self.scalar(v, r);
             let (at, _) = self.walk(place, &steps, false);
             if let Some(op) = op {
-                let old = self.load_packed(at, *p);
+                let old = self.load_tight(at, *t);
                 let old = self.scalar(old, r);
                 v = self.arith(op, n, r, old, v, by);
             }
-            self.store_packed(at, *p, v, n);
+            if *t == Tight::Bytes {
+                self.check_byte(v, n);
+            }
+            self.store_tight(at, *t, v);
             self.tmp = tmp;
             return;
         }
@@ -1655,14 +1779,67 @@ impl<'a, 'p> Gen<'a, 'p> {
     fn push(&mut self, place: &'p Place, x: &'p Node) {
         let tmp = self.tmp;
         let v = self.eval(x);
-        let v = if let Val::Borrow(..) = v { Val::Temp(self.to_temp(v)) } else { v };
+        if let Some(t) = Tight::of(self.f.repr(x.ty)) {
+            let v = self.scalar(v, t.repr());
+            return self.push_tight(place, t, v);
+        }
+        let open = self.f.is_open(x.ty);
+        let v = if matches!(v, Val::Borrow(..)) || open { Val::Temp(self.to_temp(v)) } else { v };
         let steps = self.steps(place);
         let (at, offset) = self.walk(place, &steps, false);
-        self.append(at, offset, v);
+        if let (Val::Temp(t), true) = (v, open) {
+            self.push_open(at, offset, t);
+        } else {
+            self.append(at, offset, v);
+        }
         self.tmp = tmp;
     }
 
-    /// Adds a value to the end of the list at an address.
+    /// Moves an item of any type from a temporary to the end of the list at an address.
+    fn push_open(&mut self, at: V, offset: i32, t: usize) {
+        let args = [self.address(at, offset), self.temp_address(t)];
+        self.rt(rt::push as *const u8, &args, None);
+    }
+
+    fn push_tight(&mut self, place: &'p Place, t: Tight, v: V) {
+        let tmp = self.tmp;
+        let steps = self.steps(place);
+        let (at, offset) = self.walk(place, &steps, false);
+        self.append_tight(at, offset, t, v);
+        self.tmp = tmp;
+    }
+
+    /// Adds a number or a bool to the end of the list at an address.
+    fn append_tight(&mut self, at: V, offset: i32, t: Tight, v: V) {
+        let (tag, helper) = t.list();
+        let list = self.load(at, offset + PAYLOAD);
+        let count = self.load(list, 0);
+        let len = self.load(list, self.layout.len);
+        let cap = self.load(list, self.layout.cap);
+        // It is kept in the right way, nothing else shares it, and there is room.
+        let a = self.has_tag(at, offset, tag);
+        let b = self.b.ins().icmp_imm_u(IntCC::Equal, count, 1);
+        let c = self.b.ins().icmp(IntCC::UnsignedLessThan, len, cap);
+        let c = self.b.ins().band(b, c);
+        let c = self.b.ins().band(a, c);
+        let (fits, other, end) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+        self.b.set_cold_block(other);
+        self.branch(c, fits, other);
+        self.b.switch_to_block(fits);
+        let data = self.load(list, self.layout.data);
+        let to = self.tight_at(data, len, t);
+        self.store_tight(to, t, v);
+        let len = self.b.ins().iadd_imm_s(len, 1);
+        self.b.ins().store(FLAGS, len, list, self.layout.len);
+        self.jump(end, &[]);
+        self.b.switch_to_block(other);
+        let args = [self.address(at, offset), v];
+        self.rt(helper, &args, None);
+        self.jump(end, &[]);
+        self.b.switch_to_block(end);
+    }
+
+    /// Adds a value to the end of the list at an address, when its type isn't open.
     fn append(&mut self, at: V, offset: i32, v: Val) {
         let list = self.own(at, offset);
         let len = self.load(list, self.layout.len);
@@ -1684,8 +1861,7 @@ impl<'a, 'p> Gen<'a, 'p> {
         self.tmp = used;
         self.b.switch_to_block(grow);
         let t = self.to_temp(v);
-        let args = [self.address(at, offset), self.temp_address(t)];
-        self.rt(rt::push as *const u8, &args, None);
+        self.push_open(at, offset, t);
         self.jump(end, &[]);
         self.b.switch_to_block(end);
         self.tmp = used;
@@ -1809,6 +1985,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                     let args =
                         [self.vm, self.pin(n), self.temp_address(tmp), self.temp_address(key), insert];
                     let at = self.rt(rt::map_place as *const u8, &args, Some(I64)).expect("returns an address");
+                    self.drop_at(self.base, self.offset(key));
                     let pair = self.take(Val::Temp(t));
                     self.drop_at(at, 0);
                     self.put(at, 0, pair);
@@ -1818,11 +1995,24 @@ impl<'a, 'p> Gen<'a, 'p> {
             }
             Kind::List(xs) => self.op_with(n, xs),
             Kind::Interp(xs) => {
-                for x in xs {
+                // Texts in the code are there for good, so they don't have to be counted. They only
+                // go into the frame when nothing can fail anymore, because then all of it is dropped.
+                let (mut lent, mut fixed) = (0, vec![]);
+                for (i, x) in xs.iter().enumerate() {
                     let v = self.eval(x);
-                    self.to_temp(v);
+                    if let (Kind::Str(_), Val::Borrow(at, offset), true) = (&x.kind, v, i < 64) {
+                        lent |= 1 << i;
+                        fixed.push((self.tmp, at, offset));
+                        self.set_tmp(self.tmp + 1);
+                    } else {
+                        self.to_temp(v);
+                    }
                 }
-                let args = [self.vm, self.temp_address(tmp), self.int(xs.len() as i64)];
+                for (t, at, offset) in fixed {
+                    let pair = (self.load(at, offset), self.load(at, offset + PAYLOAD));
+                    self.put(self.base, self.offset(t), pair);
+                }
+                let args = [self.vm, self.temp_address(tmp), self.int(xs.len() as i64), self.int(lent)];
                 self.rt(rt::interp as *const u8, &args, None);
                 self.set_tmp(tmp + 1);
                 Val::Temp(tmp)
@@ -1986,22 +2176,20 @@ impl<'a, 'p> Gen<'a, 'p> {
                 let fields = self.load(at, offset + PAYLOAD);
                 self.part(v, fields, field_offset(*i), r)
             }
-            Kind::Index(x, i) => self.index(n, x, i, Whole::List),
+            Kind::Index(x, i) => {
+                let kind = if self.f.is_open(n.ty) { Whole::Open } else { Tight::of(r).map_or(Whole::List, Whole::Tight) };
+                self.index(n, x, i, kind)
+            }
             Kind::Key(x, i) => self.index(n, x, i, Whole::Map),
-            Kind::Item(p, x, i) => self.index(n, x, i, Whole::Packed(*p)),
+            Kind::Item(p, x, i) => self.index(n, x, i, Whole::Tight((*p).into())),
             Kind::PushItem(p, place, x) => {
-                let r = if *p == Packed::Bytes { Repr::Int } else { Repr::Float };
+                let t = Tight::from(*p);
                 let v = self.eval(x);
-                let v = self.scalar(v, r);
-                if *p == Packed::Bytes {
+                let v = self.scalar(v, t.repr());
+                if t == Tight::Bytes {
                     self.check_byte(v, n);
                 }
-                let steps = self.steps(place);
-                let (at, offset) = self.walk(place, &steps, false);
-                let list = self.address(at, offset);
-                let f = if *p == Packed::Bytes { rt::push_byte as *const u8 } else { rt::push_float as *const u8 };
-                self.rt(f, &[list, v], None);
-                self.tmp = tmp;
+                self.push_tight(place, t, v);
                 Val::Tag(UNIT)
             }
             Kind::Provide(layers, body) => {
@@ -2092,7 +2280,10 @@ impl<'a, 'p> Gen<'a, 'p> {
             Kind::ForList { slot, index, list, packed, body } => {
                 let v = self.eval(list);
                 self.to_temp(v);
-                self.for_list(tmp, *index, &[*slot], *packed, body);
+                let item = self.f.slots[*slot];
+                let kind = packed.map(Tight::from).or(Tight::of(self.f.repr(item)));
+                self.get_items(tmp, kind, self.f.is_open(item));
+                self.for_list(tmp, *index, &[*slot], kind, body);
                 self.free(Val::Temp(tmp));
                 Val::Tag(UNIT)
             }
@@ -2143,9 +2334,20 @@ impl<'a, 'p> Gen<'a, 'p> {
         Val::Temp(tmp)
     }
 
+    /// Prepares the list in a temporary for a loop over its items.
+    fn get_items(&mut self, t: usize, kind: Option<Tight>, open: bool) {
+        if open {
+            let list = self.temp_address(t);
+            self.rt(rt::unpack as *const u8, &[list], None);
+        } else if let Some(kind) = kind {
+            let offset = self.offset(t);
+            self.trust(self.base, offset, kind);
+        }
+    }
+
     /// Goes over lists of the same length at once. They are temporaries from `first` on, one for
     /// each slot. Nothing can change them, because changing a shared list copies it.
-    fn for_list(&mut self, first: usize, index: Option<usize>, slots: &[usize], packed: Option<Packed>, body: &'p Node) {
+    fn for_list(&mut self, first: usize, index: Option<usize>, slots: &[usize], kind: Option<Tight>, body: &'p Node) {
         let mut data = Vec::new();
         let mut len = self.vm;
         for k in 0..slots.len() {
@@ -2164,10 +2366,10 @@ impl<'a, 'p> Gen<'a, 'p> {
             self.set_slot(index, Val::Int(x));
         }
         for (slot, data) in slots.iter().zip(data) {
-            let item = match packed {
-                Some(p) => {
-                    let at = self.packed_at(data, x, p);
-                    self.load_packed(at, p)
+            let item = match kind {
+                Some(t) => {
+                    let at = self.tight_at(data, x, t);
+                    self.load_tight(at, t)
                 }
                 None => {
                     let offset = self.b.ins().ishl_imm_u(x, 4);
@@ -2233,17 +2435,26 @@ impl<'a, 'p> Gen<'a, 'p> {
             })
             .collect();
         let first = self.tmp;
+        // How the items are kept that go in, and those that come out.
+        let item = f.slots[(m == Method::ListFold) as usize];
+        let kind = Tight::of(f.repr(item));
+        self.get_items(list, kind, f.is_open(item));
+        let (kind_out, open_out) = match m {
+            Method::ListMap => (Tight::of(f.repr(f.ret)), f.is_open(f.ret)),
+            _ => (kind, f.is_open(item)),
+        };
+        let tag_out = self.int(kind_out.map_or(LIST, |t| t.list().0));
         let whole = self.load(self.base, self.offset(list) + PAYLOAD);
         let len = self.load(whole, self.layout.len);
         let data = self.load(whole, self.layout.data);
         let to = self.temp_address(out);
         match m {
             Method::ListMap => {
-                self.rt(rt::new_list as *const u8, &[to, len], None);
+                self.rt(rt::new_list as *const u8, &[to, len, tag_out], None);
             }
             Method::ListFilter => {
                 let none = self.int(0);
-                self.rt(rt::new_list as *const u8, &[to, none], None);
+                self.rt(rt::new_list as *const u8, &[to, none, tag_out], None);
             }
             Method::ListFind => {
                 let none = self.int(NONE);
@@ -2268,8 +2479,16 @@ impl<'a, 'p> Gen<'a, 'p> {
 
         self.b.switch_to_block(inside);
         let at = self.b.use_var(i);
-        let offset = self.b.ins().ishl_imm_u(at, 4);
-        let item = self.b.ins().iadd(data, offset);
+        let item = match kind {
+            Some(t) => {
+                let at = self.tight_at(data, at, t);
+                self.load_tight(at, t)
+            }
+            None => {
+                let offset = self.b.ins().ishl_imm_u(at, 4);
+                Val::Borrow(self.b.ins().iadd(data, offset), 0)
+            }
+        };
         let mut given = Vec::new();
         if m == Method::ListFold {
             given.push((0, match &total {
@@ -2280,7 +2499,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 None => Val::Temp(out),
             }));
         }
-        given.push((given.len(), Val::Borrow(item, 0)));
+        given.push((given.len(), item));
         given.extend(captured);
         let mut regs = vec![];
         for (slot, v) in given {
@@ -2298,12 +2517,19 @@ impl<'a, 'p> Gen<'a, 'p> {
         let v = self.enter(n, f, first, &regs);
         match m {
             Method::ListMap => {
-                let pair = self.take(v);
                 // There is room for all of them.
                 let result = self.load(self.base, self.offset(out) + PAYLOAD);
                 let to = self.load(result, self.layout.data);
-                let to = self.b.ins().iadd(to, offset);
-                self.put(to, 0, pair);
+                if let Some(t) = kind_out {
+                    let x = self.scalar(v, t.repr());
+                    let to = self.tight_at(to, at, t);
+                    self.store_tight(to, t, x);
+                } else {
+                    let pair = self.take(v);
+                    let offset = self.b.ins().ishl_imm_u(at, 4);
+                    let to = self.b.ins().iadd(to, offset);
+                    self.put(to, 0, pair);
+                }
                 let len = self.b.ins().iadd_imm_s(at, 1);
                 self.b.ins().store(FLAGS, len, result, self.layout.len);
                 self.jump(next, &[]);
@@ -2333,12 +2559,23 @@ impl<'a, 'p> Gen<'a, 'p> {
                 self.b.switch_to_block(found);
                 match m {
                     Method::ListFilter => {
-                        self.append(self.base, self.offset(out), Val::Borrow(item, 0));
+                        match (kind, item) {
+                            (Some(t), v) => {
+                                let x = self.scalar(v, t.repr());
+                                self.append_tight(self.base, self.offset(out), t, x);
+                            }
+                            (None, v) if open_out => {
+                                let t = self.to_temp(v);
+                                self.push_open(self.base, self.offset(out), t);
+                                self.tmp = t;
+                            }
+                            (None, v) => self.append(self.base, self.offset(out), v),
+                        }
                         self.jump(next, &[]);
                     }
                     m => {
                         if m == Method::ListFind {
-                            let pair = self.copy(item, 0);
+                            let pair = self.take(item);
                             let pair = self.some(pair);
                             self.put(self.base, self.offset(out), pair);
                         }
@@ -2369,6 +2606,10 @@ impl<'a, 'p> Gen<'a, 'p> {
             }
             _ => Val::Temp(out),
         };
+        if open_out && m == Method::ListMap {
+            let list = self.temp_address(out);
+            self.rt(rt::pack as *const u8, &[list], None);
+        }
         let Val::Temp(_) = result else {
             self.free(Val::Temp(list));
             return result;

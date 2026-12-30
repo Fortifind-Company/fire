@@ -142,6 +142,9 @@ pub fn write(p: &Program, v: &Value, out: &mut String) -> Result<(), String> {
         Value::Str(s) => write_str(s, out),
         Value::Some(v) => write(p, v, out)?,
         Value::List(vs) => write_all(['[', ']'], vs.iter(), out, |v, out| write(p, v, out))?,
+        Value::Ints(_) | Value::Reals(_) | Value::Bools(_) => {
+            write_all(['[', ']'], v.items(), out, |v, out| write(p, &v, out))?;
+        }
         Value::Map(m) => write_map(p, m, out)?,
         Value::Struct(id, fields) => {
             let names = &p.structs[*id as usize].1;
@@ -482,7 +485,7 @@ impl Builder<'_> {
             (Shape::Unit, j) => return self.wrong("null", &j),
             (Shape::Opt(_), Json::Null) => Value::None,
             (Shape::Opt(t), j) => Value::Some(Rc::new(self.build(*t, j)?)),
-            (Shape::List(t), Json::List(js)) => Value::List(Rc::new(self.list(|_| *t, js)?)),
+            (Shape::List(t), Json::List(js)) => Value::list(self.list(|_| *t, js)?),
             (Shape::List(_), j) => return self.wrong("a list", &j),
             (Shape::Map(k, v), Json::Map(js)) => {
                 let mut out = Vec::with_capacity(js.len());

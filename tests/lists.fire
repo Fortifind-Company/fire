@@ -1,0 +1,152 @@
+// Lists of numbers and bools are kept without a tag for each item. Functions for lists of any type
+// don't know that when they are made, so each thing is done here with its own type and with `T`.
+struct Q { a: int, f: float, b: bool }
+struct Box<T> { items: [T], one: T }
+fn put<T>(xs: [T], x: T) -> [T] {
+    let mut ys = xs
+    ys.push(x)
+    ys
+}
+fn swap<T>(xs: [T]) -> [T] {
+    let mut ys = xs
+    let a = ys[0]
+    ys[0] = ys[ys.len() - 1]
+    ys[ys.len() - 1] = a
+    ys
+}
+fn back<T>(xs: [T]) -> [T] {
+    let mut from = xs
+    let mut out: [T] = []
+    while from.len() > 0 {
+        match from.pop() {
+            some(x) => { out.push(x) }
+            none => {}
+        }
+    }
+    out
+}
+fn each<T, U>(xs: [T], f: fn(T) -> U) -> [U] {
+    let mut out: [U] = []
+    for x in xs { out.push(f(x)) }
+    out
+}
+fn all_of<T>(xs: [T]) -> [T] { xs.map(x => x).filter(x => true) }
+fn via<T, U>(xs: [T], f: fn(T) -> U) -> [U] { xs.map(f) }
+fn flat<T>(xs: [[T]]) -> [T] {
+    let mut out: [T] = []
+    for x in xs { out += x }
+    out
+}
+fn deep<T>(xs: [[T]], x: T) -> [[T]] {
+    let mut ys = xs
+    ys.push([x, x])
+    ys[0].push(x)
+    ys[ys.len() - 1][1] = ys[0][0]
+    ys
+}
+fn sum<T: Num>(xs: [T], z: T) -> T {
+    let mut s = z
+    for x in xs { s += x }
+    s
+}
+fn add_all<T: Num>(xs: [T], z: T) -> [T] {
+    let mut ys = xs
+    for i in 0..ys.len() { ys[i] += z }
+    ys
+}
+fn group<T>(xs: [T], n: int) -> [str: [T]] {
+    let mut m: [str: [T]] = [:]
+    for i, x in xs {
+        let k = "k${i % n}"
+        if !m.has(k) { m[k] = [] }
+        m[k].push(x)
+    }
+    m
+}
+fn check<T>(xs: [T], x: T) {
+    assert put(xs, x).len() == xs.len() + 1
+    assert put(xs, x)[xs.len()] == x
+    assert put([], x) == [x]
+    assert swap(swap(xs)) == xs && swap(xs)[0] == xs[xs.len() - 1]
+    assert back(xs) == xs.reverse() && back(back(xs)) == xs
+    assert all_of(xs) == xs && all_of(all_of(xs)) + [] == xs
+    assert each(xs, y => y) == xs && via(xs, y => [y])[0] == [xs[0]]
+    assert flat([xs, [], xs]) == xs + xs && flat([xs.slice(0, 0)]) == []
+    assert flat(deep([xs, []], x)) == xs + [x, x, xs[0]]
+    assert flat(group(xs, 1).values()) == xs
+    assert group(xs, 2).keys() == ["k0", "k1"]
+    let b = Box { items: xs, one: x }
+    let mut c = b
+    c.items.push(c.one)
+    c.items[0] = c.one
+    assert b.items == xs && c.items == [x] + xs.slice(1, xs.len()) + [x]
+    assert xs.fold([], (all, y) => all + [y]) == xs
+    assert xs.contains(xs[1]) && !xs.slice(0, 0).contains(x)
+    assert xs.find(y => y == xs[1]) == some(xs[1])
+    assert (xs == []) == false && xs.slice(0, 0) == []
+}
+test "every kind of item" {
+    check([1, 2, 3], 9)
+    check([1.5, 0.0 - 2.0, 3.0], 9.0)
+    check([true, false, true], false)
+    check(["a", "b"], "c")
+    check([Q { a: 1, f: 2.0, b: true }, Q { a: 2, f: 0.5, b: false }], Q { a: 3, f: 0.0, b: true })
+    check([some(1), none], some(2))
+    check([[1], [2, 3]], [])
+    check([[true], []], [false])
+    check([["a": 1], ["b": 2]], ["a": 3])
+    // Long enough to grow several times.
+    let many = range(0, 100)
+    check(many, 5)
+    check(many.map(i => i.to_float()), 5.0)
+    check(many.map(i => i % 3 == 0), true)
+    check(many.map(i => "${i}"), "five")
+}
+test "numbers" {
+    assert sum([1, 2, 3], 4) == 10 && sum([0.5, 0.25], 0.0) == 0.75
+    assert add_all([1, 2], 3) == [4, 5] && add_all([0.5], 1.0) == [1.5]
+    let mut xs = [3, 1, 2]
+    let old = xs
+    xs[1] *= 5
+    xs[2] <<= 4
+    xs += xs
+    assert xs == [3, 5, 32, 3, 5, 32] && old == [3, 1, 2]
+    assert xs.sort() == [3, 3, 5, 5, 32, 32] && xs.max() == some(32) && old.min() == some(1)
+    assert old.sort_by(x => 0 - x) == [3, 2, 1]
+    let mut fs = [2.5, 0.0 - 1.0]
+    fs[0] /= 2.0
+    fs.push(7.0)
+    assert fs == [1.25, 0.0 - 1.0, 7.0] && fs.sort()[0] == 0.0 - 1.0
+    assert fs.to_floats().to_list() == fs && "${fs.to_floats()}" == "floats([1.25, -1.0, 7.0])"
+    let mut bs = [true]
+    bs[0] = !bs[0]
+    bs += [true, bs[0]]
+    assert "${bs}" == "[false, true, false]" && bs.pop() == some(false) && bs.len() == 2
+    assert bs.any(b => b) && !bs.all(b => b)
+    let nan = 0.0 / 0.0
+    assert [nan] != [nan] && [0.0] == [0.0 - 0.0]
+}
+test "inside each other, as keys and as text" {
+    let mut grid = range(0, 3).map(y => range(0, 3).map(x => x * y))
+    let old = grid
+    grid[2][1] += 10
+    grid[0] = [7]
+    assert "${grid}" == "[[7], [0, 1, 2], [0, 12, 4]]" && old[2] == [0, 2, 4]
+    let mut m = [[1, 2]: [true], []: [false, false]]
+    m[[1, 2]].push(false)
+    m[[3]] = []
+    assert m[[1, 2]] == [true, false] && m[[]].len() == 2 && m.has([3])
+    assert "${m}" == "[[]: [false, false], [1, 2]: [true, false], [3]: []]"
+    assert [2: 0.5, 1: 1.5].values() == [1.5, 0.5] && [2: 0.5, 1: 1.5].keys() == [1, 2]
+    let read: Result<[[float]], str> = from_json("[[1, 2.5], []]")
+    assert read == Result.Ok([[1.0, 2.5], []]) && to_json([true, false]) == "[true,false]"
+    assert "a,b".split(",").map(s => s.len()) == [1, 1]
+    assert [1.5, 2.5].parallel_map(x => x > 2.0) == [false, true]
+    assert range(0, 1000).parallel_map(x => [x, x]).map(p => p[1]) == range(0, 1000)
+}
+test "random lists stay the same" (xs: [int], ys: [float], zs: [bool], q: [Q]) {
+    assert back(back(xs)) == xs && all_of(xs).reverse() == back(xs)
+    assert flat([zs, zs]) == zs + zs && each(zs, z => !z).map(z => !z) == zs
+    assert each(q, x => x.a) == q.map(x => x.a)
+    assert each(ys, y => 1).len() == ys.len()
+}

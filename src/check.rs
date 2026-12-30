@@ -893,7 +893,7 @@ struct Cx<'a> {
     in_test: bool,
     /// The types that the code refers to by number, and what they turn into.
     used: RefCell<Vec<Type>>,
-    types: Rc<OnceCell<Vec<Repr>>>,
+    types: Rc<OnceCell<Vec<(Repr, bool)>>>,
     /// What each type variable turned out to be.
     subst: RefCell<Vec<Option<Type>>>,
 }
@@ -1047,9 +1047,10 @@ impl<'a> Cx<'a> {
         let repr = |t: &Type| match self.resolve(t) {
             Type::Struct(i, args) => {
                 let (_, fields, names) = &self.defs.structs[i];
-                Flat::new(i, fields.iter().map(|(_, t)| simple(&t.subst(names, &args)))).map_or(Repr::Boxed, Repr::Flat)
+                let flat = Flat::new(i, fields.iter().map(|(_, t)| simple(&t.subst(names, &args))));
+                (flat.map_or(Repr::Boxed, Repr::Flat), false)
             }
-            t => simple(&t),
+            t => (simple(&t), matches!(t, Type::Param(_) | Type::Var(_) | Type::Never)),
         };
         let _ = self.types.set(self.used.borrow().iter().map(repr).collect());
         for (t, limit, span, text) in self.pending.borrow().iter() {

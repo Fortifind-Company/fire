@@ -1,0 +1,144 @@
+// Small structs of numbers and bools, which live in registers and not in memory.
+struct P { x: float, v: float }
+struct Mix { n: int, f: float, b: bool }
+struct Eight { a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int }
+struct Seven { a: int, b: bool, c: int, d: int, e: int, f: bool, g: int }
+struct Floats { a: float, b: float, c: float, d: float, e: float, f: float, g: float, h: float }
+struct Nearly { a: float, b: int, c: int, d: int, e: int, f: int, g: int, h: int }
+fn seven(s: Seven, n: int) -> Seven { if n == 0 { s } else { seven(Seven { a: s.g, b: s.f, c: s.a, d: s.c, e: s.d, f: !s.b, g: s.e }, n - 1) } }
+fn floats(s: Floats, n: int) -> Floats { if n == 0 { s } else { floats(Floats { a: s.h, b: s.a, c: s.b, d: s.c, e: s.d, f: s.e, g: s.f, h: s.g + 1.0 }, n - 1) } }
+fn nearly(s: Nearly, n: int) -> Nearly { if n == 0 { s } else { nearly(Nearly { a: s.a * 2.0, b: s.h, c: s.b, d: s.c, e: s.d, f: s.e, g: s.f, h: s.g }, n - 1) } }
+struct Nine { a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int, i: int }
+struct Of<T> { v: T, n: int }
+struct Outer { name: str, p: P, all: [P] }
+enum Shape { Dot(P), Line(P, P), Empty }
+fn step(p: P, dt: float) -> P { P { x: p.x + p.v * dt, v: p.v - p.x * dt } }
+fn same<T>(x: T) -> T { x }
+fn first<T>(xs: [T]) -> T? { if xs.len() > 0 { some(xs[0]) } else { none } }
+fn wrap<T>(v: T) -> Of<T> { Of { v: v, n: 1 } }
+fn turn(e: Eight) -> Eight { Eight { a: e.h, b: e.a, c: e.b, d: e.c, e: e.d, f: e.e, g: e.f, h: e.g } }
+fn deep(e: Eight, n: int) -> Eight { if n == 0 { e } else { deep(turn(e), n - 1) } }
+fn change(p: P) -> P { let mut q = p
+    q.x += 10.0
+    q.v = 0.5
+    q }
+fn pick(ps: [P], i: int) -> P? { if i < ps.len() { some(ps[i]) } else { none } }
+fn may(ps: [P], i: int) -> P? { let p = pick(ps, i)?
+    some(change(p)) }
+fn total(ps: [P]) -> P { ps.fold(P { x: 0.0, v: 0.0 }, (a, b) => P { x: a.x + b.x, v: a.v + b.v }) }
+fn early(n: int) -> Mix { for i in 0..10 { if i == n { return Mix { n: i, f: 0.5, b: true } } }
+    Mix { n: 0 - 1, f: 0.0, b: false } }
+fn fails(p: P, n: int) -> P { P { x: (10 / n).to_float(), v: p.v } }
+service Store { fn put(p: P) -> P
+    fn last() -> P }
+layer Memory: Store { let mut kept = P { x: 1.0, v: 2.0 }
+    fn put(p: P) -> P { let old = kept
+        kept = p
+        kept.v += 1.0
+        old }
+    fn last() -> P { kept } }
+fn use_store() -> P needs { Store } { Store.put(P { x: 5.0, v: 5.0 })
+    let l = Store.last()
+    P { x: l.x + Store.put(l).x, v: Store.last().v } }
+test "flat structs" {
+    let mut p = P { x: 1.0, v: 0.0 }
+    for i in 0..1000 { p = step(p, 0.001) }
+    assert (p.x * 1000.0).to_int() == 540
+    assert change(P { x: 1.0, v: 9.0 }) == P { x: 11.0, v: 0.5 }
+    let e = Eight { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8 }
+    assert deep(e, 8) == e
+    assert deep(e, 3).a == 6
+    assert deep(e, 3) != e
+    assert "${deep(e, 1)}" == "Eight { a: 8, b: 1, c: 2, d: 3, e: 4, f: 5, g: 6, h: 7 }"
+    let n = Nine { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9 }
+    assert same(n) == n
+    assert same(p) == p
+    assert same(e).h == 8
+}
+test "many fields" {
+    let s = Seven { a: 1, b: true, c: 2, d: 3, e: 4, f: false, g: 5 }
+    assert "${seven(s, 1)}" == "Seven { a: 5, b: false, c: 1, d: 2, e: 3, f: false, g: 4 }"
+    assert seven(s, 20) == s
+    assert seven(s, 3) != s
+    let f = Floats { a: 1.0, b: 2.0, c: 3.0, d: 4.0, e: 5.0, f: 6.0, g: 7.0, h: 8.0 }
+    assert "${floats(f, 9)}" == "Floats { a: 9.0, b: 2.0, c: 3.0, d: 4.0, e: 5.0, f: 6.0, g: 7.0, h: 9.0 }"
+    let n = Nearly { a: 1.0, b: 1, c: 2, d: 3, e: 4, f: 5, g: 6, h: 7 }
+    assert "${nearly(n, 3)}" == "Nearly { a: 8.0, b: 5, c: 6, d: 7, e: 1, f: 2, g: 3, h: 4 }"
+    assert [s, seven(s, 1)].map(x => seven(x, 2)) == [seven(s, 2), seven(s, 3)]
+    assert [f].map(x => floats(x, 2)) == [floats(f, 2)]
+    assert [n].map(x => nearly(x, 2)) == [nearly(n, 2)]
+}
+test "in lists and maps" {
+    let mut ps = [P { x: 1.0, v: 2.0 }, P { x: 3.0, v: 4.0 }]
+    let before = ps
+    ps[0].x = 7.0
+    ps[1] = ps[0]
+    ps[0] = P { x: 0.0, v: 0.0 }
+    ps.push(ps[1])
+    assert ps == [P { x: 0.0, v: 0.0 }, P { x: 7.0, v: 2.0 }, P { x: 7.0, v: 2.0 }]
+    assert before == [P { x: 1.0, v: 2.0 }, P { x: 3.0, v: 4.0 }]
+    ps[2] = P { x: 9.0, v: 9.0 }
+    assert ps[1].x == 7.0
+    assert total(ps) == P { x: 16.0, v: 11.0 }
+    assert first(ps) == some(P { x: 0.0, v: 0.0 })
+    assert may(ps, 1) == some(P { x: 17.0, v: 0.5 })
+    assert may(ps, 5) == none
+    let mut m = ["a": ps[1]]
+    m["b"] = P { x: 1.5, v: 1.5 }
+    m["b"].v = 3.0
+    let other = m
+    m["b"] = P { x: 2.0, v: 2.0 }
+    assert other["b"] == P { x: 1.5, v: 3.0 }
+    assert m["b"].x == 2.0
+    assert (m.get("z") ?? P { x: 4.0, v: 4.0 }).x == 4.0
+    assert ps.sort_by(q => 0.0 - q.x)[0].x == 9.0
+    assert ps.filter(q => q.x > 1.0).map(q => change(q)).len() == 2
+    assert ps.find(q => q.v == 9.0) == some(ps[2])
+    let mut sum = 0.0
+    for q in ps { sum += q.x + q.v }
+    for i, q in ps { sum += i.to_float() * q.x }
+    assert sum == 52.0
+}
+test "inside other things" {
+    let mut o = Outer { name: "o", p: P { x: 1.0, v: 1.0 }, all: [] }
+    let copy = o
+    o.p.x = 2.0
+    o.all.push(o.p)
+    o.p = change(o.p)
+    assert copy.p.x == 1.0 && o.all[0].x == 2.0 && o.p.x == 12.0
+    let s = Shape.Line(o.p, copy.p)
+    let len = match s { Shape.Dot(p) => p.x
+        Shape.Line(a, b) => a.x - b.x
+        Shape.Empty => 0.0 }
+    assert len == 11.0
+    let w = wrap(o.p)
+    assert w.v.x == 12.0
+    assert wrap(3) == Of { v: 3, n: 1 }
+    assert wrap(3).v + wrap(4).n == 4
+    assert wrap(wrap(2.5)).v.v == 2.5
+    assert early(3) == Mix { n: 3, f: 0.5, b: true }
+    assert !early(30).b
+    let f = (q: P) => P { x: q.x + o.p.x, v: w.v.v }
+    assert f(copy.p) == P { x: 13.0, v: 0.5 }
+    let kept = P { x: 100.0, v: 1.0 }
+    let g = (k: int) => kept.x + k.to_float()
+    assert [1, 2].map(g) == [101.0, 102.0]
+    let q = if o.name == "o" { kept } else { copy.p }
+    assert q.x == 100.0
+    let r = match some(kept) { some(k) => k
+        none => q }
+    assert r == kept
+    let stored = provide { Memory } { use_store() }
+    assert stored == P { x: 10.0, v: 7.0 }
+}
+fn read(s: str) -> Result<P, str> { from_json(s) }
+test "between threads and as text" {
+    let all = range(0, 100).parallel_map(i => step(P { x: i.to_float(), v: 1.0 }, 0.5))
+    assert all == range(0, 100).map(i => P { x: i.to_float() + 0.5, v: 1.0 - i.to_float() * 0.5 })
+    assert read("{\"x\": 1, \"v\": 2.5}") == Result.Ok(P { x: 1.0, v: 2.5 })
+    assert to_json(early(2)) == "{\"n\":2,\"f\":0.5,\"b\":true}"
+}
+fn main() {
+    print(fails(P { x: 1.0, v: 1.0 }, 5))
+    print([P { x: 1.0, v: 1.0 }].map(p => fails(p, 0)))
+}

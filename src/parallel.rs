@@ -8,6 +8,7 @@ use crate::check;
 use crate::diag::Span;
 use crate::ir::Program;
 use crate::jit;
+use crate::memory;
 use crate::runtime::{fail, Closure, Run, Value, Vm};
 use crate::text::Text;
 use crate::values::Key;
@@ -104,6 +105,7 @@ impl Drop for Inside<'_> {
 }
 
 fn worker(items: &[Item], jobs: Receiver<Arc<Job>>) {
+    let _kept = memory::keep();
     // The same items were checked before.
     let Ok((p, _)) = check::check(items) else { return };
     let mut vm = Vm::for_worker(&p);
@@ -175,7 +177,7 @@ pub fn map(vm: &mut Vm, items: &[Value], f: &Value, span: Span) -> Run<Value> {
     let pool = if items.len() < 2 || shapes { None } else { vm.pool() };
     let Some(Pool(threads)) = pool.filter(|p| !p.0.is_empty()) else {
         let all = items.iter().map(|v| call(vm, f, v.clone(), span)).collect::<Run<Vec<_>>>()?;
-        return Ok(Value::List(Rc::new(all)));
+        return Ok(Value::list(all));
     };
     let job = Arc::new(Job {
         items,
@@ -206,7 +208,7 @@ pub fn map(vm: &mut Vm, items: &[Value], f: &Value, span: Span) -> Run<Value> {
         vm.write(&one.text);
         out.push(one.result?);
     }
-    Ok(Value::List(Rc::new(out)))
+    Ok(Value::list(out))
 }
 
 /// What `look` finds first in the functions inside this value.
@@ -233,6 +235,9 @@ fn copy(vm: &Vm, v: &Value) -> Value {
         Value::Str(s) => Value::Str(Text::from(s.as_str())),
         Value::Some(v) => Value::Some(Rc::new(copy(vm, v))),
         Value::List(vs) => Value::List(Rc::new(all(vs))),
+        Value::Ints(vs) => Value::Ints(Rc::new(Vec::clone(vs))),
+        Value::Reals(vs) => Value::Reals(Rc::new(Vec::clone(vs))),
+        Value::Bools(vs) => Value::Bools(Rc::new(Vec::clone(vs))),
         Value::Map(m) => {
             Value::Map(Rc::new(m.unordered().map(|(k, v)| (Key(copy(vm, &k.0)), copy(vm, v))).collect()))
         }
@@ -255,6 +260,9 @@ fn unshare(v: &mut Value) {
         Value::Str(s) => s.own(),
         Value::Some(v) => unshare(Rc::make_mut(v)),
         Value::List(vs) => Rc::make_mut(vs).iter_mut().for_each(unshare),
+        Value::Ints(vs) => drop(Rc::make_mut(vs)),
+        Value::Reals(vs) => drop(Rc::make_mut(vs)),
+        Value::Bools(vs) => drop(Rc::make_mut(vs)),
         Value::Map(m) => {
             let one = |(k, v): (&Key, &Value)| {
                 let (mut k, mut v) = (k.0.clone(), v.clone());

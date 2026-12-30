@@ -70,6 +70,7 @@ fn main() -> ExitCode {
 }
 
 fn start() -> ExitCode {
+    let _kept = memory::keep();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     if let Some((main, files)) = files::own_app() {

@@ -129,7 +129,7 @@ Your program answers one web request at a time, so `handle` never has to think a
 
 ## How it works
 
-`lexer.rs` → `parser.rs` → `check.rs` (types and services, with `exhaustive.rs` for `match`) → `jit.rs` (machine code, made in memory each time a program starts, with [Cranelift](https://cranelift.dev)) → `runtime.rs` (what that code calls for text, maps, services and errors), with the containers for structs and maps in `values.rs`. Small functions that only use numbers become part of the code that calls them. `parallel.rs` gives every processor core the whole program for itself, so nothing is shared while they work. The built-in services and layers are declared in `prelude.fire`. JSON is in `json.rs`, bytes in `bytes.rs`, files, programs and connections in `system.rs`, the library `crypto` in `crypto.fire` and `crypto.rs`, the library `learn` in `learn.fire` and `matrix.rs`, the web client and server in `web.rs`, app windows in `window.rs`, pages and apps in `ui/` (most of it is Fire), apps made by `fire build` in `files.rs`, and the connection for AI apps in `mcp.rs`.
+`lexer.rs` → `parser.rs` → `check.rs` (types and services, with `exhaustive.rs` for `match`) → `jit.rs` (machine code, made in memory each time a program starts, with [Cranelift](https://cranelift.dev)) → `runtime.rs` (what that code calls for text, maps, services and errors), with the containers for structs and maps in `values.rs`, texts in `text.rs` and the allocator in `memory.rs`. Small functions that only use numbers become part of the code that calls them. `parallel.rs` gives every processor core the whole program for itself, so nothing is shared while they work. The built-in services and layers are declared in `prelude.fire`. JSON is in `json.rs`, bytes in `bytes.rs`, files, programs and connections in `system.rs`, the library `crypto` in `crypto.fire` and `crypto.rs`, the library `learn` in `learn.fire` and `matrix.rs`, the web client and server in `web.rs`, app windows in `window.rs`, pages and apps in `ui/` (most of it is Fire), apps made by `fire build` in `files.rs`, and the connection for AI apps in `mcp.rs`.
 
 `cargo test` runs everything.
 
@@ -137,15 +137,17 @@ On Windows, linking fails if this folder's full path is very long. Point the bui
 
 ## Speed
 
-`bench/` runs the same work in Fire, Python 3.14 and Node 24. Milliseconds on one Windows PC, the middle of 5 runs:
+`bench/` runs the same work in Fire, Python 3.14 and Node 24. Milliseconds on one Windows PC, the middle of 9 runs in turns:
 
 | | Fire | Python | Node |
 |---|---|---|---|
-| Function calls (`fib(30)`) | 10 | 179 | 17 |
-| List updates (sieve) | 61 | 396 | 46 |
-| Lists with `map`, `filter`, `fold` | 8 | 62 | 26 |
-| Text and maps | 28 | 65 | 21 |
-| Structs | 27 | 283 | 15 |
-| Float arithmetic | 25 | 2084 | 33 |
+| Function calls (`fib(30)`) | 11 | 174 | 15 |
+| List updates (sieve) | 12 | 344 | 43 |
+| Lists with `map`, `filter`, `fold` | 4 | 57 | 24 |
+| Text and maps | 15 | 58 | 18 |
+| Structs | 2 | 255 | 12 |
+| Float arithmetic | 28 | 1739 | 31 |
 
-Ints, floats and bools live in registers. List functions like `map` become plain loops when the function is written in place or given by name. Maps are hash tables that work out their sorted order when a program goes over them, so repeated passes over a very large map are slower than looking things up in it.
+These are small tests that measure one thing each, so a whole program can turn out differently. With floats, the processor itself is the limit.
+
+Ints, floats, bools and structs of up to 8 of them live in registers. Lists of them keep the bare numbers next to each other. List functions like `map` become plain loops when the function is written in place or given by name. Maps are hash tables that work out their sorted order when a program goes over them, so repeated passes over a very large map are slower than looking things up in it.
