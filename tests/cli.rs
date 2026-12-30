@@ -166,8 +166,8 @@ fn examples_pass() {
         if f.is_dir() {
             continue;
         }
-        // One runs until it is stopped and the other needs the internet, so only their tests run here.
-        let alone = f.ends_with("site.fire") || f.ends_with("weather.fire");
+        // These run until they are stopped or need the internet, so only their tests run here.
+        let alone = ["site.fire", "cafe.fire", "tasks.fire", "weather.fire"].iter().any(|n| f.ends_with(n));
         for cmd in if alone { &["test"][..] } else { &["test", "run"] } {
             let o = fire(&[cmd, f.to_str().unwrap()], "50\n");
             assert!(o.status.success(), "{cmd} {f:?}\n{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
@@ -604,6 +604,78 @@ fn main() {
     );
     let (ok, _, err) = on("run", "fn main() { print([2, 1, 0].map(x => 10 / x)) }");
     assert!(!ok && err.contains("division by zero") && err.contains("in `function value`, called at"), "{err}");
+}
+
+#[test]
+fn changed_copies() {
+    let types = "struct P { a: int, b: str, c: [int] }\nstruct G<T> { x: T, y: int }\n";
+    program(
+        &format!("{types}fn make() -> P {{ print(\"made\")\n P {{ a: 1, b: \"b\", c: [1] }} }}
+fn main() {{
+    let p = make()
+    print(P {{ ..p, a: p.a + 1 }})
+    print(P {{ ..make(), c: p.c + [2], b: \"new\" }})
+    print(P {{ ..p }} == p)
+    let g = G {{ x: some(1), y: 2 }}
+    print(G {{ ..g, x: none }})
+    print([1, 2].map(n => P {{ ..p, a: n }}.a))
+}}"),
+        "made\nP { a: 2, b: \"b\", c: [1] }\nmade\nP { a: 1, b: \"new\", c: [1, 2] }\ntrue\nG { x: none, y: 2 }\n[1, 2]",
+    );
+    let bad = |body: &str, want: &str| rejects(&format!("{types}fn main() {{ let p = P {{ a: 1, b: \"\", c: [] }}\n{body} }}"), want);
+    bad("print(P { ..1, a: 2 })", "expected");
+    bad("print(P { ..p, d: 2 })", "`P` has no field `d`");
+    bad("print(P { ..p, a: 1, b: \"\", c: [] })", "`..` does nothing");
+    bad("print(P { a: 1, ..p, ..p })", "expected");
+    bad("print({ ..p })", "User { ..old, age: 3 }");
+}
+
+#[test]
+fn json_of_any_type() {
+    program(
+        "struct User { name: str, age: int }
+struct Pair<A, B> { a: A, b: B }
+enum Tree<T> { Leaf, Node([Tree<T>], T) }
+fn read<T: Json>(text: str) -> Result<T, str> { from_json(text) }
+fn both<A: Json, B: Json>(text: str) -> Result<Pair<B, [A]>, str> { read(text) }
+fn like<T: Json>(x: T) -> fn(str) -> Result<T, str> { text => read(text) }
+fn deep<T: Json>(n: int, x: T) -> Result<T, str> { if n == 0 { read(to_json(x)) } else { deep(n - 1, x) } }
+fn main() {
+    let user: Result<User, str> = read(\"{\\\"name\\\": \\\"Ada\\\", \\\"age\\\": 1}\")
+    print(user)
+    let pair: Result<Pair<str?, [bool]>, str> = both(\"{\\\"b\\\": [true]}\")
+    print(pair)
+    let tree: Result<Tree<int>, str> = both(\"{\\\"a\\\": {\\\"Node\\\": [[\\\"Leaf\\\"], 3]}, \\\"b\\\": []}\").pick(1)
+    print(tree)
+    for text in [\"2\", \"\\\"x\\\"\"] { print(like(1)(text)) }
+    print(like([\"a\"])(\"[\\\"b\\\"]\"))
+    print(deep(3, some(User { name: \"Bo\", age: 2 })))
+}
+fn pick<T>(r: Result<Pair<T, [int]>, str>, n: int) -> Result<T, str> {
+    match r { .Ok(p) => .Ok(p.a), .Err(e) => .Err(e) }
+}",
+        "Result.Ok(User { name: \"Ada\", age: 1 })
+Result.Ok(Pair { a: none, b: [true] })
+Result.Ok(Tree.Node([Tree.Leaf], 3))
+Result.Ok(2)
+Result.Err(\"expected a whole number, found a text\")
+Result.Ok([\"b\"])
+Result.Ok(some(User { name: \"Bo\", age: 2 }))",
+    );
+    let read = "fn read<T: Json>(t: str) -> Result<T, str> { from_json(t) }\n";
+    let bad = |rest: &str, want: &str| rejects(&format!("{read}{rest}"), want);
+    rejects("fn read<T>(t: str) -> Result<T, str> { from_json(t) }\nfn main() {}", "allow it with a limit: `<T: Json>`");
+    bad("fn more<T>(t: str) -> Result<T, str> { read(t) }\nfn main() {}", "allow it with a limit");
+    bad("struct A { f: fn() -> int }\nfn main() { let a: Result<A, str> = read(\"\") }", "a function can't be turned into JSON");
+    bad("fn main() { print(read(\"1\")) }", "can't tell which type to read here");
+    bad("fn main() { let f = read\nprint(1) }", "wrap it: `x => read(x)`");
+}
+
+#[test]
+fn math() {
+    prints("print(2.0.pow(10.0))\nprint(1.0.exp().ln())\nprint([0.0.sin(), 0.0.cos(), 0.0.tan(), 0.0.tanh(), 1.5.ceil(), (-1.5).ceil()])\nprint(((1.0.atan2(1.0) * 4.0 - 3.14159265358979).abs() < 0.000001))\nprint((-1.0).ln() == 0.0)",
+        "1024.0\n1.0\n[0.0, 1.0, 0.0, 0.0, 2.0, -1.0]\ntrue\nfalse");
+    prints("print([1.0, 4.0].map(x => x.pow(0.5)))\nlet x = 0.5\nprint((x.asin().sin() - x).abs() + (x.acos().cos() - x).abs() + (x.atan().tan() - x).abs() < 0.000001)", "[1.0, 2.0]\ntrue");
 }
 
 /// The guide is what AI models learn from, so all of its programs must work.

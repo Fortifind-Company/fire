@@ -3,26 +3,10 @@
 // The part of the set to draw. At zoom 1 the picture is 3 high, and each zoom divides that.
 struct View { x: float, y: float, zoom: float }
 
-struct Picture { width: int, height: int, most: int, ms: int, points: str }
+fn start() -> View { View { x: -0.6, y: 0.0, zoom: 1.0 } }
+fn deepest() -> float { 1000000000000.0 }
 
-private fn log2(x: float) -> float {
-    let mut rest = x
-    let mut out = 0.0
-    while rest >= 2.0 {
-        rest = rest / 2.0
-        out += 1.0
-    }
-    let mut part = 0.5
-    for i in 0..8 {
-        rest = rest * rest
-        if rest >= 2.0 {
-            rest = rest / 2.0
-            out += part
-        }
-        part = part / 2.0
-    }
-    out
-}
+private fn log2(x: float) -> float { x.ln() / 2.0.ln() }
 
 // How many steps a point takes to fly away, or -1 if it never does. The fraction makes the colors smooth.
 fn steps(cx: float, cy: float, most: int) -> float {
@@ -38,34 +22,55 @@ fn steps(cx: float, cy: float, most: int) -> float {
     -1.0
 }
 
-// Deeper pictures need more steps to stay sharp.
-fn steps_for(zoom: float) -> int { 250 + (60.0 * log2(zoom)).to_int() }
+// Night first, for the points that never fly away. Then coal, ember, flame and back, in 255 small steps.
+fn colors() -> [str] {
+    let stops = [[16, 10, 14], [72, 16, 14], [168, 38, 12], [247, 112, 28], [255, 205, 98], [255, 244, 214], [214, 92, 30], [70, 20, 24]]
+    let digits = "0123456789abcdef".chars()
+    let mut out = ["#0a0e14"]
+    for i in 0..255 {
+        let from = i * 8 / 255
+        let part = i.to_float() * 8.0 / 255.0 - from.to_float()
+        let mut color = "#"
+        for c in 0..3 {
+            let a = stops[from][c].to_float()
+            let b = stops[(from + 1) % 8][c].to_float()
+            let n = (a + (b - a) * part).to_int()
+            color += digits[n / 16] + digits[n % 16]
+        }
+        out.push(color)
+    }
+    out
+}
 
-// Each point becomes two characters, which stand for a number from 0 to 4095. 4095 is a point that never flies away.
-fn draw(view: View, width: int, height: int) -> str {
-    let digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_".chars()
-    let mut codes: [str] = []
-    for a in digits { for b in digits { codes.push(a + b) } }
-
-    let most = steps_for(view.zoom)
+fn draw(view: View, width: int, height: int) -> Picture {
+    // Deeper pictures need more steps to stay sharp.
+    let most = 250 + (60.0 * log2(view.zoom)).to_int()
     let size = 3.0 / view.zoom / height.to_float()
-    let mut points = ""
+    let mut points: [int] = []
     for row in 0..height {
         let y = view.y + (row - height / 2).to_float() * size
         for column in 0..width {
             let n = steps(view.x + (column - width / 2).to_float() * size, y, most)
-            let code = if n < 0.0 { 4095 } else { (n.sqrt() * 90.0).to_int() }
-            points += codes[if code > 4095 { 4094 } else { code }]
+            let turn = if n > 0.0 { n.sqrt() * 0.1125 } else { 0.0 }
+            points.push(if n < 0.0 { 0 } else { 1 + ((turn - turn.floor()) * 255.0).to_int() })
         }
     }
-    points
+    Picture { width: width, colors: colors(), points: points }
 }
 
-fn picture(view: View, width: int, height: int) -> Picture needs { Clock } {
-    let start = Clock.now_ms()
-    let points = draw(view, width, height)
-    Picture { width: width, height: height, most: steps_for(view.zoom), ms: Clock.now_ms() - start, points: points }
+fn closer(view: View, x: float, y: float) -> View {
+    View { x: x, y: y, zoom: [view.zoom * 3.0, deepest()].min() ?? 1.0 }
 }
+
+fn further(view: View) -> View { if view.zoom <= 3.0 { start() } else { View { ..view, zoom: view.zoom / 3.0 } } }
+
+// Where a click in the picture is. `x` and `y` go from 0 to 1, and the picture is 16 wide and 9 high.
+fn aim(view: View, x: float, y: float) -> View {
+    let high = 3.0 / view.zoom
+    closer(view, view.x + (x - 0.5) * high * 16.0 / 9.0, view.y + (y - 0.5) * high)
+}
+
+fn address(view: View) -> str { "/fractal?x=${view.x}&y=${view.y}&zoom=${view.zoom}" }
 
 // The number in an address, or the usual one if it is missing, not a number or out of range.
 private fn number(values: [str: str], name: str, usual: float, low: float, high: float) -> float {
@@ -77,7 +82,7 @@ fn view_from(values: [str: str]) -> View {
     View {
         x: number(values, "x", -0.6, -3.0, 3.0)
         y: number(values, "y", 0.0, -3.0, 3.0)
-        zoom: number(values, "zoom", 1.0, 1.0, 1000000000000.0)
+        zoom: number(values, "zoom", 1.0, 1.0, deepest())
     }
 }
 
@@ -87,18 +92,23 @@ test "the middle never flies away, far points do at once" {
     assert steps(2.0, 2.0, 500) < 4.0
 }
 
-test "a picture has two characters for each point" {
-    provide { FixedClock(0) } {
-        let small = picture(View { x: -0.6, y: 0.0, zoom: 1.0 }, 8, 6)
-        assert small.points.len() == 96
-        assert small.points.contains("__")
-    }
+test "a picture has a color for each point" {
+    let small = draw(start(), 8, 6)
+    assert small.points.len() == 48
+    assert small.points.all(p => p >= 0 && p < 256)
+    assert small.colors.len() == 256
+    assert to_png(small).starts_with("iVBOR")
 }
 
 test "strange addresses give the usual view" {
-    let usual = View { x: -0.6, y: 0.0, zoom: 1.0 }
-    assert view_from([:]) == usual
-    assert view_from(["x": "abc", "y": "nan", "zoom": "inf"]) == usual
-    assert view_from(["x": "99", "zoom": "-5"]) == usual
+    assert view_from([:]) == start()
+    assert view_from(["x": "abc", "y": "nan", "zoom": "inf"]) == start()
+    assert view_from(["x": "99", "zoom": "-5"]) == start()
     assert view_from(["x": "-0.75", "y": "1e-7", "zoom": "200"]) == View { x: -0.75, y: 0.0000001, zoom: 200.0 }
+}
+
+test "a click in the middle goes straight in, and back out again" {
+    assert start().aim(0.5, 0.5) == View { ..start(), zoom: 3.0 }
+    assert start().aim(0.5, 0.5).further() == start()
+    assert start().aim(1.0, 0.5).x > 2.0
 }

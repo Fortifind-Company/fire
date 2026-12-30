@@ -1,4 +1,4 @@
-// Three small jobs. The page does the same ones in JavaScript, so both can be timed.
+// Three small jobs. The browser does the same ones in JavaScript (see browser.fire), so both can be timed.
 
 struct Lap { answer: str, ms: int }
 

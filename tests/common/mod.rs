@@ -1,9 +1,12 @@
 //! Runs the real `fire` command on small programs.
 #![allow(dead_code)]
 
-use std::io::Write;
-use std::process::{Command, Output, Stdio};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -56,4 +59,62 @@ pub fn stops(body: &str, want: &str) {
     let (ok, _, err) = on("run", &code);
     assert!(!ok && err.contains(want), "{code}\nwanted: {want}\ngot: {err}");
     assert!(!err.contains("panicked"), "{err}");
+}
+
+/// A program that is stopped at the end of the test.
+pub struct Running(pub Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+pub fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+/// A place for the files of one test.
+pub fn folder(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("fire-test-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Runs a server until the result is dropped. The program gets its address as an argument.
+pub fn start_server(dir: &Path, code: &str) -> (Running, u16) {
+    start_server_with(dir, code, &[])
+}
+
+pub fn start_server_with(dir: &Path, code: &str, more: &[&str]) -> (Running, u16) {
+    let port = free_port();
+    let file = dir.join("server.fire");
+    std::fs::write(&file, code).unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_fire"))
+        .args(["run", file.to_str().unwrap(), &format!("127.0.0.1:{port}")])
+        .args(more)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let running = Running(child);
+    for _ in 0..200 {
+        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            return (running, port);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("the server didn't start");
+}
+
+/// Everything the server says to these bytes.
+pub fn talk(port: u16, bytes: &[u8]) -> String {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    // The server may close the connection before it has read everything.
+    let _ = s.write_all(bytes);
+    let mut out = Vec::new();
+    let _ = s.read_to_end(&mut out);
+    String::from_utf8_lossy(&out).into_owned()
 }

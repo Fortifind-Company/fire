@@ -149,8 +149,24 @@
   const like = n => n.nodeType === 1 ? [n.nodeName, n.className, n.getAttribute("name"), n.id].join() : "#" + n.nodeType
   const own = new Set(["data-seen", "open"])
 
+  // A new picture takes the place of the old one once it is there, and the old one fades.
+  const swap = (a, src) => {
+    if (a.nextSibling?.isGhost) a.nextSibling.remove()
+    if (moves() && a.complete && a.offsetWidth && !src.startsWith("data:")) {
+      const ghost = a.cloneNode()
+      ghost.isGhost = true
+      ghost.alt = ""
+      leaving.add(ghost)
+      Object.assign(ghost.style, { position: "absolute", left: a.offsetLeft + "px", top: a.offsetTop + "px", width: a.offsetWidth + "px", height: a.offsetHeight + "px", margin: 0, pointerEvents: "none", transformOrigin: "var(--mx, 50%) var(--my, 50%)" })
+      a.after(ghost)
+      a.src = src
+      a.decode().catch(() => {}).then(() => ghost.animate([{ opacity: 1 }, { opacity: 0, scale: 1.18 }], { duration: time * .8, easing: "ease-out", fill: "forwards" }).onfinish = () => ghost.remove())
+    } else a.src = src
+  }
+
   const set = (a, b) => {
     const was = a.getAttribute("value")
+    if (a.nodeName === "IMG" && a.getAttribute("src") !== b.getAttribute("src")) swap(a, b.getAttribute("src"))
     for (const { name, value } of b.attributes) if (a.getAttribute(name) !== value) a.setAttribute(name, value)
     for (const { name } of [...a.attributes]) if (!b.hasAttribute(name) && !own.has(name)) a.removeAttribute(name)
     if (a.nodeName === "INPUT") {
@@ -251,7 +267,7 @@
   const value = (old, el) => {
     // A tick can also just say that something was clicked: `Msg.Toggle(id)` keeps its number.
     if (el.type === "checkbox") return typeof old === "boolean" ? el.checked : old
-    if (typeof old === "number") return el.value.trim() === "" || isNaN(el.value) ? old : Number(el.value)
+    if (typeof old === "number") return String(el.value).trim() === "" || isNaN(el.value) ? old : Number(el.value)
     return old === null && el.value === "" ? null : el.value
   }
 

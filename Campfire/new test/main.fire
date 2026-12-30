@@ -2,104 +2,241 @@
 //   fire run main.fire
 // Then open http://localhost:8080 in a browser.
 
+import "ui"
 import "fractal.fire"
 import "race.fire"
+import "browser.fire"
 import "weather.fire"
 import "wall.fire"
-import "page.fire"
-import "style.fire"
-import "script.fire"
 
-struct Problem { error: str }
+// Where a picture was clicked, from 0 to 1.
+struct Point { x: float, y: float }
 
-fn problem(status: int, why: str) -> Response { json_reply(status, Problem { error: why }) }
+// How long one job took, in milliseconds.
+struct Heat { job: str, fire: int, browser: int, same: bool }
 
-fn file(kind: str, text: str) -> Response {
-    Response {
-        status: 200
-        headers: [
-            "content-type": "${kind}; charset=utf-8",
-            "cache-control": "no-cache",
-            // Only this website's own files may run here.
-            "content-security-policy": "default-src 'self'; frame-ancestors 'none'"
-        ]
-        body: text
+enum Sky { Unknown, Found(Weather), Trouble(str) }
+
+// What the app remembers about each visitor.
+struct State { view: View, heats: [Heat], race_trouble: str, sky: Sky, draft: NewNote, wall_trouble: str }
+
+enum Msg {
+    Aim(Point), Go(View), Closer, Back
+    Raced(Heat), RaceStopped(str)
+    Ask(str)
+    Leave(NewNote), Look
+}
+
+fn begin() -> State {
+    State { view: start(), heats: [], race_trouble: "", sky: .Unknown, draft: NewNote { name: "", text: "" }, wall_trouble: "" }
+}
+
+fn update(state: State, msg: Msg) -> State needs { Http, Fs, Clock } {
+    let here = state.view
+    match msg {
+        .Aim(p) => State { ..state, view: here.aim(p.x, p.y) }
+        .Go(view) => State { ..state, view: view }
+        .Closer => State { ..state, view: here.closer(here.x, here.y) }
+        .Back => State { ..state, view: here.further() }
+        // A new race starts with the first job.
+        .Raced(heat) => State { ..state, heats: state.heats.filter(h => heat.job != "primes" && h.job != heat.job) + [heat], race_trouble: "" }
+        .RaceStopped(why) => State { ..state, race_trouble: why }
+        .Ask(city) => State { ..state, sky: match weather(city.trim()) {
+            .Ok(found) => .Found(found)
+            .Err(why) => .Trouble(why)
+        } }
+        // After a mistake the text stays, and after a message only the name does.
+        .Leave(new) => match leave(new) {
+            .Ok(_) => State { ..state, draft: NewNote { ..new, text: "" }, wall_trouble: "" }
+            .Err(why) => State { ..state, draft: new, wall_trouble: why }
+        }
+        .Look => state
     }
 }
 
-fn handle(request: Request) -> Response needs { Http, Fs, Clock } {
-    let values = request.query()
-    match "${request.method} ${request.path()}" {
-        "GET /" => file("text/html", page())
-        "GET /style.css" => file("text/css", style())
-        "GET /script.js" => file("text/javascript", script())
-        "GET /icon.svg" => file("image/svg+xml", icon())
-        "GET /api/fractal" => json_reply(200, picture(view_from(values), 800, 450))
-        "POST /api/race" => match run_lap(values.get("job") ?? "") {
-            some(lap) => json_reply(200, lap)
-            none => problem(404, "There is no such job.")
+// ---- what the page shows ----
+
+fn explorer(view: View) -> Ui {
+    let place = (name, x: float, y: float, zoom: float) => button(name, Msg.Go(View { x: x, y: y, zoom: zoom }))
+    let depth = if view.zoom < 1000000.0 { str(view.zoom.to_int()) } else { "${(view.zoom / 1000000.0).to_int()} million" }
+    section("Click the picture to go deeper", [
+        image(view.address(), "The Mandelbrot set in the colors of a fire").attr("width", "960").attr("height", "540")
+            .picks("Go deeper into the picture", Msg.Aim(Point { x: 0.0, y: 0.0 })).reveal(.Grow)
+        , row([
+            button("Closer", Msg.Closer).primary().off(view.zoom >= deepest())
+            , button("Back out", Msg.Back).off(view.zoom <= 1.0)
+            , quiet("Fire works out 518,400 points for each picture. Zoom: ${depth}×").announced()
+        ])
+        , row([
+            place("Seahorses", -0.743643887037151, 0.13182590420533, 900.0)
+            , place("Lightning", -0.10109636384562, 0.95628651080914, 220.0)
+            , place("Elephants", 0.2821, 0.0104, 160.0)
+            , place("Hidden twin", -1.7687788, -0.0017389, 80.0)
+        ]).attr("role", "group").attr("aria-label", "Places worth seeing")
+    ]).id("picture")
+}
+
+fn race(state: State) -> Ui {
+    let jobs = ["primes": "Find all primes below 2 million", "calls": "Call a function 7 million times", "fractions": "Add up 20 million fractions"]
+    let result = (h: Heat) => stack([
+        small_heading(jobs.get(h.job) ?? h.job)
+        , bars(["Fire", "JavaScript"], [h.fire.to_float(), h.browser.to_float()])
+        , quiet(if !h.same { "The answers differ!" } else { if h.fire < h.browser { "Fire was faster." } else { if h.fire > h.browser { "JavaScript was faster." } else { "A tie." } } })
+    ]).key(h.job)
+    let mut blocks = [
+        lead("Both do the same three jobs, once each: Fire on the server, and JavaScript here in your browser. Shorter is faster, in milliseconds.")
+        , tag("button", [Ui.Text(if state.heats.len() == 0 { "Start the race" } else { "Race again" })]).attr("type", "button").class("button primary").id("start-race")
+    ]
+    if state.race_trouble != "" { blocks.push(text(state.race_trouble)) }
+    if state.heats.len() > 0 { blocks.push(grid(state.heats.map(result)).announced()) }
+    section("Race your browser", blocks).id("race")
+}
+
+fn weather_part(sky: Sky) -> Ui {
+    let answer = match sky {
+        .Unknown => quiet("Fire asks open-meteo.com for you.")
+        .Trouble(why) => text(why)
+        .Found(w) => row([stat("${w.degrees}°", w.city), stat("${w.wind} km/h", "wind, ${w.sky}")]).css("gap: 2.5rem")
+    }
+    stack([
+        heading("Weather anywhere").reveal(.Up)
+        , form(Msg.Ask(""), [field("City", "city").limit(60).example("Tokyo"), submit("Ask")])
+        , tag("div", [answer]).announced()
+    ]).id("weather")
+}
+
+fn ago(ms: int) -> str {
+    let minutes = ms / 60000
+    let say = (n: int, unit: str) => "${n} ${unit}${if n == 1 { "" } else { "s" }} ago"
+    if minutes < 1 { return "just now" }
+    if minutes < 60 { return say(minutes, "minute") }
+    if minutes < 1440 { return say(minutes / 60, "hour") }
+    say(minutes / 1440, "day")
+}
+
+fn wall(state: State) -> Ui needs { Fs, Clock } {
+    let messages = match notes() {
+        .Err(why) => text(why)
+        .Ok(all) => if all.len() == 0 { quiet("Nobody has left a message yet. Be the first.") } else {
+            stack(all.slice(0, [all.len(), 50].min() ?? 0).map(n => panel([
+                text(n.text), quiet("${n.name}, ${ago(Clock.now_ms() - n.at)}")
+            ]).key("note ${n.id}")))
         }
-        "GET /api/weather" => {
-            let city = (values.get("city") ?? "").trim()
-            if city == "" || city.len() > 60 { return problem(400, "Write the name of a city.") }
-            match weather(city) {
-                .Ok(weather) => json_reply(200, weather)
-                .Err(why) => problem(502, why)
+    }
+    stack([
+        heading("Leave a message").reveal(.Up)
+        , form(Msg.Leave(NewNote { name: "", text: "" }), [
+            field("Your name", "name").limit(40).value(state.draft.name)
+            , long_field("Message", "text").limit(280).value(state.draft.text)
+            , submit("Leave it")
+            , tag("div", if state.wall_trouble == "" { [] } else { [text(state.wall_trouble)] }).announced()
+        ])
+        , messages
+    ]).id("wall")
+}
+
+fn code_part() -> Ui {
+    section("The code that draws the picture", [
+        lead("Fire runs this for every point, and it runs as machine code.")
+        , code("fn steps(cx: float, cy: float, most: int) -> float {
+    let mut x = 0.0
+    let mut y = 0.0
+    for step in 0..most {
+        let xx = x * x
+        let yy = y * y
+        if xx + yy > 256.0 { return step.to_float() - log2(log2(xx + yy) / 8.0) }
+        y = 2.0 * x * y + cy
+        x = xx - yy + cx
+    }
+    -1.0
+}")
+    ])
+}
+
+fn view(state: State) -> Page needs { Fs, Clock } {
+    page("Campfire", theme(.Dusk), [
+        hero("This website runs on Fire", "The Fire language draws every picture, races your browser, asks about the weather, keeps the messages, and moves everything you see.", [
+            go("Explore", "#picture").primary(), go("Start the race", "#race")
+        ])
+        , explorer(state.view)
+        , race(state)
+        , section("", [split(weather_part(state.sky), wall(state))])
+        , code_part()
+    ])
+        .with_nav("Campfire", [link("Picture", "#picture"), link("Race", "#race"), link("Weather", "#weather"), link("Messages", "#wall")])
+        .with_footer([quiet("Written in Fire, apart from the browser's side of the race.")])
+        .with_backdrop(.Embers)
+        .with_icon("🔥")
+        .with_about("A website that shows what the Fire language can do")
+        .with_script(browser_jobs())
+        .every(20000, Msg.Look)
+}
+
+// ---- the server ----
+
+fn handler() -> fn(Request) -> Response needs { Http, Fs, Clock, Random } {
+    let campfire = app(begin(), update, view)
+    request => {
+        let values = request.query()
+        match "${request.method} ${request.path()}" {
+            "GET /fractal" => file_reply("image/png", to_png(draw(view_from(values), 960, 540)))
+            "GET /race" => match run_lap(values.get("job") ?? "") {
+                some(lap) => json_reply(200, lap)
+                none => text_reply(404, "There is no such job.")
             }
+            _ => if request.path() == "/" { campfire(request) } else { page_reply(404, lost()) }
         }
-        "GET /api/notes" => match notes() {
-            .Ok(notes) => json_reply(200, notes)
-            .Err(why) => problem(500, why)
-        }
-        "POST /api/notes" => {
-            // Browsers don't let other websites send this type, so only this page can write messages.
-            if request.headers.get("content-type") != some("application/json") {
-                return problem(415, "Messages must be sent as JSON.")
-            }
-            let new: Result<NewNote, str> = from_json(request.body)
-            match new {
-                .Ok(new) => match leave(new) {
-                    .Ok(note) => json_reply(201, note)
-                    .Err(why) => problem(400, why)
-                }
-                .Err(why) => problem(400, why)
-            }
-        }
-        _ => problem(404, "There is no such page.")
     }
 }
 
-fn main() needs { Server, Http, Fs, Clock } {
+fn lost() -> Page {
+    page("Not found", theme(.Dusk), [hero("Nothing burns here", "There is no such page.", [go("Back to the fire", "/").primary()])]).with_backdrop(.Embers)
+}
+
+fn main() needs { Server, Http, Fs, Clock, Random, Console } {
     let address = "localhost:8080"
     print("Lighting Campfire at http://${address}")
     print("Leave this window open. Close it to put the fire out.")
-    match Server.listen(address, handle) {
+    match Server.listen(address, handler()) {
         .Ok(_) => {}
         .Err(why) => print("Campfire could not start. Is it already open in another window?\n${why}")
     }
 }
 
-fn send(method: str, url: str, body: str) -> Response needs { Http, Fs, Clock } {
-    handle(Request { method: method, url: url, headers: ["content-type": "application/json"], body: body })
+test "the picture" {
+    provide { MemFs, FixedClock(0), FakeHttp([:]) } {
+        let deep = update(begin(), .Aim(Point { x: 0.5, y: 0.5 }))
+        assert deep.view.zoom == 3.0
+        assert update(deep, .Back) == begin()
+        assert shows(view(deep), "Zoom: 3×")
+    }
 }
 
-test "pages" {
+test "the race" {
     provide { MemFs, FixedClock(0), FakeHttp([:]) } {
-        assert send("GET", "/", "").body.contains("<h1>")
-        assert send("GET", "/script.js", "").headers["content-type"] == "text/javascript; charset=utf-8"
-        assert send("GET", "/secret", "").status == 404
-        assert send("POST", "/api/race?job=cooking", "").status == 404
-        assert send("GET", "/api/weather?city=", "").status == 400
+        let one = update(begin(), .Raced(Heat { job: "primes", fire: 70, browser: 30, same: true }))
+        assert shows(view(one), "JavaScript was faster.")
+        let two = update(one, .Raced(Heat { job: "calls", fire: 10, browser: 30, same: true }))
+        assert two.heats.len() == 2
+        assert update(two, .Raced(Heat { job: "primes", fire: 1, browser: 2, same: true })).heats.len() == 1
     }
 }
 
 test "messages" {
-    provide { MemFs, FixedClock(7), FakeHttp([:]) } {
-        assert send("GET", "/api/notes", "").body == "[]"
-        assert send("POST", "/api/notes", "{\"name\": \"Ada\", \"text\": \"hi\"}").status == 201
-        assert send("GET", "/api/notes", "").body == "[{\"id\":1,\"name\":\"Ada\",\"text\":\"hi\",\"at\":7}]"
-        assert send("POST", "/api/notes", "{\"name\": \"Ada\"}").body == "{\"error\":\"`text` is missing\"}"
-        let other = Request { method: "POST", url: "/api/notes", headers: ["content-type": "text/plain"], body: "{}" }
-        assert handle(other).status == 415
+    provide { MemFs, FixedClock(120000), FakeHttp([:]) } {
+        assert shows(view(begin()), "Nobody has left a message yet.")
+        let wrong = update(begin(), .Leave(NewNote { name: " ", text: "hi" }))
+        assert shows(view(wrong), "Write your name first.")
+        assert wrong.draft.text == "hi"
+        let right = update(wrong, .Leave(NewNote { name: "Ada", text: "<b>hi</b>" }))
+        assert right.draft == NewNote { name: "Ada", text: "" }
+        assert shows(view(right), "<b>hi</b>") && shows(view(right), "Ada, just now")
+        assert ago(60000) == "1 minute ago" && ago(7200000) == "2 hours ago"
+    }
+}
+
+test "the weather can't be reached" {
+    provide { MemFs, FixedClock(0), FakeHttp([:]) } {
+        assert shows(view(update(begin(), .Ask("Paris"))), "The weather service can't be reached.")
     }
 }

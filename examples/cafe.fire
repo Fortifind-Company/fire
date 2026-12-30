@@ -1,0 +1,79 @@
+// A website with animated pages. Every block is Fire: there is no HTML, CSS or JavaScript to write.
+//   fire run examples/cafe.fire
+// Then open http://localhost:8080 in a browser.
+
+import "ui"
+
+fn frame(title: str, blocks: [Ui]) -> Page {
+    page("${title} | Night Owl", theme(.Plum), blocks)
+        .with_nav("Night Owl", [link("Home", "/"), link("Menu", "/menu"), link("Visit", "/#visit")])
+        .with_footer([quiet("Night Owl, 12 Harbour Street. Open from 6 in the evening until 4 in the morning.")])
+        .with_backdrop(.Stars)
+        .with_icon("🦉")
+        .with_about("A café for people who work, study or think at night")
+}
+
+fn home() -> Page {
+    frame("A café for the night", [
+        hero("Coffee for people who are still awake", "A quiet room, good light and strong coffee, long after everything else has closed.", [
+            go("See the menu", "/menu").primary(), go("How to find us", "#visit")
+        ])
+        , ticker(["Slow drip", "Fresh bread at two", "Quiet tables", "Good light", "No music after midnight"])
+        , section("Why people stay", [
+            grid([
+                panel([icon(.Moon), small_heading("Open until four"), text("The kitchen closes at three. The coffee doesn't.")]).hover(.Glow)
+                , panel([icon(.Eye), small_heading("Light you can read by"), text("Every table has its own lamp, and you choose how bright it is.")]).hover(.Glow)
+                , panel([icon(.Bolt), small_heading("A plug at every seat"), text("Nobody has to sit on the floor beside the only one.")]).hover(.Glow)
+            ])
+        ])
+        , split(
+            quote("I wrote my whole thesis at the table by the window.", "Ines, table 4"),
+            grid([stat("22", "tables"), stat("4 am", "last cup")]).drift(0.3)
+        )
+        , band([heading("The first cup is on us"), lead("Say that a computer sent you."), row([go("Choose one", "/menu").primary()])])
+        , section("Finding us", [
+            steps(["Take tram 6 to Harbour Street.", "Walk towards the water.", "Look for the only window with a light in it."])
+        ]).id("visit")
+        , section("Before you come", [
+            question("Can I book a table?", "No. There is nearly always one free, and if not, the counter is nice too.")
+            , question("Is there food?", "Bread from two o'clock on, soup until three, and cake until it is gone.")
+        ])
+    ])
+}
+
+fn menu() -> Page {
+    frame("Menu", [
+        section("Menu", [
+            lead("Everything is made when you order it.")
+            , table(["Coffee", "What it is", "Price"], [
+                ["Night Owl", "Two shots, cold milk, no sugar", "3.80"],
+                ["Slow drip", "Eight minutes, worth all of them", "4.20"],
+                ["Half awake", "Half with caffeine, half without", "3.60"]
+            ])
+        ])
+        , section("How strong is it?", [bars(["Half awake", "Slow drip", "Night Owl"], [60.0, 140.0, 190.0]), quiet("Milligrams of caffeine in one cup.")])
+    ])
+}
+
+fn handle(request: Request) -> Response {
+    match request.path() {
+        "/" => page_reply(200, home())
+        "/menu" => page_reply(200, menu())
+        _ => page_reply(404, frame("Not found", [hero("This page is asleep", "", [go("Back to the start", "/").primary()])]))
+    }
+}
+
+fn main() needs { Server } {
+    print("open http://localhost:8080 (Ctrl+C stops it)")
+    match Server.listen("localhost:8080", handle) {
+        .Ok(_) => {}
+        .Err(why) => print(why)
+    }
+}
+
+test "pages" {
+    let get = url => handle(Request { method: "GET", url: url, headers: [:], body: "" })
+    assert get("/").status == 200 && get("/menu").status == 200
+    assert get("/secret").status == 404
+    assert shows(menu(), "Slow drip")
+}

@@ -36,8 +36,10 @@ bin\fire mcp                           # how to connect AI apps
 
 | | Try |
 |---|---|
-| Websites and APIs | `fire run examples/site.fire`, then open http://localhost:8080. `fire run examples/weather.fire` asks a website |
-| All of it on one page | [Campfire](Campfire/new%20test/main.fire), a website with a zoomable fractal, a race against JavaScript, the weather and saved messages. Double-click `Campfire/new test/start.cmd` |
+| Animated websites | `fire run examples/cafe.fire`, then open http://localhost:8080. Pages, themes and motion without HTML, CSS or JavaScript |
+| Desktop apps | `fire run examples/tasks.fire` opens a window, and `fire build examples/tasks.fire` makes an `.exe` of it |
+| APIs and handmade pages | `fire run examples/site.fire`. `fire run examples/weather.fire` asks a website |
+| All of it on one page | [Campfire](Campfire/new%20test/main.fire), a live website with a zoomable fractal, a race against JavaScript, the weather and saved messages. Double-click `Campfire/new test/start.cmd` |
 | Chats with Claude | `fire run examples/chatbot.fire`. It needs your own API key in `ANTHROPIC_API_KEY` |
 | Apps for others | `fire build <file>` makes one `.exe` with everything in it. The text of the program is inside and can be read, so keep no secrets in it |
 | Let AI models write Fire | `fire mcp` for apps such as Claude, Cursor and VS Code, and [SDKs for Python and JavaScript](sdk/README.md) |
@@ -54,9 +56,9 @@ bin\fire mcp                           # how to connect AI apps
 | Function values | `x => x * 2`, `(a: int, b: int) => a + b`, or a function's name. Their type is written `fn(int) -> int` |
 | Maps | `["a": 1]`, empty `[:]`, `m["a"] = 2`. `m["b"]` stops the program if the key is missing; `m.get("b")` gives `none` |
 | Text | `"total: ${a + b}"` |
-| Structs | `struct User { id: int, name: str }`, `User { id: 1, name: "Ada" }`, `u.name` |
+| Structs | `struct User { id: int, name: str }`, `User { id: 1, name: "Ada" }`, `u.name`, and `User { ..u, id: 2 }` for a changed copy |
 | Enums | `enum Shape { Circle(float), Empty }`, `Shape.Circle(2.0)`, or `.Circle(2.0)` when the type is known |
-| Generics | `struct Stack<T> { items: [T] }`, `fn last<T>(xs: [T]) -> T? { ... }`. `<T: Ord>` allows `<` and sorting, `<T: Num>` allows arithmetic too |
+| Generics | `struct Stack<T> { items: [T] }`, `fn last<T>(xs: [T]) -> T? { ... }`. `<T: Ord>` allows `<` and sorting, `<T: Num>` allows arithmetic too, `<T: Json>` allows `from_json` |
 | Branches | `if a { 1 } else { 2 }`, `match s { .Circle(r) => r, .Empty => 0.0 }` |
 | Loops | `while c { }`, `for i in 0..10 { }`, `for x in xs { }`, `for i, x in xs { }`, `for key, value in m { }`, `break`, `continue` |
 | Optional values | `some(1)`, `none`, `value ?? default`, `value?` to return early with `none` |
@@ -72,14 +74,16 @@ An import adds everything the other file declares, except its `main` and tests. 
 
 Lists, maps and structs are copied when assigned, so changing one never changes another. `match` must cover every case. Whole numbers that get too large stop the program instead of wrapping.
 
-**Functions:** `print` `str` `panic` `parse_int` `parse_float` `to_json` `from_json`, and for the web `text_reply` `html_reply` `json_reply` `html_escape` `path` `query` `form_values` `url_encode` `url_decode`
+**Functions:** `print` `str` `panic` `parse_int` `parse_float` `to_json` `from_json`, and for the web `text_reply` `html_reply` `json_reply` `html_escape` `path` `query` `form_values` `url_encode` `url_decode` `file_reply` `base64_encode` `base64_decode` `to_png`
+
+**Pages and apps:** `import "ui"` adds blocks such as `hero`, `card`, `form` and `button`, six themes, animations, and `app` for pages that change. [GUIDE.md](GUIDE.md) lists them all.
 
 **Methods**
 - `str`: `len` `trim` `upper` `lower` `contains` `starts_with` `ends_with` `split` `lines` `replace` `chars` `slice` `find` `repeat`
 - lists: `len` `push` `pop` `contains` `join` `reverse` `sort` `slice` `min` `max` `map` `filter` `fold` `any` `all` `find` `sort_by`
 - maps: `len` `has` `get` `remove` `keys` `values`
 - `int`: `to_float` `abs`
-- `float`: `to_int` `sqrt` `floor` `round` `abs`
+- `float`: `to_int` `sqrt` `pow` `exp` `ln` `sin` `cos` `tan` `asin` `acos` `atan` `atan2` `tanh` `floor` `ceil` `round` `abs`
 - optional values: `is_some` `is_none` `map`
 
 **Services** (`main` gets the real ones; tests use layers)
@@ -87,12 +91,13 @@ Lists, maps and structs are copied when assigned, so changing one never changes 
 | Service | Functions | Layer for tests |
 |---|---|---|
 | `Console` | `write(text)`, `read_line() -> str?` | `ScriptedConsole(lines)` |
-| `Fs` | `read_text(path) -> str?`, `write_text(path, text) -> bool` | `MemFs` |
+| `Fs` | `read_text(path) -> str?`, `write_text(path, text) -> bool`, `read_base64(path) -> str?` | `MemFs` |
 | `Clock` | `now_ms() -> int`, `sleep_ms(ms)` | `FixedClock(at)` |
 | `Env` | `args() -> [str]`, `get(name) -> str?` | `FixedEnv(args, vars)` |
 | `Random` | `int(low, high) -> int`, both ends included | `SeededRandom(seed)` |
 | `Http` | `get(url) -> Result<str, str>`, `send(request) -> Result<Response, str>` | `FakeHttp(pages)` |
 | `Server` | `listen(address, handle) -> Result<(), str>` | call `handle` yourself |
+| `Window` | `show(width, height, handle) -> Result<(), str>`, drawn by Edge or Chrome | call `handle` yourself |
 | `Ai` | `ask(question) -> Result<str, str>`, `chat(messages) -> Result<str, str>` | `FakeAi(answers)` |
 
 `print` always works and is not a service. `Ai` comes from a layer such as `Claude("claude-opus-5-6")`, or one of your own for another model.
@@ -105,7 +110,7 @@ Your own limits on type parameters, namespaces for imports, tasks that run at th
 
 ## How it works
 
-`lexer.rs` → `parser.rs` → `check.rs` (types and services, with `exhaustive.rs` for `match`) → `jit.rs` (machine code, made in memory each time a program starts, with [Cranelift](https://cranelift.dev)) → `runtime.rs` (what that code calls for text, maps, services and errors), with the containers for structs and maps in `values.rs`. The built-in services and layers are declared in `prelude.fire`. JSON is in `json.rs`, the web client and server in `web.rs`, apps made by `fire build` in `files.rs`, and the connection for AI apps in `mcp.rs`.
+`lexer.rs` → `parser.rs` → `check.rs` (types and services, with `exhaustive.rs` for `match`) → `jit.rs` (machine code, made in memory each time a program starts, with [Cranelift](https://cranelift.dev)) → `runtime.rs` (what that code calls for text, maps, services and errors), with the containers for structs and maps in `values.rs`. The built-in services and layers are declared in `prelude.fire`. JSON is in `json.rs`, the web client and server in `web.rs`, app windows in `window.rs`, pages and apps in `ui/` (most of it is Fire), apps made by `fire build` in `files.rs`, and the connection for AI apps in `mcp.rs`.
 
 `cargo test` runs everything.
 

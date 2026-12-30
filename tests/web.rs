@@ -4,10 +4,8 @@ mod common;
 
 use common::*;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::net::TcpListener;
+use std::process::{Command, Stdio};
 
 const USER: &str = "struct User { name: str, age: int, email: str?, tags: [str], in_: bool }
 enum Shape { Dot, Circle(float), Box(float, float) }
@@ -79,27 +77,6 @@ fn main() { print(Request { a: 1 })\nprint(Json.A)\nprint(path(1))\nprovide { Fi
     rejects("fn main() { print(ask_claude) }", "unknown name `ask_claude`");
 }
 
-/// A program that is stopped at the end of the test.
-struct Running(Child);
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
-/// A place for the files of one test.
-fn folder(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("fire-test-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
 const SERVER: &str = r#"
 service Count { fn next() -> int }
 layer Counter: Count {
@@ -122,41 +99,10 @@ fn main() needs { Server, Env } {
     provide { Counter } { print(Server.listen(Env.args()[0], handle)) }
 }"#;
 
-fn start_server(dir: &std::path::Path) -> (Running, u16) {
-    let port = free_port();
-    let file = dir.join("server.fire");
-    std::fs::write(&file, SERVER).unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_fire"))
-        .args(["run", file.to_str().unwrap(), &format!("127.0.0.1:{port}")])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let running = Running(child);
-    for _ in 0..200 {
-        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            return (running, port);
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    panic!("the server didn't start");
-}
-
-/// Everything the server says to these bytes.
-fn talk(port: u16, bytes: &[u8]) -> String {
-    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    // The server may close the connection before it has read everything.
-    let _ = s.write_all(bytes);
-    let mut out = Vec::new();
-    let _ = s.read_to_end(&mut out);
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 #[test]
 fn web_server() {
     let dir = folder("server");
-    let (_running, port) = start_server(&dir);
+    let (_running, port) = start_server(&dir, SERVER);
     let get = |path: &str| talk(port, format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").as_bytes());
     let has = |answer: String, parts: &[&str]| {
         for part in parts {

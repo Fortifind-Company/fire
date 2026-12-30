@@ -1,0 +1,76 @@
+// An app in a window of its own. It keeps its tasks in tasks.json.
+//   fire run examples/tasks.fire
+//   fire build examples/tasks.fire     makes tasks.exe, which runs without Fire
+
+import "ui"
+
+struct Task { id: int, name: str, done: bool }
+struct NewTask { name: str }
+struct State { tasks: [Task], hide_done: bool }
+
+// Everything that can happen in this app.
+enum Msg { Add(NewTask), Toggle(int), Remove(int), HideDone(bool), Clear }
+
+fn update(state: State, msg: Msg) -> State {
+    let tasks = state.tasks
+    match msg {
+        .Add(new) => {
+            let name = new.name.trim()
+            if name == "" { return state }
+            let id = (tasks.map(t => t.id).max() ?? 0) + 1
+            State { ..state, tasks: [Task { id: id, name: name, done: false }] + tasks }
+        }
+        .Toggle(id) => State { ..state, tasks: tasks.map(t => if t.id == id { Task { ..t, done: !t.done } } else { t }) }
+        .Remove(id) => State { ..state, tasks: tasks.filter(t => t.id != id) }
+        .HideDone(on) => State { ..state, hide_done: on }
+        .Clear => State { ..state, tasks: tasks.filter(t => !t.done) }
+    }
+}
+
+fn view(state: State) -> Page {
+    let done = state.tasks.filter(t => t.done).len()
+    let all = state.tasks.len()
+    let shown = state.tasks.filter(t => !(t.done && state.hide_done))
+    let list = if shown.len() == 0 {
+        quiet(if all == 0 { "Nothing to do. Add your first task above." } else { "Everything is done." })
+    } else {
+        stack(shown.map(t => item([
+            check(t.name, "done", t.done).sends(Msg.Toggle(t.id))
+            , icon_button(.Trash, "Remove ${t.name}", Msg.Remove(t.id))
+        ]).key("task ${t.id}")))
+    }
+    page("Tasks", theme(.Meadow), [
+        section("", [
+            tag("h1", [Ui.Text("Tasks")]).css("font-size: 2.6rem")
+            , form(Msg.Add(NewTask { name: "" }), [field("New task", "name").limit(120).example("Water the plants"), submit("Add")])
+            , if all > 0 { progress(done.to_float() / all.to_float(), "Done") } else { row([]) }
+            , quiet("${done} of ${all} done").announced()
+            , list
+            , row([
+                check("Hide what is done", "hide", state.hide_done).sends(Msg.HideDone(false))
+                , button("Remove what is done", Msg.Clear).off(done == 0)
+            ])
+        ]).css("max-width: 34rem; width: 100%; margin-inline: auto")
+    ]).with_backdrop(.Glow).with_icon("✓")
+}
+
+fn main() needs { Window, Fs, Random } {
+    let tasks = saved_app("tasks.json", State { tasks: [], hide_done: false }, update, view)
+    match Window.show(560, 720, tasks) {
+        .Ok(_) => {}
+        .Err(why) => print(why)
+    }
+}
+
+test "adds, finishes and removes tasks" {
+    let mut state = State { tasks: [], hide_done: false }
+    assert shows(view(state), "Nothing to do.")
+    for name in ["bread", "  ", "milk"] { state = update(state, .Add(NewTask { name: name })) }
+    assert state.tasks.map(t => t.name) == ["milk", "bread"]
+    state = update(state, .Toggle(1))
+    assert shows(view(state), "1 of 2 done")
+    state = update(state, .HideDone(true))
+    assert !shows(view(state), "bread")
+    assert update(state, .Clear).tasks == [Task { id: 2, name: "milk", done: false }]
+    assert update(state, .Remove(2)).tasks.len() == 1
+}

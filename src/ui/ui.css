@@ -52,13 +52,14 @@ main > *, .bottom > * { grid-column: wide; min-width: 0; }
 main { flex: 1; align-content: start; row-gap: 1.4rem; padding-block: clamp(1.5rem, 4vw, 3rem) clamp(4rem, 9vw, 8rem); }
 .part { margin-block-start: clamp(3.5rem, 9vw, 7.5rem); }
 .part:first-child { margin-block-start: 0; }
-.part > * + *, .card:not(.row, .item) > * + *, .band > .inner > * + *, .stack > * + *, .form > * + *, .split > * > * + * { margin-block-start: 1.1rem; }
+.part > * + *, .grid + .quiet, .card:not(.row, .item) > * + *, .band > .inner > * + *, .stack > * + *, .form > * + *, .split > * > * + * { margin-block-start: 1.1rem; }
 .part > h2 + * { margin-block-start: 1.6rem; }
 main > * + :is(.split, .grid, .quote, .ticker) { margin-block-start: clamp(2rem, 5vw, 4rem); }
 .row { display: flex; flex-wrap: wrap; gap: .8rem; align-items: center; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: clamp(1rem, 2vw, 1.6rem); }
 .split { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: clamp(1.8rem, 5vw, 4.5rem); align-items: center; }
 .split:has(.form, .item) { align-items: start; }
+.form + * { margin-block-start: 1.8rem; }
 .item { display: flex; gap: .7rem; align-items: center; padding: .5rem .6rem .5rem 1rem; background: var(--raised); border-radius: var(--round); }
 .item > :first-child { flex: 1; min-width: 0; }
 .stack > .item + .item { margin-block-start: .6rem; }
