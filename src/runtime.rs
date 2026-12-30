@@ -9,6 +9,7 @@ use crate::ir::*;
 use crate::json::{self, Shape};
 use crate::values::{Fields, Key, Map};
 use crate::web::{self, Request, Response};
+use crate::matrix::{self, Matrix};
 use crate::parallel::{self, Pool};
 use crate::system;
 use crate::window::{self, Window};
@@ -736,6 +737,19 @@ impl<'p> Vm<'p> {
                     Err(why) => return fail(span, why),
                 }
             }
+            (Builtin::Product, Value::Floats(a)) => {
+                let [Value::Bool(turn_a), Value::Floats(b), Value::Bool(turn_b), sizes @ ..] = &args[1..] else {
+                    unreachable!("the checker saw the arguments")
+                };
+                let size = |i: usize| if let Value::Int(n) = sizes[i] { usize::try_from(n).ok() } else { None };
+                let sizes = size(0).zip(size(1)).zip(size(2)).map(|((rows, inner), cols)| [rows, inner, cols]);
+                let threads = if self.is_worker { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()) };
+                let (a, b) = (Matrix { data: a, turned: *turn_a }, Matrix { data: b, turned: *turn_b });
+                match sizes.and_then(|sizes| matrix::product(a, b, sizes, threads)) {
+                    Some(v) => Value::Floats(Rc::new(v)),
+                    None => return fail(span, "these tables don't fit together"),
+                }
+            }
             (Builtin::ParseInt, Value::Str(s)) => opt(s.trim().parse().ok().map(Value::Int)),
             (Builtin::ParseFloat, Value::Str(s)) => opt(s.trim().parse().ok().map(Value::Float)),
             _ => match crypto::call(b, &v, &args[1..]) {
@@ -792,7 +806,7 @@ fn raw(b: Vec<u8>) -> Value {
 }
 
 /// More than this is a mistake, not a list.
-const MAX_ZEROS: usize = 1 << 34;
+pub const MAX_ZEROS: usize = 1 << 34;
 
 fn from_headers(headers: web::Headers) -> Value {
     Value::Map(Rc::new(headers.into_iter().map(|(n, v)| (Key(text(n)), text(v))).collect()))

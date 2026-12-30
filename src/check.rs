@@ -926,6 +926,10 @@ fn native(name: &str) -> Option<(Builtin, Vec<Type>, Type)> {
         "native_public_key" => (Builtin::PublicKey, vec![BYTES], BYTES),
         "native_sign" => (Builtin::Sign, vec![BYTES, BYTES], BYTES),
         "native_verify" => (Builtin::Verify, vec![BYTES, BYTES, BYTES], Type::Bool),
+        "native_product" => {
+            let (size, turned) = (Type::Int, Type::Bool);
+            (Builtin::Product, vec![FLOATS, turned.clone(), FLOATS, turned, size.clone(), size.clone(), size], FLOATS)
+        }
         _ => return None,
     })
 }

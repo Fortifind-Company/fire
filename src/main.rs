@@ -12,6 +12,7 @@ mod ir;
 mod jit;
 mod json;
 mod lexer;
+mod matrix;
 mod mcp;
 mod parallel;
 mod parser;
@@ -125,7 +126,11 @@ fn prelude(sources: &mut Sources) -> Vec<Item> {
 }
 
 /// `import "ui"` adds a library that is part of Fire and written in it.
-const LIBRARIES: [(&str, fn() -> String); 2] = [("ui", ui_library), ("crypto", || include_str!("crypto.fire").to_string())];
+const LIBRARIES: [(&str, fn() -> String); 3] = [
+    ("ui", ui_library),
+    ("crypto", || include_str!("crypto.fire").to_string()),
+    ("learn", || include_str!("learn.fire").to_string()),
+];
 
 /// The style and script of its pages are texts in it.
 fn ui_library() -> String {

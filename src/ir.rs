@@ -85,6 +85,8 @@ pub enum Builtin {
     PublicKey,
     Sign,
     Verify,
+    // The library `learn` calls this.
+    Product,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

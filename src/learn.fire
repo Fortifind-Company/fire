@@ -1,0 +1,608 @@
+// The library `learn`: tables of numbers, and models that learn from examples.
+//
+// A model is a map of tables, its weights. A function works out from them how wrong the model is, its
+// loss. `gradients` goes back through that calculation and finds out how each weight changes the loss,
+// and a `Learner` moves the weights a little in the better direction, again and again.
+
+// ---- tables ----
+
+struct Tensor { rows: int, cols: int, data: floats }
+
+fn zeros(rows: int, cols: int) -> Tensor { Tensor { rows: rows, cols: cols, data: new_floats(rows * cols) } }
+
+fn table(rows: [[float]]) -> Tensor {
+    let cols = if rows.len() == 0 { 0 } else { rows[0].len() }
+    let mut data = new_floats(0)
+    for row in rows {
+        if row.len() != cols { panic("table: the rows have ${cols} and ${row.len()} numbers") }
+        data += row.to_floats()
+    }
+    Tensor { rows: rows.len(), cols: cols, data: data }
+}
+
+fn row_of(t: Tensor, row: int) -> [float] { t.data.slice(row * t.cols, (row + 1) * t.cols).to_list() }
+
+// Random numbers around 0. Most are not further away from it than `size`.
+fn random_table(rows: int, cols: int, size: float) -> Tensor needs { Random } {
+    let mut out = zeros(rows, cols)
+    for i in 0..rows * cols {
+        let far = (-2.0 * random_part().ln()).sqrt()
+        out.data[i] = size * far * (6.283185307179586 * random_part()).cos()
+    }
+    out
+}
+
+// Above 0 and not above 1. `SeededRandom` is less even with larger numbers than these.
+private fn random_part() -> float needs { Random } { Random.int(1, 1000000).to_float() / 1000000.0 }
+
+// Every row of `a` with every column of `b`.
+fn product(a: Tensor, b: Tensor) -> Tensor {
+    if a.cols != b.rows { panic("product: ${size(a)} and ${size(b)} don't fit together") }
+    Tensor { rows: a.rows, cols: b.cols, data: native_product(a.data, false, b.data, false, a.rows, a.cols, b.cols) }
+}
+
+private fn size(t: Tensor) -> str { "${t.rows}x${t.cols}" }
+
+fn dot(a: floats, b: floats) -> float {
+    if a.len() != b.len() { panic("dot: the lists have ${a.len()} and ${b.len()} numbers") }
+    let mut sum = 0.0
+    for i, x in a { sum += x * b[i] }
+    sum
+}
+
+// How sure a model is of each choice, from its scores. All together are 1. With a `heat` below 1
+// the best choices get even more, and above 1 the others do.
+fn chances(scores: [float], heat: float) -> [float] {
+    let most = scores.max() ?? 0.0
+    let parts = scores.map(s => ((s - most) / heat).exp())
+    let all = parts.fold(0.0, (sum, p) => sum + p)
+    parts.map(p => p / all)
+}
+
+// A random place in the list, more often where the chance is higher.
+fn choose(chances: [float]) -> int needs { Random } {
+    let mut left = random_part()
+    for i, c in chances {
+        left -= c
+        if left <= 0.0 { return i }
+    }
+    chances.len() - 1
+}
+
+// ---- calculations that can be gone back through ----
+
+// A table in a calculation.
+struct Var { id: int, rows: int, cols: int }
+
+// How a table was made from others.
+enum How {
+    Given
+    Plus(Var, Var)
+    Times(Var, Var)
+    Scaled(Var, float)
+    Matmul(Var, Var)
+    Curved(Var, Curve)
+    Picked(Var, [int])
+    Shaped(Var)
+    // The spread of each row.
+    Normal(Var, floats)
+    // The length of a text, the heads, and how much each place looks at the ones before it.
+    Attention(Var, Var, Var, int, int, [floats])
+    Square(Var, floats)
+    // The chances, the right answers, and how many there are.
+    Surprise(Var, floats, [int], int)
+}
+
+enum Curve { Relu, Tanh, Sigmoid, Silu }
+
+struct Step { how: How, value: Tensor }
+
+// Remembers every step of a calculation. `Recorder` provides it.
+service Tape {
+    fn add(how: How, value: Tensor) -> Var
+    fn value(of: Var) -> Tensor
+    fn steps() -> [Step]
+    fn clear()
+}
+
+layer Recorder: Tape {
+    let mut all: [Step] = []
+    fn add(how: How, value: Tensor) -> Var {
+        all.push(Step { how: how, value: value })
+        Var { id: all.len() - 1, rows: value.rows, cols: value.cols }
+    }
+    fn value(of: Var) -> Tensor { all[of.id].value }
+    fn steps() -> [Step] { all }
+    fn clear() { all = [] }
+}
+
+// A table that isn't learned, such as the examples.
+fn given(t: Tensor) -> Var needs { Tape } { Tape.add(.Given, t) }
+
+private fn made(how: How, rows: int, cols: int, data: floats) -> Var needs { Tape } {
+    Tape.add(how, Tensor { rows: rows, cols: cols, data: data })
+}
+
+private fn wrong(who: str, a: Var, b: Var) {
+    panic("${who}: ${a.rows}x${a.cols} and ${b.rows}x${b.cols} don't fit together")
+}
+
+// `b` has the size of `a`, or it is a single row that is added to every row of `a`.
+fn plus(a: Var, b: Var) -> Var needs { Tape } {
+    if a.cols != b.cols || b.rows != 1 && b.rows != a.rows { wrong("plus", a, b) }
+    made(.Plus(a, b), a.rows, a.cols, added(Tape.value(a).data, Tape.value(b).data))
+}
+
+fn minus(a: Var, b: Var) -> Var needs { Tape } { a.plus(b.scaled(-1.0)) }
+
+// Number by number. `b` can be a single row here too.
+fn times(a: Var, b: Var) -> Var needs { Tape } {
+    if a.cols != b.cols || b.rows != 1 && b.rows != a.rows { wrong("times", a, b) }
+    made(.Times(a, b), a.rows, a.cols, multiplied(Tape.value(a).data, Tape.value(b).data))
+}
+
+fn scaled(a: Var, by: float) -> Var needs { Tape } {
+    made(.Scaled(a, by), a.rows, a.cols, stretched(Tape.value(a).data, by))
+}
+
+// Every row of `a` with every column of `b`.
+fn matmul(a: Var, b: Var) -> Var needs { Tape } {
+    if a.cols != b.rows { wrong("matmul", a, b) }
+    Tape.add(.Matmul(a, b), product(Tape.value(a), Tape.value(b)))
+}
+
+// The bends between the layers of a model. Without them, many layers could do no more than one.
+fn relu(a: Var) -> Var needs { Tape } { curved(a, .Relu) }
+fn tanh(a: Var) -> Var needs { Tape } { curved(a, .Tanh) }
+fn sigmoid(a: Var) -> Var needs { Tape } { curved(a, .Sigmoid) }
+fn silu(a: Var) -> Var needs { Tape } { curved(a, .Silu) }
+
+private fn curved(a: Var, curve: Curve) -> Var needs { Tape } {
+    made(.Curved(a, curve), a.rows, a.cols, curve_of(Tape.value(a).data, curve))
+}
+
+// The rows with these numbers, such as the one that stands for each letter of a text.
+fn pick_rows(table: Var, rows: [int]) -> Var needs { Tape } {
+    let from = Tape.value(table).data
+    let cols = table.cols
+    let mut out = new_floats(rows.len() * cols)
+    for i, row in rows {
+        if row < 0 || row >= table.rows { panic("pick_rows: there is no row ${row} in ${table.rows} rows") }
+        for j in 0..cols { out[i * cols + j] = from[row * cols + j] }
+    }
+    made(.Picked(table, rows), rows.len(), cols, out)
+}
+
+// The same numbers in rows of another length.
+fn reshape(a: Var, rows: int, cols: int) -> Var needs { Tape } {
+    if rows * cols != a.rows * a.cols { panic("reshape: ${a.rows}x${a.cols} can't become ${rows}x${cols}") }
+    made(.Shaped(a), rows, cols, Tape.value(a).data)
+}
+
+// Moves and stretches every row, so its average is 0 and its spread 1. Deep models need it to learn well.
+fn normalize(a: Var) -> Var needs { Tape } {
+    let mut out = Tape.value(a).data
+    let mut spreads = new_floats(a.rows)
+    let n = a.cols.to_float()
+    for row in 0..a.rows {
+        let from = row * a.cols
+        let mut sum = 0.0
+        for i in from..from + a.cols { sum += out[i] }
+        let middle = sum / n
+        let mut squares = 0.0
+        for i in from..from + a.cols { squares += (out[i] - middle) * (out[i] - middle) }
+        let spread = (squares / n + 0.00001).sqrt()
+        for i in from..from + a.cols { out[i] = (out[i] - middle) / spread }
+        spreads[row] = spread
+    }
+    made(.Normal(a, spreads), a.rows, a.cols, out)
+}
+
+// Lets every place in a text look at the ones before it and take over what it needs. `a` asks, `b` says
+// what each place has to offer, and `c` is what is taken over. The rows are the places of one or more
+// texts, all of this length. Each head looks for something else, in its own part of the columns.
+fn attention(a: Var, b: Var, c: Var, length: int, heads: int) -> Var needs { Tape } {
+    if a.rows != b.rows || a.cols != b.cols { wrong("attention", a, b) }
+    if a.rows != c.rows || a.cols != c.cols { wrong("attention", a, c) }
+    if length < 1 || a.rows % length != 0 { panic("attention: ${a.rows} rows aren't texts of ${length}") }
+    if heads < 1 || a.cols % heads != 0 { panic("attention: ${a.cols} columns can't be shared by ${heads} heads") }
+    let asks = Tape.value(a).data
+    let offers = Tape.value(b).data
+    let gives = Tape.value(c).data
+    let width = a.cols / heads
+    let mut out = new_floats(a.rows * a.cols)
+    let mut looks: [floats] = []
+    for text in 0..a.rows / length {
+        for head in 0..heads {
+            let part = (t: floats) => part_of(t, a.cols, text * length, length, head * width, width)
+            let scores = native_product(part(asks), false, part(offers), true, length, width, length)
+            let look = looking_back(scores, length, 1.0 / width.to_float().sqrt())
+            let found = native_product(look, false, part(gives), false, length, length, width)
+            for i in 0..length {
+                let to = (text * length + i) * a.cols + head * width
+                for j in 0..width { out[to + j] = found[i * width + j] }
+            }
+            looks.push(look)
+        }
+    }
+    made(.Attention(a, b, c, length, heads, looks), a.rows, a.cols, out)
+}
+
+// ---- how wrong a model is ----
+
+// For numbers: the average square of the differences.
+fn mean_square(a: Var, answers: Tensor) -> Var needs { Tape } {
+    if a.rows != answers.rows || a.cols != answers.cols {
+        panic("mean_square: ${a.rows}x${a.cols} results, but ${size(answers)} answers")
+    }
+    let off = added(Tape.value(a).data, stretched(answers.data, -1.0))
+    made(.Square(a, off), 1, 1, [dot(off, off) / off.len().to_float()].to_floats())
+}
+
+// For choices: how surprised the model is by the right answers, given its scores for every choice.
+// The answer to a row is the number of the right column. Rows with the answer -1 don't count.
+fn surprise(scores: Var, answers: [int]) -> Var needs { Tape } {
+    if scores.rows != answers.len() { panic("surprise: ${scores.rows} rows, but ${answers.len()} answers") }
+    let cols = scores.cols
+    let mut out = Tape.value(scores).data
+    let mut sum = 0.0
+    let mut count = 0
+    for row, answer in answers {
+        if answer >= cols || answer < -1 { panic("surprise: there is no choice ${answer} in ${cols} columns") }
+        if answer < 0 { continue }
+        let from = row * cols
+        let mut most = out[from]
+        for i in from..from + cols { if out[i] > most { most = out[i] } }
+        let right = out[from + answer]
+        let mut all = 0.0
+        for i in from..from + cols {
+            out[i] = (out[i] - most).exp()
+            all += out[i]
+        }
+        for i in from..from + cols { out[i] /= all }
+        sum += all.ln() - (right - most)
+        count += 1
+    }
+    let average = if count == 0 { 0.0 } else { sum / count.to_float() }
+    made(.Surprise(scores, out, answers, count), 1, 1, [average].to_floats())
+}
+
+// ---- learning ----
+
+// How the loss changes with each weight.
+struct Gradients { loss: float, of: [str: Tensor] }
+
+fn gradients(weights: [str: Tensor], loss: fn([str: Var]) -> Var) -> Gradients needs { Tape } {
+    Tape.clear()
+    let mut vars: [str: Var] = [:]
+    for name, t in weights { vars[name] = given(t) }
+    let end = loss(vars)
+    if end.rows != 1 || end.cols != 1 { panic("gradients: the loss is one number, not ${end.rows}x${end.cols}") }
+    let steps = Tape.steps()
+    let mut all = steps.map(s => new_floats(0))
+    all[end.id] = [1.0].to_floats()
+    for back in 0..end.id + 1 {
+        let id = end.id - back
+        let g = all[id]
+        if g.len() == 0 { continue }
+        all[id] = new_floats(0)
+        let value = steps[id].value
+        let of = (v: Var) => steps[v.id].value.data
+        match steps[id].how {
+            .Given => { all[id] = g }
+            .Plus(a, b) => {
+                all[a.id] = joined(all[a.id], g)
+                all[b.id] = joined(all[b.id], in_rows(g, b))
+            }
+            .Times(a, b) => {
+                all[a.id] = joined(all[a.id], multiplied(g, of(b)))
+                all[b.id] = joined(all[b.id], in_rows(multiplied(g, of(a)), b))
+            }
+            .Scaled(a, by) => { all[a.id] = joined(all[a.id], stretched(g, by)) }
+            .Matmul(a, b) => {
+                all[a.id] = joined(all[a.id], native_product(g, false, of(b), true, a.rows, b.cols, a.cols))
+                all[b.id] = joined(all[b.id], native_product(of(a), true, g, false, a.cols, a.rows, b.cols))
+            }
+            .Curved(a, curve) => { all[a.id] = joined(all[a.id], multiplied(g, slope_of(of(a), value.data, curve))) }
+            .Picked(a, rows) => {
+                let mut sum = if all[a.id].len() == 0 { new_floats(a.rows * a.cols) } else { all[a.id] }
+                for i, row in rows {
+                    for j in 0..a.cols { sum[row * a.cols + j] += g[i * a.cols + j] }
+                }
+                all[a.id] = sum
+            }
+            .Shaped(a) => { all[a.id] = joined(all[a.id], g) }
+            .Normal(a, spreads) => { all[a.id] = joined(all[a.id], normal_back(g, value.data, spreads, a.cols)) }
+            .Attention(a, b, c, length, heads, looks) => {
+                let parts = attention_back(g, of(a), of(b), of(c), a, length, heads, looks)
+                all[a.id] = joined(all[a.id], parts[0])
+                all[b.id] = joined(all[b.id], parts[1])
+                all[c.id] = joined(all[c.id], parts[2])
+            }
+            .Square(a, off) => { all[a.id] = joined(all[a.id], stretched(off, 2.0 * g[0] / off.len().to_float())) }
+            .Surprise(a, chances, answers, count) => {
+                let mut out = chances
+                for row, answer in answers {
+                    if answer < 0 {
+                        for i in row * a.cols..(row + 1) * a.cols { out[i] = 0.0 }
+                    } else { out[row * a.cols + answer] -= 1.0 }
+                }
+                if count > 0 { all[a.id] = joined(all[a.id], stretched(out, g[0] / count.to_float())) }
+            }
+        }
+    }
+    let mut found: [str: Tensor] = [:]
+    for name, v in vars {
+        // A weight that the loss doesn't use.
+        let data = if all[v.id].len() == 0 { new_floats(v.rows * v.cols) } else { all[v.id] }
+        found[name] = Tensor { rows: v.rows, cols: v.cols, data: data }
+    }
+    Tape.clear()
+    Gradients { loss: steps[end.id].value.data[0], of: found }
+}
+
+// For examples that were shared between processor cores with `parallel_map`.
+fn average(parts: [Gradients]) -> Gradients {
+    if parts.len() == 0 { panic("average: there are no parts") }
+    let mut out = parts[0]
+    for part in parts.slice(1, parts.len()) {
+        out.loss += part.loss
+        for name, t in part.of { out.of[name].data = added(out.of[name].data, t.data) }
+    }
+    let by = 1.0 / parts.len().to_float()
+    out.loss *= by
+    for name in out.of.keys() { out.of[name].data = stretched(out.of[name].data, by) }
+    out
+}
+
+// A model that is being trained. `to_json` and `from_json` save and load it.
+struct Learner {
+    weights: [str: Tensor]
+    // How far each step goes, such as 0.01. Too far and it never settles, too short and it takes forever.
+    rate: float
+    steps: int
+    // How wrong the model was before the last step.
+    loss: float
+    // The average gradient of each weight and of its square, for the method Adam.
+    means: [str: floats]
+    squares: [str: floats]
+}
+
+fn learner(weights: [str: Tensor], rate: float) -> Learner {
+    let mut empty: [str: floats] = [:]
+    for name, t in weights { empty[name] = new_floats(t.data.len()) }
+    Learner { weights: weights, rate: rate, steps: 0, loss: 0.0, means: empty, squares: empty }
+}
+
+// One step in the better direction.
+fn improve(l: Learner, by: Gradients) -> Learner {
+    let mut out = l
+    out.steps += 1
+    out.loss = by.loss
+    let n = out.steps.to_float()
+    let rate = l.rate * (1.0 - 0.999.pow(n)).sqrt() / (1.0 - 0.9.pow(n))
+    for name, g in by.of {
+        let mean = blended(l.means[name], g.data, 0.9)
+        let square = blended(l.squares[name], multiplied(g.data, g.data), 0.999)
+        let mut data = l.weights[name].data
+        for i in 0..data.len() { data[i] -= rate * mean[i] / (square[i].sqrt() + 0.00000001) }
+        out.weights[name].data = data
+        out.means[name] = mean
+        out.squares[name] = square
+    }
+    out
+}
+
+fn learn(l: Learner, loss: fn([str: Var]) -> Var) -> Learner needs { Tape } { l.improve(gradients(l.weights, loss)) }
+
+// ---- simple networks ----
+
+struct Network { sizes: [int], weights: [str: Tensor] }
+
+// `sizes` says how many numbers go in, how many each layer in the middle has, and how many come out.
+fn network(sizes: [int]) -> Network needs { Random } {
+    if sizes.len() < 2 { panic("network: it needs at least the sizes of what goes in and what comes out") }
+    let mut weights: [str: Tensor] = [:]
+    for i in 1..sizes.len() {
+        weights["w${i}"] = random_table(sizes[i - 1], sizes[i], 1.0 / sizes[i - 1].to_float().sqrt())
+        weights["b${i}"] = zeros(1, sizes[i])
+    }
+    Network { sizes: sizes, weights: weights }
+}
+
+// The calculation of a network.
+fn through(weights: [str: Var], x: Var) -> Var needs { Tape } {
+    let layers = weights.len() / 2
+    let mut out = x
+    for i in 1..=layers {
+        out = out.matmul(weights["w${i}"]).plus(weights["b${i}"])
+        if i < layers { out = out.tanh() }
+    }
+    out
+}
+
+// Goes over all examples this many times. Each one is a list of numbers with a list of right answers.
+fn train(net: Network, inputs: [[float]], answers: [[float]], steps: int, rate: float) -> Network {
+    let x = table(inputs)
+    let y = table(answers)
+    let mut l = learner(net.weights, rate)
+    provide { Recorder } {
+        for i in 0..steps { l = l.learn(w => through(w, given(x)).mean_square(y)) }
+    }
+    Network { ..net, weights: l.weights }
+}
+
+fn predict(net: Network, inputs: [[float]]) -> [[float]] {
+    if inputs.len() == 0 { return [] }
+    let out = provide { Recorder } {
+        let weights = net.weights.keys().map(name => given(net.weights[name]))
+        let mut vars: [str: Var] = [:]
+        for i, name in net.weights.keys() { vars[name] = weights[i] }
+        Tape.value(through(vars, given(table(inputs))))
+    }
+    range(0, out.rows).map(i => out.row_of(i))
+}
+
+// ---- the loops behind all this ----
+
+// What two paths through a calculation add to the same table. The first has nothing in it at the start.
+private fn joined(a: floats, b: floats) -> floats { if a.len() == 0 { b } else { added(a, b) } }
+
+private fn added(a: floats, b: floats) -> floats {
+    let mut out = a
+    let n = b.len()
+    if n == out.len() {
+        for i in 0..n { out[i] += b[i] }
+    } else {
+        for row in 0..out.len() / n {
+            let from = row * n
+            for i in 0..n { out[from + i] += b[i] }
+        }
+    }
+    out
+}
+
+private fn multiplied(a: floats, b: floats) -> floats {
+    let mut out = a
+    let n = b.len()
+    if n == out.len() {
+        for i in 0..n { out[i] *= b[i] }
+    } else {
+        for row in 0..out.len() / n {
+            let from = row * n
+            for i in 0..n { out[from + i] *= b[i] }
+        }
+    }
+    out
+}
+
+private fn stretched(a: floats, by: float) -> floats {
+    let mut out = a
+    for i in 0..out.len() { out[i] *= by }
+    out
+}
+
+private fn blended(old: floats, new: floats, keep: float) -> floats {
+    let mut out = old
+    for i in 0..out.len() { out[i] = keep * out[i] + (1.0 - keep) * new[i] }
+    out
+}
+
+// Sums up the rows if `like` is the single row that was used for all of them.
+private fn in_rows(g: floats, like: Var) -> floats {
+    let n = like.rows * like.cols
+    if g.len() == n { return g }
+    let mut out = new_floats(n)
+    for row in 0..g.len() / n {
+        let from = row * n
+        for i in 0..n { out[i] += g[from + i] }
+    }
+    out
+}
+
+private fn curve_of(x: floats, curve: Curve) -> floats {
+    let mut out = x
+    match curve {
+        .Relu => for i in 0..out.len() { if out[i] < 0.0 { out[i] = 0.0 } }
+        .Tanh => for i in 0..out.len() { out[i] = out[i].tanh() }
+        .Sigmoid => for i in 0..out.len() { out[i] = 1.0 / (1.0 + (-out[i]).exp()) }
+        .Silu => for i in 0..out.len() { out[i] /= 1.0 + (-out[i]).exp() }
+    }
+    out
+}
+
+// How steep the curve is at `x`, where it has the value `y`.
+private fn slope_of(x: floats, y: floats, curve: Curve) -> floats {
+    let mut out = y
+    match curve {
+        .Relu => for i in 0..out.len() { out[i] = if x[i] > 0.0 { 1.0 } else { 0.0 } }
+        .Tanh => for i in 0..out.len() { out[i] = 1.0 - out[i] * out[i] }
+        .Sigmoid => for i in 0..out.len() { out[i] = out[i] * (1.0 - out[i]) }
+        .Silu => for i in 0..out.len() {
+            let s = 1.0 / (1.0 + (-x[i]).exp())
+            out[i] = s + out[i] * (1.0 - s)
+        }
+    }
+    out
+}
+
+private fn normal_back(g: floats, value: floats, spreads: floats, cols: int) -> floats {
+    let mut out = g
+    let n = cols.to_float()
+    for row, spread in spreads {
+        let from = row * cols
+        let mut sum = 0.0
+        let mut along = 0.0
+        for i in from..from + cols {
+            sum += out[i]
+            along += out[i] * value[i]
+        }
+        for i in from..from + cols { out[i] = (out[i] - sum / n - value[i] * along / n) / spread }
+    }
+    out
+}
+
+// Some rows and columns of a table that is `width` wide.
+private fn part_of(t: floats, width: int, row: int, rows: int, col: int, cols: int) -> floats {
+    if cols == width { return t.slice(row * width, (row + rows) * width) }
+    let mut out = new_floats(rows * cols)
+    for i in 0..rows {
+        let from = (row + i) * width + col
+        for j in 0..cols { out[i * cols + j] = t[from + j] }
+    }
+    out
+}
+
+// Turns the scores of each row into chances, for the places up to its own.
+private fn looking_back(scores: floats, length: int, scale: float) -> floats {
+    let mut out = scores
+    for row in 0..length {
+        let from = row * length
+        let mut most = out[from]
+        for i in from..from + row + 1 { if out[i] > most { most = out[i] } }
+        let mut all = 0.0
+        for i in from..from + row + 1 {
+            out[i] = ((out[i] - most) * scale).exp()
+            all += out[i]
+        }
+        for i in from..from + row + 1 { out[i] /= all }
+        for i in from + row + 1..from + length { out[i] = 0.0 }
+    }
+    out
+}
+
+private fn attention_back(
+    g: floats, asks: floats, offers: floats, gives: floats, shape: Var, length: int, heads: int, looks: [floats],
+) -> [floats] {
+    let cols = shape.cols
+    let width = cols / heads
+    let scale = 1.0 / width.to_float().sqrt()
+    let mut to_asks = new_floats(g.len())
+    let mut to_offers = new_floats(g.len())
+    let mut to_gives = new_floats(g.len())
+    for n, look in looks {
+        let first = n / heads * length
+        let head = n % heads * width
+        let part = (t: floats) => part_of(t, cols, first, length, head, width)
+        let mine = part(g)
+        let given = native_product(look, true, mine, false, length, length, width)
+        let mut scores = native_product(mine, false, part(gives), true, length, width, length)
+        for row in 0..length {
+            let from = row * length
+            let mut along = 0.0
+            for i in from..from + length { along += look[i] * scores[i] }
+            for i in from..from + length { scores[i] = look[i] * (scores[i] - along) * scale }
+        }
+        let asked = native_product(scores, false, part(offers), false, length, length, width)
+        let offered = native_product(scores, true, part(asks), false, length, length, width)
+        for i in 0..length {
+            let to = (first + i) * cols + head
+            for j in 0..width {
+                to_asks[to + j] = asked[i * width + j]
+                to_offers[to + j] = offered[i * width + j]
+                to_gives[to + j] = given[i * width + j]
+            }
+        }
+    }
+    [to_asks, to_offers, to_gives]
+}
