@@ -429,8 +429,11 @@ fn check_main(defs: &Defs, f: &FnDecl, sig: &Sig) -> Res<()> {
         return Ok(());
     }
     if !sig.params.is_empty() || !sig.tparams.is_empty() || sig.ret != Type::Unit {
-        return Err(Diag::new(f.sig.name.span, "`main` can't take parameters or return a value")
-            .help("read arguments with `Env.args()`: `fn main() needs { Env } { ... }`"));
+        let help = match sig.params.is_empty() {
+            true => "write `fn main() { ... }`; to stop with an error there is `panic(\"why\")`",
+            false => "read arguments with `Env.args()`: `fn main() needs { Env } { ... }`",
+        };
+        return Err(Diag::new(f.sig.name.span, "`main` can't take parameters or return a value").help(help));
     }
     if let Some(i) = sig.needs.iter().position(|s| *s >= REAL_SERVICES) {
         let name = &defs.services[sig.needs[i]].name;
@@ -1222,7 +1225,7 @@ impl<'a> Cx<'a> {
             (Type::Bool, Type::Str) => "write `x != \"\"`",
             (Type::Bool, Type::List(_) | Type::Map(..) | Type::Packed(_)) => "write `x.len() > 0`",
             (Type::Bool, Type::Opt(_)) => "write `x.is_some()`",
-            (Type::Unit, _) => "to return a value, say its type: `fn name(a: int) -> int { ... }`",
+            (Type::Unit, _) => "to return a value, say its type: `fn name(a: int) -> int { ... }`. `main` returns nothing",
             (_, Type::Unit) => "the last expression is the result; without one, or after an `if` without `else`, there is none",
             (&BYTES, Type::Str) => "write `text.to_bytes()`",
             (Type::Str, &BYTES) => "write `data.to_str()` if it is text, or `data.hex()` to show it",
@@ -1410,7 +1413,11 @@ impl<'a> Cx<'a> {
     fn place(&mut self, e: &Expr) -> Res<(Place, Type)> {
         match &e.kind {
             ExprKind::Name(n) => {
-                let Some(var) = self.lookup(n) else { return Err(self.unknown_name(e.span, n)) };
+                let Some(var) = self.lookup(n) else {
+                    let d = self.unknown_name(e.span, n);
+                    let first = format!("write `let mut {n} = ...` the first time");
+                    return Err(if d.help.is_none() { d.help(first) } else { d });
+                };
                 if !var.mutable {
                     let changeable = |f: &Frame| f.scopes.iter().flatten().any(|v| v.name == *n && v.mutable);
                     if self.outer.iter().any(changeable) {
@@ -1458,6 +1465,7 @@ impl<'a> Cx<'a> {
                 Err(match t {
                     Type::Str => d.help("get a list of characters with `.chars()`, or a part with `.slice(from, to)`"),
                     Type::Opt(_) => d.help("this may be `none`; use `?? default` or `match` first"),
+                    Type::Unit => d.help("`{}` is an empty block; an empty map is `let mut m: [str: int] = [:]`"),
                     _ => d,
                 })
             }
