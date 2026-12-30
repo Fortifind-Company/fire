@@ -1433,7 +1433,8 @@ pub fn total_order(a: &Value, b: &Value) -> Ordering {
 
 fn out_of_range(i: i64, len: usize) -> String {
     let s = if len == 1 { "" } else { "s" };
-    format!("index {i} is out of range: the list has {len} item{s}")
+    let more = if i < 0 && len > 0 { ". The last one is `list[list.len() - 1]`" } else { "" };
+    format!("index {i} is out of range: the list has {len} item{s}{more}")
 }
 
 /// `a += b`. A shared list is copied only once, with room for everything.

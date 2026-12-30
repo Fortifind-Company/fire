@@ -38,7 +38,7 @@ impl Session {
         let id = self.sources.add("<repl>", text);
         let mut p = parser::Parser::new(lexer::lex(self.sources.text(id), id)?);
         if p.at_item() {
-            let new = p.items()?;
+            let new = p.items().map_err(|mut e| e.remove(0))?;
             return self.define(new);
         }
         let body = p.stmts("")?;
@@ -75,7 +75,8 @@ impl Session {
                 return Err(Diag::new(name.span, "`private` only works in files"));
             }
         }
-        load_imports(&Files::default(), &mut self.sources, new, Path::new(""), &mut imported, &mut loaded)?;
+        load_imports(&Files::default(), &mut self.sources, new, Path::new(""), &mut imported, &mut loaded)
+            .map_err(|mut e| e.remove(0))?;
         for item in loaded {
             if let Item::Test { span, .. } = item {
                 return Err(Diag::new(span, "tests don't run here").help("put them in a file and use `fire test`"));

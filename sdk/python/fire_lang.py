@@ -8,21 +8,38 @@
         tools = fire.tools("claude")            # or "openai", which most other models also use
         result = fire.call(name, arguments)     # when the model asks for a tool
 
+        program = fire.write(task, ask)         # with a model that can't use tools
+
 Needs Python 3.9 or later and nothing else. It starts `fire mcp` and talks to it.
 """
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
 from pathlib import Path
-from typing import NamedTuple, Optional, Union
+from typing import Callable, NamedTuple, Optional, Union
 
 
 class Result(NamedTuple):
     ok: bool
     text: str
+
+
+class Program(NamedTuple):
+    ok: bool
+    code: str
+    text: str
+    """What it printed, or what is wrong with it."""
+
+
+def _code_in(answer: str) -> str:
+    """The longest block of code in an answer, or all of it when there is none."""
+    answer = re.sub(r"<think>.*?</think>", "", answer, flags=re.S)
+    blocks = re.findall(r"```[^\n]*\n(.*?)(?:```|\Z)", answer, flags=re.S)
+    return max(blocks, key=len, default=answer).strip()
 
 
 def _find() -> str:
@@ -68,14 +85,18 @@ class Fire:
             raise RuntimeError("fire has stopped")
 
     def tools(self, style: str = "claude") -> list:
-        """The tools in the form that the API of a model wants."""
+        """The tools in the form that the API of a model wants: "claude", "openai" for Chat Completions, which
+        most companies and local programs understand, or "responses" for OpenAI's Responses API."""
         if style == "claude":
             return [{"name": t["name"], "description": t["description"], "input_schema": t["inputSchema"]}
                     for t in self._tools]
+        if style == "responses":
+            return [{"type": "function", "name": t["name"], "description": t["description"],
+                     "parameters": t["inputSchema"]} for t in self._tools]
         if style == "openai":
             return [{"type": "function", "function": {"name": t["name"], "description": t["description"],
                                                       "parameters": t["inputSchema"]}} for t in self._tools]
-        raise ValueError('the style must be "claude" or "openai"')
+        raise ValueError('the style must be "claude", "openai" or "responses"')
 
     def call(self, name: str, arguments: Union[dict, str, None] = None) -> Result:
         """Does what a model asked for. Some APIs give the arguments as a text, which works too."""
@@ -90,8 +111,36 @@ class Fire:
             return Result(False, f"error: {e}")
         return Result(not result["isError"], "\n".join(c["text"] for c in result["content"]))
 
-    def guide(self) -> str:
-        return self.call("fire_guide").text
+    def write(self, task: str, ask: Callable[[list], str], check: Optional[Callable[[str], Optional[str]]] = None,
+              tries: int = 5, **more) -> Program:
+        """Lets any model write a program, also one that can't use tools: it gets the guide, and then its
+        mistakes until the program runs.
+
+        `ask` gets messages like {"role": "user", "content": "..."} and returns the answer of the model.
+        `check` gets what the program printed and returns what is wrong with that, or None.
+        `more` can be `input`, `files` and `seconds`, as in `run`."""
+        rules = "Write whole programs with a `main` function. Answer with only the program, in one ```fire block."
+        start = [{"role": "system", "content": f"{self.guide()}\n\n{rules}"}, {"role": "user", "content": task}]
+        messages, code, wrong = start, "", "no tries"
+        for _ in range(tries):
+            code = _code_in(ask(messages))
+            ok, text = self.run(code, **more)
+            wrong = None if ok else text
+            if ok and check:
+                why = check(text)
+                wrong = why and f"The program printed:\n{text[:2000]}\n{why}"
+            if not wrong:
+                return Program(True, code, text)
+            # Only the last try, because small models have little room.
+            messages = start + [
+                {"role": "assistant", "content": f"```fire\n{code}\n```"},
+                {"role": "user", "content": f"{wrong[:4000]}\n\nCorrect this, and answer with the whole program."},
+            ]
+        return Program(False, code, wrong)
+
+    def guide(self, topic: str = "") -> str:
+        """The basics, or a topic such as "web", or where a word such as "sort_by" is explained."""
+        return self.call("fire_guide", {"topic": topic}).text
 
     def check(self, code: str, **more) -> Result:
         return self.call("fire_check", {"code": code, **more})

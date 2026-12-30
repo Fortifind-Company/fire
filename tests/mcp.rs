@@ -92,6 +92,8 @@ fn both_kinds_of_clients() {
 fn tools() {
     let mut c = Client::start(&[]);
     has(&c.tool("fire_guide", "", ""), &["Fire for AI models", FINE]);
+    has(&c.tool("fire_guide", "", r#","topic":"json""#), &["## JSON", FINE]);
+    has(&c.tool("fire_guide", "", r#","topic":"nonsense""#), &["says nothing about", FAILED]);
     has(&c.tool("fire_check", "fn main() {}", ""), &["no errors", FINE]);
     has(&c.tool("fire_check", "fn main() { print(x) }", ""), &["unknown name `x`", "main.fire:1:19", FAILED]);
     let code = "import \"lib/a.fire\"\nfn main() needs { Console } { print(\"${a()} ${Console.read_line()}\") }";

@@ -1,7 +1,15 @@
 # Let AI models use Fire
 
-There are two ways. Both give the model four tools: `fire_guide` (learn the language), `fire_check`,
-`fire_run` and `fire_test`.
+Fire works with models of every company, and with small ones on your own computer. There are three ways:
+
+1. **Connect an AI app** that can use tools.
+2. **Build it into your own app** with the SDK for Python or JavaScript.
+3. **Just tell it.** An AI that can run commands only needs one sentence: "Start with `fire guide`."
+
+The first two give the model four tools: `fire_guide` (learn the language), `fire_check`, `fire_run` and
+`fire_test`. The guide starts with two pages that are enough for most programs, and the model asks for more by
+topic, so it also fits into models with little room. Errors say what to write instead, with help for the habits
+from Python, JavaScript, Rust, Go and Java.
 
 ## 1. Connect an AI app
 
@@ -12,10 +20,12 @@ Cursor, VS Code, Codex and Gemini CLI. Run this to see what to copy, with the ri
 fire mcp
 ```
 
-For Claude Code it is one command:
+For some it is one command:
 
 ```
 claude mcp add fire -- "D:\Fire\bin\fire.exe" mcp
+codex mcp add fire -- "D:\Fire\bin\fire.exe" mcp
+gemini mcp add fire "D:\Fire\bin\fire.exe" mcp
 ```
 
 Most other apps have a file or a settings page for MCP servers that takes this:
@@ -83,7 +93,9 @@ print("".join(block.text for block in reply.content if block.type == "text"))
 
 ### With other models
 
-Most have an API in the style of OpenAI's Chat Completions. Give `OpenAI(...)` the address and key of the provider.
+Most have an API in the style of OpenAI's Chat Completions: OpenAI itself, Gemini
+(`https://generativelanguage.googleapis.com/v1beta/openai/`), and models on your own computer with Ollama
+(`http://localhost:11434/v1/`) or LM Studio. Give `OpenAI(...)` the address and key of the provider.
 
 ```python
 from fire_lang import Fire
@@ -106,6 +118,34 @@ with Fire() as fire:
 
 print(reply.content)
 ```
+
+For OpenAI's newer Responses API there is `fire.tools("responses")`.
+
+### With models that can't use tools
+
+`write` works with everything that turns text into text. It gives the model the guide and your task, runs what it
+writes, and gives it its mistakes to correct. This example uses a model on your own computer through Ollama:
+
+```python
+import json
+import urllib.request
+from fire_lang import Fire
+
+def ask(messages):
+    body = {"model": "qwen3.5:4b", "messages": messages, "stream": False, "options": {"num_ctx": 8192}}
+    request = urllib.request.Request("http://localhost:11434/api/chat", json.dumps(body).encode())
+    return json.load(urllib.request.urlopen(request))["message"]["content"]
+
+with Fire() as fire:
+    program = fire.write("Print the first 20 primes on one line.", ask)
+    print(program.code if program.ok else f"It didn't work out: {program.text}")
+```
+
+`write(task, ask, check)` also looks at the result: `check` gets what the program printed, and returns what is wrong
+with it, or `None`. In JavaScript it is `await fire.write(task, ask, { check })`.
+
+Ollama gives a model room for only 4,096 tokens unless you ask for more, which is what `num_ctx` does. The two
+pages of the guide take roughly 2,000 of them.
 
 ## What the model's programs can do
 

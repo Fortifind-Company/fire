@@ -2,8 +2,14 @@
   {
     "name": "fire_guide",
     "title": "Learn Fire",
-    "description": "Returns the guide to the Fire programming language: its whole syntax, methods and services, with tested examples. Read it once before writing any Fire code, because Fire is new and differs from other languages.",
-    "inputSchema": {"type": "object", "additionalProperties": false},
+    "description": "Explains the Fire programming language. Call it without a topic once before writing any Fire code: it returns two pages that are enough for most programs, because Fire is new and differs from other languages. Call it with a topic when you need more.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "topic": {"type": "string", "description": "One of: types, errors, methods, lists, services (files, time, layers for tests), json, pages (websites and apps that look good), web (servers and APIs), ai (ask AI models), security, learning (train models), bits (bytes and fast numbers), cores, tests. Or a word to look up, such as sort_by. Leave it out for the basics."}
+      },
+      "additionalProperties": false
+    },
     "annotations": {"readOnlyHint": true, "openWorldHint": false}
   },
   {

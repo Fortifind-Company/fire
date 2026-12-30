@@ -419,6 +419,58 @@ fn form_values(text: str) -> [str: str] {
     out
 }
 
+// ---- Other AI models ----
+
+// Any model behind an address in the style of OpenAI's Chat Completions. Most companies have one, and so do
+// programs that run models on this computer, such as Ollama. The key comes from the environment variable
+// `key_name`, and "" means that there is none.
+layer ChatAi(address: str, model: str, key_name: str): Ai needs { Http, Env } {
+    fn ask(question: str) -> Result<str, str> { ask_chat(address, model, key_name, [.User(question)]) }
+    fn chat(messages: [Message]) -> Result<str, str> { ask_chat(address, model, key_name, messages) }
+}
+
+private struct ChatTurn { role: str, content: str }
+private struct ChatRequest { model: str, messages: [ChatTurn] }
+private struct ChatMessage { content: str?, refusal: str? }
+private struct ChatChoice { message: ChatMessage, finish_reason: str? }
+private struct ChatAnswer { choices: [ChatChoice] }
+
+private fn ask_chat(address: str, model: str, key_name: str, messages: [Message]) -> Result<str, str> needs { Http, Env } {
+    let turns = messages.map(message => match message {
+        .System(text) => ChatTurn { role: "system", content: text }
+        .User(text) => ChatTurn { role: "user", content: text }
+        .Assistant(text) => ChatTurn { role: "assistant", content: text }
+    })
+    let mut headers = ["content-type": "application/json"]
+    if key_name != "" {
+        match setting(key_name) {
+            some(key) => { headers["authorization"] = "Bearer ${key}" }
+            none => return .Err("set the environment variable ${key_name} to your API key first")
+        }
+    }
+    let start = if address.ends_with("/") { address } else { address + "/" }
+    let body = to_json(ChatRequest { model: model, messages: turns })
+    let reply = Http.send(Request { method: "POST", url: "${start}chat/completions", headers: headers, body: body })?
+    if reply.status != 200 {
+        // Companies differ in what an error looks like.
+        let text = reply.body.trim()
+        let short = if text.len() > 300 { text.chars().slice(0, 300).join("") + "..." } else { text }
+        return .Err("${model}: status ${reply.status} ${short}".trim())
+    }
+    let answer: ChatAnswer = from_json(reply.body)?
+    if answer.choices.len() == 0 { return .Err("${model} gave no answer") }
+    let choice = answer.choices[0]
+    match choice.finish_reason ?? "" {
+        "content_filter" => return .Err("${model} declined to answer this")
+        "length" => return .Err("the answer of ${model} was too long and got cut off")
+        _ => {}
+    }
+    match choice.message.refusal {
+        some(why) => .Err("${model} declined to answer this: ${why}")
+        none => .Ok(choice.message.content ?? "")
+    }
+}
+
 // ---- Claude ----
 
 // Claude, the AI model of Anthropic. It needs an API key in the environment variable

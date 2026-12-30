@@ -28,7 +28,7 @@ bin\fire run examples/hello.fire
 bin\fire test examples/services.fire
 bin\fire check examples/shapes.fire
 bin\fire build examples/words.fire     # makes words.exe, which runs on Windows computers without Fire
-bin\fire guide                         # the whole language on a few pages
+bin\fire guide                         # the language on two pages, and `guide web` or `guide sort_by` for more
 bin\fire mcp                           # how to connect AI apps
 ```
 
@@ -44,11 +44,11 @@ bin\fire mcp                           # how to connect AI apps
 | Security tools | `fire run examples/guard.fire` notices changed files, reads logs for attacks, checks the open ports of this computer, and locks files with a password |
 | Automation | `fire run examples/tidy.fire` sorts a messy folder, and can undo it |
 | Low-level work | `fire run examples/sha256.fire`: bits and bytes, as fast as the same code in JavaScript |
-| Chats with Claude | `fire run examples/chatbot.fire`. It needs your own API key in `ANTHROPIC_API_KEY` |
+| Chats with AI models | `fire run examples/chatbot.fire` talks to Claude and needs your own API key in `ANTHROPIC_API_KEY`. `ChatAi` does the same with models of other companies, or on your own computer |
 | Apps for others | `fire build <file>` makes one `.exe` with everything in it. The text of the program is inside and can be read, so keep no secrets in it |
-| Let AI models write Fire | `fire mcp` for apps such as Claude, Cursor and VS Code, and [SDKs for Python and JavaScript](sdk/README.md) |
+| Let AI models write Fire | `fire mcp` for apps such as Claude, Codex, Gemini CLI and Cursor, and [SDKs for Python and JavaScript](sdk/README.md) that work with every model, also small ones that can't use tools |
 
-[GUIDE.md](GUIDE.md) explains the language. It is written for AI models, and short enough for people in a hurry.
+[GUIDE.md](GUIDE.md) explains the language. It is written for AI models: the first two pages are enough for most programs, and the rest is there to look up. When code has a habit from Python, JavaScript, Rust, Go or Java in it, the error says what to write instead.
 
 ## The language
 
@@ -114,7 +114,7 @@ Lists, maps and structs are copied when assigned, so changing one never changes 
 | `Window` | `show(width, height, handle) -> Result<(), str>`, drawn by Edge or Chrome | call `handle` yourself |
 | `Ai` | `ask(question) -> Result<str, str>`, `chat(messages) -> Result<str, str>` | `FakeAi(answers)` |
 
-`print` always works and is not a service. `Ai` comes from a layer such as `Claude("claude-opus-5-6")`, or one of your own for another model.
+`print` always works and is not a service. `Ai` comes from a layer: `Claude("claude-opus-5-6")`, `ChatAi(address, model, key_name)` for models of other companies or on your own computer, or one of your own.
 
 Your program answers one web request at a time, so `handle` never has to think about two at once. The server has no HTTPS of its own: on the internet, put it behind something that has.
 
@@ -129,7 +129,7 @@ Your program answers one web request at a time, so `handle` never has to think a
 
 ## How it works
 
-`lexer.rs` → `parser.rs` → `check.rs` (types and services, with `exhaustive.rs` for `match`) → `jit.rs` (machine code, made in memory each time a program starts, with [Cranelift](https://cranelift.dev)) → `runtime.rs` (what that code calls for text, maps, services and errors), with the containers for structs and maps in `values.rs`, texts in `text.rs` and the allocator in `memory.rs`. Small functions that only use numbers become part of the code that calls them. `parallel.rs` gives every processor core the whole program for itself, so nothing is shared while they work. The built-in services and layers are declared in `prelude.fire`. JSON is in `json.rs`, bytes in `bytes.rs`, files, programs and connections in `system.rs`, the library `crypto` in `crypto.fire` and `crypto.rs`, the library `learn` in `learn.fire` and `matrix.rs`, the web client and server in `web.rs`, app windows in `window.rs`, pages and apps in `ui/` (most of it is Fire), apps made by `fire build` in `files.rs`, and the connection for AI apps in `mcp.rs`.
+`lexer.rs` → `parser.rs` → `check.rs` (types and services, with `exhaustive.rs` for `match`) → `jit.rs` (machine code, made in memory each time a program starts, with [Cranelift](https://cranelift.dev)) → `runtime.rs` (what that code calls for text, maps, services and errors), with the containers for structs and maps in `values.rs`, texts in `text.rs` and the allocator in `memory.rs`. Small functions that only use numbers become part of the code that calls them. `parallel.rs` gives every processor core the whole program for itself, so nothing is shared while they work. The built-in services and layers are declared in `prelude.fire`. JSON is in `json.rs`, bytes in `bytes.rs`, files, programs and connections in `system.rs`, the library `crypto` in `crypto.fire` and `crypto.rs`, the library `learn` in `learn.fire` and `matrix.rs`, the web client and server in `web.rs`, app windows in `window.rs`, pages and apps in `ui/` (most of it is Fire), apps made by `fire build` in `files.rs`, the connection for AI apps in `mcp.rs`, and the guide by topic in `guide.rs`.
 
 `cargo test` runs everything.
 

@@ -7,6 +7,8 @@
 //
 //   const tools = fire.tools('claude');               // or 'openai', which most other models also use
 //   const result = await fire.call(name, arguments);  // when the model asks for a tool
+//
+//   const program = await fire.write(task, ask);      // with a model that can't use tools
 //   fire.close();
 //
 // Needs Node 18 or later and nothing else. It starts `fire mcp` and talks to it.
@@ -21,6 +23,13 @@ function find() {
   const name = process.platform === 'win32' ? 'fire.exe' : 'fire';
   const near = fileURLToPath(new URL(`../../bin/${name}`, import.meta.url));
   return existsSync(near) ? near : 'fire';
+}
+
+/** The longest block of code in an answer, or all of it when there is none. */
+function codeIn(answer) {
+  answer = answer.replace(/<think>[\s\S]*?<\/think>/g, '');
+  const blocks = [...answer.matchAll(/```[^\n]*\n([\s\S]*?)(?:```|$)/g)].map((m) => m[1]);
+  return blocks.reduce((a, b) => (b.length > a.length ? b : a), blocks[0] ?? answer).trim();
 }
 
 export class Fire {
@@ -68,7 +77,10 @@ export class Fire {
     });
   }
 
-  /** The tools in the form that the API of a model wants. */
+  /**
+   * The tools in the form that the API of a model wants: 'claude', 'openai' for Chat Completions, which most
+   * companies and local programs understand, or 'responses' for OpenAI's Responses API.
+   */
   tools(style = 'claude') {
     if (style === 'claude') {
       return this.#tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.inputSchema }));
@@ -79,7 +91,12 @@ export class Fire {
         function: { name: t.name, description: t.description, parameters: t.inputSchema },
       }));
     }
-    throw new RangeError("the style must be 'claude' or 'openai'");
+    if (style === 'responses') {
+      return this.#tools.map((t) => ({
+        type: 'function', name: t.name, description: t.description, parameters: t.inputSchema,
+      }));
+    }
+    throw new RangeError("the style must be 'claude', 'openai' or 'responses'");
   }
 
   /** Does what a model asked for. Some APIs give the arguments as a text, which works too. */
@@ -100,8 +117,43 @@ export class Fire {
     }
   }
 
-  async guide() {
-    return (await this.call('fire_guide')).text;
+  /**
+   * Lets any model write a program, also one that can't use tools: it gets the guide, and then its mistakes
+   * until the program runs. Gives { ok, code, text }, where the text is what it printed or what is wrong.
+   *
+   * `ask` gets messages like { role: 'user', content: '...' } and returns the answer of the model.
+   * `check` gets what the program printed and returns what is wrong with that, or nothing.
+   * The rest can be `input`, `files` and `seconds`, as in `run`.
+   */
+  async write(task, ask, { check, tries = 5, ...more } = {}) {
+    const rules = 'Write whole programs with a `main` function. Answer with only the program, in one ```fire block.';
+    const start = [
+      { role: 'system', content: `${await this.guide()}\n\n${rules}` },
+      { role: 'user', content: task },
+    ];
+    let messages = start;
+    let code = '';
+    let wrong = 'no tries';
+    for (let i = 0; i < tries; i++) {
+      code = codeIn(await ask(messages));
+      const { ok, text } = await this.run(code, more);
+      wrong = ok ? undefined : text;
+      const why = ok && (await check?.(text));
+      if (why) wrong = `The program printed:\n${text.slice(0, 2000)}\n${why}`;
+      if (!wrong) return { ok: true, code, text };
+      // Only the last try, because small models have little room.
+      messages = [
+        ...start,
+        { role: 'assistant', content: `\`\`\`fire\n${code}\n\`\`\`` },
+        { role: 'user', content: `${wrong.slice(0, 4000)}\n\nCorrect this, and answer with the whole program.` },
+      ];
+    }
+    return { ok: false, code, text: wrong };
+  }
+
+  /** The basics, or a topic such as 'web', or where a word such as 'sort_by' is explained. */
+  async guide(topic = '') {
+    return (await this.call('fire_guide', { topic })).text;
   }
 
   check(code, more = {}) {

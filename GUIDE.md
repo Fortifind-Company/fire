@@ -1,29 +1,19 @@
 # Fire for AI models
 
-Fire is a small, typed language. You have not seen it before: it looks like Rust, but the rules below are different. Use only what is written here. If it isn't here, Fire doesn't have it.
+Fire is a small, fast language with types. It looks like Rust, but the rules below are different. You have not seen it before, so use only what the guide says.
 
-## Working loop
-
-1. Write the program in `name.fire`.
-2. `fire check name.fire` finds mistakes without running it. Errors show the place and usually say what to write.
-3. `fire test name.fire` runs its tests, `fire run name.fire` runs `main`.
-
-If you have the tools `fire_check`, `fire_test` and `fire_run`, give them the text of the program instead.
+These two pages are enough for most programs. Check every program: `fire check name.fire` finds mistakes and says what to write instead, `fire test name.fire` runs its tests, `fire run name.fire` runs `main`. If you have tools called `fire_check`, `fire_test` and `fire_run`, give them the text of the program.
 
 ## A whole program
 
 ```fire
-// Comments start with two slashes.
-struct Item {
-    name: str
-    price: float
-    tags: [str]
-}
+// A comment. `//` never divides: 7 / 2 is 3.
+struct Item { name: str, price: float, tags: [str] }
 
 enum Size { Small, Large(int) }
 
 fn total(items: [Item]) -> float {
-    items.fold(0.0, (sum, item) => sum + item.price)
+    items.fold(0.0, (sum, item) => sum + item.price)   // the last expression is the result
 }
 
 fn describe(size: Size) -> str {
@@ -33,33 +23,81 @@ fn describe(size: Size) -> str {
     }
 }
 
-fn main() {
-    let items = [Item { name: "tea", price: 2.5, tags: ["hot"] }, Item { name: "cake", price: 4.0, tags: [] }]
-    print("total: ${total(items)}")
-    print(describe(Size.Large(3)))
-    for i, item in items { print("${i}: ${item.name}") }
+fn half(text: str) -> Result<int, str> {
+    let n = parse_int(text) ?? 0            // parse_int gives `int?`; `??` says what to use instead of `none`
+    if n % 2 == 1 { return .Err("odd: ${n}") }
+    .Ok(n / 2)
 }
 
-test "adds prices" {
-    assert total([]) == 0.0
+fn main() {
+    let mut items = [Item { name: "tea", price: 2.5, tags: ["hot"] }, Item { name: "cake", price: 4.0, tags: [] }]
+    items[0].price = 3.0
+    items.push(Item { ..items[1], name: "pie" })          // a changed copy
+    print("total: ${total(items)}, ${describe(Size.Large(3))}")
+    for i, item in items { print("${i}: ${item.name}") }
+    print(items.filter(x => x.price > 3.5).map(x => x.name).join(", "))
+
+    let mut ages: [str: int] = [:]                        // an empty map; an empty list is `let mut xs: [int] = []`
+    for name in ["Bo", "Ada", "Bo"] { ages[name] = (ages.get(name) ?? 0) + 1 }
+    for name, age in ages { print("${name}: ${age}") }    // sorted by key: Ada, then Bo
+
+    let mut n = 0
+    while n < 3 { n += 1 }
+    for i in 0..n { print(i) }                            // 0 1 2
+    match half("6") {
+        .Ok(x) => print(x)
+        .Err(why) => print("failed: ${why}")
+    }
 }
+
+test "adds prices" { assert total([]) == 0.0 }
 ```
 
-## Rules that differ from Rust, Python and JavaScript
+## Rules
 
-- Only functions, types, services, layers, tests and imports go at the top level. No global variables, no nested `fn`.
-- The last expression of a block is its value. `return x` leaves early. Lines end by themselves; `;` is optional. `else` may start on its own line. Fields, enum variants and match arms can be on separate lines without commas, but the items of a list always need commas.
-- `let x = 1` can't change. `let mut x = 1` can. Parameters can't change; copy one with `let mut y = x`.
-- Everything is copied when assigned or passed. There are no references, no `&`, no `clone`. Changing a copy never changes the original, so a function that changes something must return it: `list = add(list, x)`.
-- A changed copy of a struct is `User { ..old, age: 3 }`. The old value comes first.
-- `int` and `float` never mix: `n.to_float() * 1.5`, `x.to_int()`. `7 / 2` is `3`, and `-7 % 3` is `-1`. Numbers too large for 64 bits stop the program.
-- Text uses double quotes and can go over several lines. The escapes are `\n` `\t` `\r` `\\` `\"` and `\$`. `"${a + b}"` puts values in text, with any expression inside. `+` joins text with text only, also as `text += "more"`. Use `str(x)` for other values. `print` takes exactly one value.
-- `if` and `match` give values: `let a = if x > 0 { 1 } else { 2 }`. Conditions must be `bool`. Use `&&`, `||` and `!`.
-- There is no `if let`, no conditions or `|` in `match` arms, no `loop`, no `impl`, no `class`, no tuples, no `as`, no `++`, no exceptions, no `null`, no default parameters.
-- Methods are functions: `x.area()` calls `fn area(x: Shape) -> float`.
-- Function values are `x => x * 2`, `(a, b) => a + b`, or `x => { ... }`. They keep copies of the variables they use and can't change them. Use a `for` loop to change a variable. In `let f = (x: int) => x + 1` the types must be written.
+- At the top level there are only functions, types, tests, imports, services and layers. No global variables, no `fn` inside a function.
+- `let x = 1` can't change, `let mut x = 1` can. Parameters can't change: copy one with `let mut y = x`.
+- Everything is copied when assigned or passed. There are no references. A function that changes something returns it: `list = add(list, x)`.
+- Types: `int` `float` `bool` `str`, list `[int]`, map `[str: int]`, maybe missing `int?`, function `fn(int) -> bool`, `Result<int, str>`. Write the types of parameters and results; `let` works them out.
+- `int` and `float` never mix: `n.to_float() * 1.5`, `x.to_int()`.
+- Text uses double quotes. `"${a + b}"` puts values in it; `{a}` without `$` is only text. `+` joins text with text, and `str(x)` turns a value into text. `print` takes one value.
+- `if` and `match` give values: `let a = if x > 0 { 1 } else { 2 }`. Conditions are `bool`, with `&&` `||` `!`. `match` handles every case, and `_` the rest. A pattern is one value: no ranges, no `|`, no conditions.
+- `x?` leaves the function early when `x` is `none` or an `.Err`. Its result must then be optional, or a `Result` with the same error type.
+- Where an optional value is wanted, write `some(x)` or `none`.
+- `x.area()` calls `fn area(x: Shape)`. There are no classes, `impl`, tuples, exceptions, `null`, `if let`, `loop`, `++`, `as`, macros or default parameters.
+- A function value is `x => x * 2` or `(a, b) => a + b`. It can't change variables outside; use a `for` loop for that.
+- `xs[i]` and `map[key]` stop the program when nothing is there. Indexes start at 0 and can't be negative.
 
-## Types
+## Methods
+
+- text: `len()` `trim()` `upper()` `lower()` `contains(s)` `starts_with(s)` `ends_with(s)` `split(s)` `lines()` `replace(a, b)` `chars()` `slice(from, to)` `find(s) -> int?` `repeat(n)`
+- list: `len()` `push(x)` `pop() -> T?` `contains(x)` `reverse()` `sort()` `sort_by(x => key)` `slice(from, to)` `min() -> T?` `max() -> T?` `map(f)` `filter(f)` `fold(start, (total, x) => ...)` `any(f)` `all(f)` `find(f) -> T?`, and `join(s)` for a list of text
+- map: `len()` `has(key)` `get(key) -> V?` `remove(key) -> V?` `keys()` `values()`
+- numbers: `to_float()` `to_int()` `abs()` `sqrt()` `pow(2.0)` `floor()` `ceil()` `round()`. The larger of two is `[a, b].max() ?? a`.
+- maybe missing: `is_some()` `is_none()` `map(f)`
+
+`push`, `pop` and `remove` change the value itself. The others, such as `sort` and `reverse`, give a new one. A character is a `str` of length 1. Functions: `print(x)` `str(x)` `parse_int(text) -> int?` `parse_float(text) -> float?` `range(0, 3)`, which is `[0, 1, 2]`.
+
+## Files, time and input
+
+These are services. A function that uses one says `needs`, and so does every function that calls it, up to `main`:
+
+```fire
+fn greet() needs { Console, Clock } {
+    let name = Console.read_line() ?? "nobody"
+    print("Hello ${name}, it is ${Clock.now_ms()}")
+}
+
+fn main() needs { Console, Clock } { greet() }
+```
+
+Also `Fs.read_text(path) -> str?`, `Fs.write_text(path, text) -> bool`, `Random.int(1, 6)`, `Env.args()` and `Http.get(url) -> Result<str, str>`.
+
+## Topics
+
+`fire guide <topic>` tells more, `fire guide sort_by` finds where a word is explained, and `fire guide all` gives everything. With tools, call `fire_guide` with a `topic`: `types` (your own, generic ones), `errors`, `methods` (all of them), `lists` (and maps), `services` (files, tests without real ones), `json`, `pages` (websites and apps that look good, without HTML), `web` (servers and APIs), `ai` (ask AI models), `security`, `learning` (train models), `bits` (bytes, fast numbers), `cores` (use all processors), `tests` (tests, several files, making an `.exe`).
+
+## Types of your own
 
 `int` `float` `bool` `str` `bytes` `floats` `()`, `[int]` (list), `[str: int]` (map), `int?` (may be missing), `fn(int, str) -> bool`, `Result<int, str>`, and your own.
 
@@ -94,91 +132,7 @@ fn main() {
 
 Make an enum value with `Tree.Leaf`, or `.Leaf` where the type is known. `match` must handle every case; `_` handles the rest. Patterns can be numbers, text, `true`, `none`, `some(x)` and `.Variant(a, b)`, also inside each other. Structs can't be taken apart in a pattern.
 
-## Lists and maps
-
-```fire
-fn main() {
-    let mut xs: [int] = []        // an empty list needs its type
-    xs.push(3)
-    xs += [1, 2]
-    xs[0] = 5
-    print([0] + xs)               // + joins two lists
-    print(xs.sort())              // [1, 2, 5]: a new list, `xs` stays as it was
-    let last = xs.pop()           // some(2)
-    print(last ?? 0)
-
-    let mut ages: [str: int] = [:] // an empty map
-    ages["Ada"] = 36
-    ages["Ada"] += 1               // stops the program if the key is missing
-    ages["Bo"] = (ages.get("Bo") ?? 0) + 1
-    for name, age in ages { print("${name} is ${age}") } // sorted by key
-
-    let mut grid = [[1, 2], [3, 4]] // a list of lists: [[int]]
-    grid[1][0] = 9
-    for row in grid { print(row) }
-
-    for i in 0..3 { print(i) }     // 0 1 2, and `0..=3` includes 3
-    let mut n = 10
-    while n > 0 { n -= 3 }
-}
-```
-
-`xs[i]` and `map[key]` stop the program when there is nothing there. Check `xs.len()`, or use `map.get(key)`, which gives an optional value. Indexes can't be negative. Ranges like `0..3` only work in `for`; `range(0, 3)` is the list `[0, 1, 2]`.
-
-## All methods
-
-- `str`: `len()` `trim()` `upper()` `lower()` `contains(s)` `starts_with(s)` `ends_with(s)` `split(s)` `lines()` `replace(from, to)` `chars() -> [str]` `slice(from, to)` `find(s) -> int?` `repeat(n)` `to_bytes()` `from_hex() -> bytes?` `from_base64() -> bytes?`
-- list: `len()` `push(x)` `pop() -> T?` `contains(x)` `reverse()` `sort()` `sort_by(x => key)` `slice(from, to)` `min() -> T?` `max() -> T?` `map(f)` `parallel_map(f)` `filter(f)` `fold(start, (total, x) => ...)` `any(f)` `all(f)` `find(f) -> T?`, `join(s)` for lists of text, `to_bytes()` for lists of `int` and `to_floats()` for lists of `float`
-- map: `len()` `has(key)` `get(key) -> V?` `remove(key) -> V?` `keys()` `values()`
-- `bytes`: `len()` `push(n)` `slice(from, to)` `find(b) -> int?` `to_str() -> str?` `hex()` `base64()` `to_list()`. `floats`: `len()` `push(x)` `slice(from, to)` `to_list()`
-- `int`: `to_float()` `abs()` `hex()` `count_ones()` `wrap_add(n)` `wrap_sub(n)` `wrap_mul(n)`. `float`: `to_int()` `sqrt()` `floor()` `round()` `abs()` (the last three give a `float`), `pow(y)` `exp()` `ln()` `sin()` `cos()` `tan()` `asin()` `acos()` `atan()` `atan2(x)` `tanh()` `ceil()`
-- optional: `is_some()` `is_none()` `map(f)`
-
-Only `push`, `pop` and `remove` change something. `reverse` and `sort` give a new list. `slice(from, to)` leaves out `to`, and both must be inside the text or list. A character is a `str` of length 1. For character codes use bytes: `"a".to_bytes()[0]` is `97`, and `[97].to_bytes().to_str()` is `some("a")`. `keys()` is sorted, and `sort_by` keeps the order of equal items. The larger of two numbers is `[a, b].max() ?? a`.
-
-Functions: `print(x)` `str(x)` `panic(text)` `parse_int(text) -> int?` `parse_float(text) -> float?` `to_json(x) -> str` `from_json(text)` `range(from, to) -> [int]` `new_bytes(n)` `new_floats(n)`
-
-## Bits, bytes and many numbers
-
-```fire
-// A checksum: every byte changes all the bits of the result.
-fn checksum(data: bytes) -> int {
-    let mut hash = 0xcbf29ce484222325
-    for b in data { hash = (hash ^ b).wrap_mul(0x100000001b3) }
-    hash
-}
-
-fn main() {
-    print(6 & 3 | 1 << 4)             // 18. Also ^ ~ >> and >>> (fills with zeros), and &= |= ^= <<= >>= >>>=
-    print(checksum("fire".to_bytes()).hex())
-
-    let mut data = new_bytes(2)       // two zeros
-    data[0] = 0xff                    // a byte is an `int` from 0 to 255
-    data += "hi".to_bytes()
-    print(data.hex())                 // ff006869
-    for i, b in data { print("${i}: ${b}") }
-
-    let mut xs = new_floats(1000)     // 1000 zeros. `floats` works like [float], and "learn" uses it
-    for i in 0..xs.len() { xs[i] = i.to_float().sqrt() }
-    print(xs[9])
-}
-```
-
-`+`, `-` and `*` stop the program when a number gets too large; the `wrap_` methods go around instead. Shifts bind tighter than `&`, then `^`, then `|`, and all of them tighter than comparisons.
-
-## All processor cores
-
-`xs.parallel_map(f)` gives the same list as `xs.map(f)`, but shares the work between all processor cores. Text that `f` prints comes in order, and the first item that fails stops the program. Use it when each item takes a while, such as the rows of a picture.
-
-```fire
-fn primes_below(n: int) -> int { range(2, n).filter(x => range(2, x).all(d => d * d > x || x % d != 0)).len() }
-
-fn main() { print([100, 200, 300].parallel_map(primes_below)) }
-```
-
-`f` can't use services from outside, because the other cores don't have them. Read files or draw random numbers before, and only work things out in `f`. It can provide its own layers: `x => provide { SeededRandom(x) } { ... }`.
-
-## Missing values and errors
+## Errors and missing values
 
 ```fire
 fn first_word(text: str) -> str? {
@@ -212,7 +166,51 @@ Where an optional value is wanted, write `some(x)` or `none`; a plain `x` is an 
 
 `?` works on optional values in functions that return an optional value, and on a `Result` in functions that return a `Result` with the same error type.
 
-## Services: how to reach files, time and the terminal
+## Methods, all of them
+
+- `str`: `len()` `trim()` `upper()` `lower()` `contains(s)` `starts_with(s)` `ends_with(s)` `split(s)` `lines()` `replace(from, to)` `chars() -> [str]` `slice(from, to)` `find(s) -> int?` `repeat(n)` `to_bytes()` `from_hex() -> bytes?` `from_base64() -> bytes?`
+- list: `len()` `push(x)` `pop() -> T?` `contains(x)` `reverse()` `sort()` `sort_by(x => key)` `slice(from, to)` `min() -> T?` `max() -> T?` `map(f)` `parallel_map(f)` `filter(f)` `fold(start, (total, x) => ...)` `any(f)` `all(f)` `find(f) -> T?`, `join(s)` for lists of text, `to_bytes()` for lists of `int` and `to_floats()` for lists of `float`
+- map: `len()` `has(key)` `get(key) -> V?` `remove(key) -> V?` `keys()` `values()`
+- `bytes`: `len()` `push(n)` `slice(from, to)` `find(b) -> int?` `to_str() -> str?` `hex()` `base64()` `to_list()`. `floats`: `len()` `push(x)` `slice(from, to)` `to_list()`
+- `int`: `to_float()` `abs()` `hex()` `count_ones()` `wrap_add(n)` `wrap_sub(n)` `wrap_mul(n)`. `float`: `to_int()` `sqrt()` `floor()` `round()` `abs()` (the last three give a `float`), `pow(y)` `exp()` `ln()` `sin()` `cos()` `tan()` `asin()` `acos()` `atan()` `atan2(x)` `tanh()` `ceil()`
+- optional: `is_some()` `is_none()` `map(f)`
+
+Only `push`, `pop` and `remove` change something. `reverse` and `sort` give a new list. `slice(from, to)` leaves out `to`, and both must be inside the text or list. A character is a `str` of length 1. For character codes use bytes: `"a".to_bytes()[0]` is `97`, and `[97].to_bytes().to_str()` is `some("a")`. `keys()` is sorted, and `sort_by` keeps the order of equal items. The larger of two numbers is `[a, b].max() ?? a`.
+
+Functions: `print(x)` `str(x)` `panic(text)` `parse_int(text) -> int?` `parse_float(text) -> float?` `to_json(x) -> str` `from_json(text)` `range(from, to) -> [int]` `new_bytes(n)` `new_floats(n)`
+
+## Lists and maps
+
+```fire
+fn main() {
+    let mut xs: [int] = []        // an empty list needs its type
+    xs.push(3)
+    xs += [1, 2]
+    xs[0] = 5
+    print([0] + xs)               // + joins two lists
+    print(xs.sort())              // [1, 2, 5]: a new list, `xs` stays as it was
+    let last = xs.pop()           // some(2)
+    print(last ?? 0)
+
+    let mut ages: [str: int] = [:] // an empty map
+    ages["Ada"] = 36
+    ages["Ada"] += 1               // stops the program if the key is missing
+    ages["Bo"] = (ages.get("Bo") ?? 0) + 1
+    for name, age in ages { print("${name} is ${age}") } // sorted by key
+
+    let mut grid = [[1, 2], [3, 4]] // a list of lists: [[int]]
+    grid[1][0] = 9
+    for row in grid { print(row) }
+
+    for i in 0..3 { print(i) }     // 0 1 2, and `0..=3` includes 3
+    let mut n = 10
+    while n > 0 { n -= 3 }
+}
+```
+
+`xs[i]` and `map[key]` stop the program when there is nothing there. Check `xs.len()`, or use `map.get(key)`, which gives an optional value. Indexes can't be negative. Ranges like `0..3` only work in `for`; `range(0, 3)` is the list `[0, 1, 2]`.
+
+## Services: files, time, the terminal and tests without them
 
 A function that uses a service says so with `needs`, and so does every function that calls it. `main` gets the real ones. Tests put a layer in their place.
 
@@ -366,7 +364,7 @@ Text in blocks is always shown as it is, so it is safe with words from visitors;
 
 A program can draw: `Picture { width: 2, colors: ["#000000", "#ff8a3d"], points: [0, 1, 1, 0] }` has up to 256 colors and the number of one for every point, row by row. `drawing(picture, "words").picks("words", Msg.Click(Point { x: 0.0, y: 0.0 }))` sends where it was clicked, from 0.0 to 1.0.
 
-## Websites and APIs
+## Web: servers and APIs
 
 `Request { method: str, url: str, headers: [str: str], body: str }` and `Response { status: int, headers: [str: str], body: str }` are built in. `Http.get` gives the text of a page, and an error for a status of 400 or more. `Http.send` gives every answer as a `Response`.
 
@@ -404,7 +402,7 @@ test "adds" {
 
 Call `start()` from `fn main() needs { Server }`. `handle` can need services too, and its layers keep their variables between requests. Also there: `page_reply(200, page)` from `import "ui"`, `folder_reply("photos", "cat.jpg")` (also from there) for files in a folder, `file_reply("image/png", to_png(picture))` for any file from `bytes`, `form_values(request.body)` for forms, `url_encode(text)` and `url_decode(text)`. Use `html_escape` for every text that a visitor can change.
 
-## AI models
+## AI models in your program
 
 ```fire
 fn summarize(text: str) -> Result<str, str> needs { Ai } {
@@ -425,7 +423,15 @@ test "summarizes" {
 }
 ```
 
-`Claude(model)` reads the API key from the environment variable `ANTHROPIC_API_KEY`; never write a key in a program. For a conversation use `Ai.chat([.System("Be brief."), .User("Hi"), .Assistant("Hello!"), .User("Bye")])`. For another AI model, write your own layer: `layer Other(url: str): Ai needs { Http, Env } { ... }` with both functions.
+`Claude(model)` reads the API key from the environment variable `ANTHROPIC_API_KEY`; never write a key in a program. For a conversation use `Ai.chat([.System("Be brief."), .User("Hi"), .Assistant("Hello!"), .User("Bye")])`.
+
+Every other model with an address in the style of OpenAI works with `ChatAi(address, model, key_name)`, where `key_name` is the environment variable with the key, or `""` when there is none:
+
+- on this computer with Ollama: `ChatAi("http://localhost:11434/v1", "qwen3.5:4b", "")`
+- OpenAI: `ChatAi("https://api.openai.com/v1", "the-model", "OPENAI_API_KEY")`
+- Gemini: `ChatAi("https://generativelanguage.googleapis.com/v1beta/openai", "the-model", "GEMINI_API_KEY")`
+
+For anything else write your own layer: `layer Other(url: str): Ai needs { Http, Env } { ... }` with `ask` and `chat`.
 
 ## Security
 
@@ -454,7 +460,7 @@ fn main() needs { Random } {
 
 Also there: `lock(data, password)` and `unlock(data, password) -> bytes?` encrypt with a password, `new_token()` makes a text nobody can guess, `random_bytes(n)`, `same(a, b)` compares secrets safely, and `key_from_password(password, salt)`. Only check computers and connections that are yours or that you were asked to check.
 
-## Models that learn
+## Learning: models that train on this computer
 
 `import "learn"` trains models on this computer, on its processor. For numbers in, numbers out, a `Network` is enough:
 
@@ -496,6 +502,46 @@ fn main() {
 - In a loss (needs `Tape`, from the layer `Recorder`): `given(tensor)` `plus` `minus` `times` (each with a table of the same size or a single row) `scaled(x)` `matmul` `relu()` `tanh()` `sigmoid()` `silu()` `normalize()` `pick_rows([int])` `reshape(rows, cols)` `asks.attention(offers, gives, length, heads)`, and at the end `mean_square(tensor)` or `surprise([int])`, where the answer -1 doesn't count. `Tape.value(v)` is the table of a step.
 - Learning: `learner(weights, rate)` `l.learn(loss)`, or `gradients(weights, loss)` on several cores with `parallel_map`, then `l.improve(average(parts))`. Choosing: `chances(scores, heat)` `choose(chances)`.
 - `to_json(l.weights)` saves a model. `examples/names.fire` is a whole small language model.
+
+## Bits, bytes and many numbers
+
+```fire
+// A checksum: every byte changes all the bits of the result.
+fn checksum(data: bytes) -> int {
+    let mut hash = 0xcbf29ce484222325
+    for b in data { hash = (hash ^ b).wrap_mul(0x100000001b3) }
+    hash
+}
+
+fn main() {
+    print(6 & 3 | 1 << 4)             // 18. Also ^ ~ >> and >>> (fills with zeros), and &= |= ^= <<= >>= >>>=
+    print(checksum("fire".to_bytes()).hex())
+
+    let mut data = new_bytes(2)       // two zeros
+    data[0] = 0xff                    // a byte is an `int` from 0 to 255
+    data += "hi".to_bytes()
+    print(data.hex())                 // ff006869
+    for i, b in data { print("${i}: ${b}") }
+
+    let mut xs = new_floats(1000)     // 1000 zeros. `floats` works like [float], and "learn" uses it
+    for i in 0..xs.len() { xs[i] = i.to_float().sqrt() }
+    print(xs[9])
+}
+```
+
+`+`, `-` and `*` stop the program when a number gets too large; the `wrap_` methods go around instead. Shifts bind tighter than `&`, then `^`, then `|`, and all of them tighter than comparisons.
+
+## Cores: use all of the processor
+
+`xs.parallel_map(f)` gives the same list as `xs.map(f)`, but shares the work between all processor cores. Text that `f` prints comes in order, and the first item that fails stops the program. Use it when each item takes a while, such as the rows of a picture.
+
+```fire
+fn primes_below(n: int) -> int { range(2, n).filter(x => range(2, x).all(d => d * d > x || x % d != 0)).len() }
+
+fn main() { print([100, 200, 300].parallel_map(primes_below)) }
+```
+
+`f` can't use services from outside, because the other cores don't have them. Read files or draw random numbers before, and only work things out in `f`. It can provide its own layers: `x => provide { SeededRandom(x) } { ... }`.
 
 ## Tests, files and apps
 

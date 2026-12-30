@@ -8,6 +8,7 @@ mod diag;
 mod exhaustive;
 mod files;
 mod gen;
+mod guide;
 mod ir;
 mod jit;
 mod json;
@@ -48,11 +49,15 @@ Usage:
   fire test <file> [text]   run its tests, or only those with `text` in the name
   fire check <file>         look for errors without running anything
   fire build <file> [app]   make a program that runs on computers without Fire
-  fire guide                how to write Fire, for AI models and people in a hurry
+  fire guide [topic]        how to write Fire, on two pages. A topic, such as `web` or `sort_by`,
+                            tells more, and `all` everything
   fire mcp                  let AI apps such as Claude and Cursor use Fire
   fire help                 show this message
   fire version              show the version
 ";
+
+/// More at once wouldn't help anyone, and fills the memory of a small AI model.
+const MAX_ERRORS: usize = 10;
 
 /// Deep recursion in Fire code uses this stack. It is reserved, not used up front.
 const STACK_SIZE: usize = 1 << 30;
@@ -95,9 +100,10 @@ fn start() -> ExitCode {
         ["check", file] => check(&disk, file),
         ["mcp", args @ ..] => return mcp::serve(args),
         ["mcp-job"] => return mcp::job(),
-        ["guide"] => {
-            print!("{}", include_str!("../GUIDE.md"));
-            true
+        ["guide", topics @ ..] => {
+            let (text, found) = guide::about(&topics.join(" "));
+            println!("{text}");
+            found
         }
         ["help" | "--help" | "-h"] => {
             print!("{HELP}");
@@ -148,9 +154,13 @@ fn ui_library() -> String {
         .replace("@ui.js", &text(include_str!("ui/ui.js")))
 }
 
-fn parse(sources: &mut Sources, name: &str, text: &str) -> Result<Vec<Item>, Diag> {
+fn parse(sources: &mut Sources, name: &str, text: &str) -> Result<Vec<Item>, Vec<Diag>> {
     let id = sources.add(name, text);
-    parser::Parser::new(lexer::lex(sources.text(id), id)?).items()
+    parse_source(sources, id)
+}
+
+fn parse_source(sources: &Sources, id: u32) -> Result<Vec<Item>, Vec<Diag>> {
+    parser::Parser::new(lexer::lex(sources.text(id), id).map_err(|d| vec![d])?).items()
 }
 
 /// Puts the items of imported files in place of the imports. Each file is loaded once,
@@ -162,7 +172,7 @@ fn load_imports(
     dir: &Path,
     seen: &mut HashSet<PathBuf>,
     out: &mut Vec<Item>,
-) -> Result<(), Diag> {
+) -> Result<(), Vec<Diag>> {
     for item in items {
         let Item::Import { path, span } = item else {
             out.push(item);
@@ -171,13 +181,13 @@ fn load_imports(
         if let Some(i) = LIBRARIES.iter().position(|(name, _)| *name == path) {
             if seen.insert(PathBuf::from(&path)) {
                 let id = i as u32 + 1;
-                out.extend(parser::Parser::new(lexer::lex(sources.text(id), id)?).items()?);
+                out.extend(parse_source(sources, id)?);
             }
             continue;
         }
         let file = dir.join(&path);
         let (id, text) =
-            files.read(&file).map_err(|e| Diag::new(span, format!("can't import {}: {e}", file.display())))?;
+            files.read(&file).map_err(|e| vec![Diag::new(span, format!("can't import {}: {e}", file.display()))])?;
         if !seen.insert(id) {
             continue;
         }
@@ -208,15 +218,18 @@ fn load(files: &Files, file: &str) -> Option<(ir::Program, Sources)> {
     let loaded = parse(&mut sources, file, &text).and_then(|own| {
         load_imports(files, &mut sources, own, path.parent().unwrap_or(Path::new("")), &mut seen, &mut items)
     });
-    let errs = match loaded.map_err(|d| vec![d]).and_then(|_| check::check(&items)) {
+    let errs = match loaded.and_then(|_| check::check(&items)) {
         Ok((mut p, _)) => {
             p.items = Some(Arc::new(items));
             return Some((p, sources));
         }
         Err(errs) => errs,
     };
-    let errs: Vec<String> = errs.iter().map(|d| sources.render(d)).collect();
-    eprint!("{}", errs.join("\n"));
+    let shown: Vec<String> = errs.iter().take(MAX_ERRORS).map(|d| sources.render(d)).collect();
+    eprint!("{}", shown.join("\n"));
+    if errs.len() > MAX_ERRORS {
+        eprintln!("\nand {} more errors", errs.len() - MAX_ERRORS);
+    }
     None
 }
 

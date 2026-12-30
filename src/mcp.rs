@@ -18,8 +18,9 @@ use std::time::Duration;
 const VERSION: &str = "2026-07-28";
 const OLDER: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const TOOLS: &str = include_str!("tools.json");
-const INSTRUCTIONS: &str = "Fire is a small, fast programming language. Call fire_guide before writing Fire code, \
-    then fire_check, fire_test or fire_run to try it.";
+const INSTRUCTIONS: &str = "Fire is a small, fast programming language. Call fire_guide before writing Fire code \
+    (two pages; its topics tell more), then fire_check, fire_test or fire_run to try the code. \
+    Errors say what to write instead.";
 
 const MAX_JOBS: usize = 8;
 const MAX_OUTPUT: usize = 100_000;
@@ -72,8 +73,16 @@ fn explain() {
 Claude Code:
   claude mcp add fire -- \"{exe}\" mcp
 
-Claude Desktop, Cursor and most others, in their file for MCP servers:
+Codex:
+  codex mcp add fire -- \"{exe}\" mcp
+
+Gemini CLI:
+  gemini mcp add fire \"{exe}\" mcp
+
+Claude Desktop, Cursor, LM Studio and most others, in their file for MCP servers:
   {{ \"mcpServers\": {{ \"fire\": {{ \"command\": {}, \"args\": [\"mcp\"] }} }} }}
+
+An AI that can only run commands: tell it to start with `fire guide`.
 
 Programs from the AI can't use your files, the web or your environment variables.
 To let them, end the command with `--allow` and any of these: --allow Fs,Http,Env",
@@ -204,7 +213,11 @@ impl Server {
     fn call(&self, id: &str, params: Option<&Json>) -> Result<Call, Fault> {
         let name = params.and_then(|p| p.get("name")).and_then(Json::str).ok_or(bad("the name of the tool is missing"))?;
         let what = match name {
-            "fire_guide" => return Ok(Call::Done(include_str!("../GUIDE.md").to_string(), true)),
+            "fire_guide" => {
+                let topic = params.and_then(|p| p.get("arguments")).and_then(|a| a.get("topic")).and_then(Json::str);
+                let (text, found) = crate::guide::about(topic.unwrap_or_default());
+                return Ok(Call::Done(text, found));
+            }
             "fire_check" => "check",
             "fire_run" => "run",
             "fire_test" => "test",

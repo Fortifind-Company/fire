@@ -26,6 +26,10 @@ pub struct Token {
     pub span: Span,
     /// True when a line break comes before this token.
     pub nl: bool,
+    /// Nothing is before it on its line, not even spaces.
+    pub edge: bool,
+    /// A comment is between the token before it on the same line and this one.
+    pub noted: bool,
 }
 
 pub const KEYWORDS: &[&str] = &[
@@ -70,7 +74,7 @@ impl Lexer<'_> {
     /// With `nesting > 0` this reads the inside of `${ }` and stops after its `}`.
     fn run(&mut self, nesting: u32) -> Res<Vec<Token>> {
         let mut out = Vec::new();
-        let mut nl = false;
+        let (mut nl, mut noted) = (false, false);
         let mut braces = 0u32;
         loop {
             let start = self.pos;
@@ -81,7 +85,7 @@ impl Lexer<'_> {
                     d.at_eof = true;
                     return Err(d);
                 }
-                out.push(Token { tok: Tok::Eof, span, nl: true });
+                out.push(Token { tok: Tok::Eof, span, nl: true, edge: true, noted });
                 return Ok(out);
             };
             let rest = &self.text[self.pos..];
@@ -91,6 +95,7 @@ impl Lexer<'_> {
                 continue;
             }
             if rest.starts_with("//") {
+                noted |= !nl && !out.is_empty();
                 self.eat_while(|c| c != '\n');
                 continue;
             }
@@ -111,7 +116,7 @@ impl Lexer<'_> {
                     braces += 1;
                 } else if *s == "}" {
                     if braces == 0 && nesting > 0 {
-                        out.push(Token { tok: Tok::Eof, span: self.span(start), nl: false });
+                        out.push(Token { tok: Tok::Eof, span: self.span(start), nl: false, edge: false, noted: false });
                         return Ok(out);
                     }
                     braces = braces.saturating_sub(1);
@@ -123,8 +128,9 @@ impl Lexer<'_> {
                 d.help = habit(&c.to_string()).map(String::from);
                 return Err(d);
             };
-            out.push(Token { tok, span: self.span(start), nl });
-            nl = false;
+            let edge = self.text[..start].ends_with('\n') || start == 0;
+            out.push(Token { tok, span: self.span(start), nl, edge, noted });
+            (nl, noted) = (false, false);
         }
     }
 

@@ -429,7 +429,8 @@ fn check_main(defs: &Defs, f: &FnDecl, sig: &Sig) -> Res<()> {
         return Ok(());
     }
     if !sig.params.is_empty() || !sig.tparams.is_empty() || sig.ret != Type::Unit {
-        return Err(Diag::new(f.sig.name.span, "`main` can't take parameters or return a value"));
+        return Err(Diag::new(f.sig.name.span, "`main` can't take parameters or return a value")
+            .help("read arguments with `Env.args()`: `fn main() needs { Env } { ... }`"));
     }
     if let Some(i) = sig.needs.iter().position(|s| *s >= REAL_SERVICES) {
         let name = &defs.services[sig.needs[i]].name;
@@ -579,6 +580,8 @@ fn closest<'a>(name: &str, options: impl Iterator<Item = &'a str>) -> Option<Str
         .map(|(_, o)| format!("did you mean `{o}`?"))
 }
 
+const MAP_METHODS: &str = "len has get remove keys values";
+
 /// For error messages.
 fn methods_of(t: &Type) -> &'static str {
     match t {
@@ -586,17 +589,30 @@ fn methods_of(t: &Type) -> &'static str {
         Type::List(_) => "len push pop contains join reverse sort slice min max map parallel_map filter fold any all find sort_by to_bytes to_floats",
         Type::Packed(Packed::Bytes) => "len push slice find to_str hex base64 to_list",
         Type::Packed(Packed::Floats) => "len push slice to_list",
-        Type::Map(..) => "len has get remove keys values",
+        Type::Map(..) => MAP_METHODS,
         Type::Int => "to_float abs wrap_add wrap_sub wrap_mul count_ones hex",
         Type::Float => "to_int sqrt pow exp ln sin cos tan asin acos atan atan2 tanh floor ceil round abs",
         _ => "",
     }
 }
 
+fn is_method(name: &str) -> bool {
+    let types = [Type::Str, Type::list(Type::Int), BYTES, FLOATS, Type::Int, Type::Float];
+    types.iter().map(methods_of).chain([MAP_METHODS]).any(|all| all.split(' ').any(|m| m == name))
+}
+
 fn unknown<'a>(span: Span, what: &str, name: &str, options: impl Iterator<Item = &'a str>) -> Diag {
     let mut d = Diag::new(span, format!("unknown {what} `{name}`"));
     let habit = if what == "type" { type_habit(name) } else { habit(name) };
-    d.help = habit.map(String::from).or_else(|| closest(name, options));
+    d.help = habit.map(String::from);
+    if d.help.is_none() && what == "function" {
+        // Something that is a method here, or was one elsewhere.
+        d.help = match is_method(name) {
+            true => Some(format!("it is a method: `x.{name}(...)`")),
+            false => method_habit(name).map(String::from),
+        };
+    }
+    d.help = d.help.or_else(|| closest(name, options));
     d
 }
 
@@ -1202,7 +1218,12 @@ impl<'a> Cx<'a> {
             }
             (Type::Float, Type::Int) => "write `2.0` instead of `2`, or call `.to_float()`",
             (Type::Int, Type::Float) => "call `.to_int()` to drop the fraction",
-            (Type::Str, Type::Unit) => return None,
+            (Type::Bool, Type::Int) => "write `x != 0`",
+            (Type::Bool, Type::Str) => "write `x != \"\"`",
+            (Type::Bool, Type::List(_) | Type::Map(..) | Type::Packed(_)) => "write `x.len() > 0`",
+            (Type::Bool, Type::Opt(_)) => "write `x.is_some()`",
+            (Type::Unit, _) => "to return a value, say its type: `fn name(a: int) -> int { ... }`",
+            (_, Type::Unit) => "the last expression is the result; without one, or after an `if` without `else`, there is none",
             (&BYTES, Type::Str) => "write `text.to_bytes()`",
             (Type::Str, &BYTES) => "write `data.to_str()` if it is text, or `data.hex()` to show it",
             (&FLOATS, Type::List(_)) => "write `list.to_floats()`",
@@ -1434,7 +1455,11 @@ impl<'a> Cx<'a> {
             Type::Var(_) => Err(self.unknown_type(at)),
             t => {
                 let d = Diag::new(at, format!("can't index `{}`", self.show(&t)));
-                Err(if t == Type::Str { d.help("get a list of characters with `.chars()`") } else { d })
+                Err(match t {
+                    Type::Str => d.help("get a list of characters with `.chars()`, or a part with `.slice(from, to)`"),
+                    Type::Opt(_) => d.help("this may be `none`; use `?? default` or `match` first"),
+                    _ => d,
+                })
             }
         }
     }
@@ -1445,7 +1470,13 @@ impl<'a> Cx<'a> {
             return Err(self.unknown_type(f.span));
         }
         let Type::Struct(id, args) = ty else {
-            return Err(Diag::new(f.span, format!("`{}` has no field `{}`", self.show(ty), f.text)));
+            let d = Diag::new(f.span, format!("`{}` has no field `{}`", self.show(ty), f.text));
+            return Err(match (ty, method_habit(&f.text)) {
+                (Type::Opt(_), _) => d.help("this may be `none`; use `?? default` or `match` first"),
+                _ if methods_of(ty).split(' ').any(|m| m == f.text) => d.help(format!("write `x.{}()`", f.text)),
+                (_, Some(h)) => d.help(h),
+                _ => d,
+            });
         };
         let (name, fields, names) = &self.defs.structs[*id];
         match fields.iter().position(|x| x.0 == f.text) {
@@ -1462,6 +1493,11 @@ impl<'a> Cx<'a> {
         let vars = self.outer.iter().chain([&self.f]).flat_map(|f| f.scopes.iter().flatten()).map(|v| v.name.as_str());
         if let Some((name, ..)) = self.defs.enums.iter().find(|(_, variants, _)| variants.iter().any(|v| v.0 == n)) {
             return Diag::new(span, format!("unknown name `{n}`")).help(format!("write `{name}.{n}`"));
+        }
+        // Such as `input` for a variable `inputs`, although `input` is also something in other languages.
+        let near = |v: &&str| v.len().abs_diff(n.len()) == 1 && (v.starts_with(n) || n.starts_with(*v));
+        if let Some(v) = vars.clone().find(near) {
+            return Diag::new(span, format!("unknown name `{n}`")).help(format!("did you mean `{v}`?"));
         }
         unknown(span, "name", n, vars.chain(self.defs.fn_names.names(span)))
     }
@@ -1678,6 +1714,10 @@ impl<'a> Cx<'a> {
                 (BinOp::Add, Type::Str, _) | (BinOp::Add, _, Type::Str) => {
                     d.help("build text with \"${...}\" or convert with `str(...)`")
                 }
+                (_, Type::Opt(_), _) | (_, _, Type::Opt(_)) => d.help("this may be `none`; use `?? default` or `match` first"),
+                (BinOp::Mul, Type::Str, Type::Int) => d.help("write `text.repeat(3)`"),
+                (BinOp::Mul, Type::List(_), Type::Int) => d.help("write `range(0, 3).map(i => 0)`"),
+                (BinOp::Rem, Type::Str, _) => d.help("put values in a text like this: `\"n is ${n}\"`"),
                 _ => d,
             });
         };
@@ -1780,7 +1820,12 @@ impl<'a> Cx<'a> {
         let s = if params.len() == 1 { "" } else { "s" };
         let list: Vec<String> = params.iter().map(|(n, t)| format!("{n}: {}", self.show(t))).collect();
         Err(Diag::new(span, format!("`{name}` takes {} argument{s}, not {got}", params.len()))
-            .help(format!("it is declared as `{name}({})`", list.join(", "))))
+            .help(match (name, got) {
+                ("print", 0) => "write `print(\"\")` for an empty line".to_string(),
+                ("print", _) => "it prints one value: `print(\"${a} ${b}\")`".to_string(),
+                ("range", 1) => "write `for i in 0..n { ... }`, or `range(0, n)` for a list".to_string(),
+                _ => format!("it is declared as `{name}({})`", list.join(", ")),
+            }))
     }
 
     fn lambda(&mut self, params: &[(Name, Option<TypeExpr>)], body: &Expr, span: Span, want: Option<&Type>) -> Res<Typed> {
@@ -2135,7 +2180,10 @@ impl<'a> Cx<'a> {
                     Type::Opt(_) => d.help("this may be `none`; use `?? default` or `match` first"),
                     t => {
                         let known = methods_of(t);
-                        let help = method_habit(&m.text).map(String::from);
+                        let help = match (t, m.text.as_str()) {
+                            (Type::Str, "join") => Some("write `list.join(\", \")`: the list comes first".to_string()),
+                            (_, name) => method_habit(name).map(String::from),
+                        };
                         if known.split(' ').any(|k| k == m.text) {
                             return Err(d.help(match m.text.as_str() {
                                 "join" => "it joins text; turn the items into text first: `xs.map(x => str(x)).join(\", \")`",

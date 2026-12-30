@@ -686,7 +686,7 @@ fn math() {
 /// The guide is what AI models learn from, so all of its programs must work.
 #[test]
 fn guide_programs() {
-    let guide = String::from_utf8(fire(&["guide"], "").stdout).unwrap();
+    let guide = String::from_utf8(fire(&["guide", "all"], "").stdout).unwrap();
     let programs: Vec<&str> = guide.split("```fire\n").skip(1).map(|p| p.split("```").next().unwrap()).collect();
     assert!(programs.len() >= 5);
     for code in programs {

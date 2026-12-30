@@ -1,4 +1,4 @@
-//! Tokens to syntax tree. Recursive descent, stopping at the first error.
+//! Tokens to syntax tree. Recursive descent, stopping at the first error in each declaration.
 
 use crate::ast::*;
 use crate::diag::{habit, Diag, Res, Span};
@@ -67,17 +67,25 @@ impl Parser {
         };
         let mut d = Diag::new(self.span(), format!("expected {wanted}, found {found}"));
         d.at_eof = self.at_eof();
-        d.help = self.habit().and_then(habit).map(String::from);
+        d.help = self.habit(wanted).and_then(habit).map(String::from);
         Err(d)
     }
 
     /// Something from another language that would explain an error here.
-    fn habit(&self) -> Option<&str> {
-        let text = |back: usize| match self.pos.checked_sub(back).map(|i| &self.toks[i].tok) {
+    fn habit(&self, wanted: &str) -> Option<&str> {
+        let at = |i: Option<usize>| match i.and_then(|i| self.toks.get(i)).map(|t| &t.tok) {
             Some(Tok::Sym(s)) => *s,
             Some(Tok::Ident(s)) => s.as_str(),
             Some(Tok::Int(_) | Tok::Float(_)) => "0",
+            Some(Tok::Str(_)) => "\"",
             _ => "",
+        };
+        let text = |back: usize| at(self.pos.checked_sub(back));
+        let next = at(Some(self.pos + 1));
+        let is_name = matches!(self.tok().tok, Tok::Ident(_));
+        let is_name_or_number = |s: &str| s.starts_with(|c: char| c.is_alphanumeric());
+        let is_type = |s: &str| {
+            matches!(s, "int" | "float" | "bool" | "str" | "string" | "String" | "double" | "long" | "char" | "auto" | "boolean")
         };
         // Whether the code from here back to the start of the line or of a `{` starts like this.
         let mut start = self.pos;
@@ -86,6 +94,35 @@ impl Parser {
         }
         let first = text(self.pos - start);
         Some(match (text(2), text(1), text(0)) {
+            (_, "HashMap" | "Map" | "BTreeMap" | "Dict", ":") if next == ":" => "{:",
+            (_, _, ":") if next == ":" => "::",
+            (_, _, ":") if next == "=" => ":=",
+            (_, _, ":") if wanted == "`]`" => "[:",
+            (_, _, ":") if wanted == "`=>`" => "case",
+            (_, _, ":") if wanted == "`{`" && first == "fn" => "fn:",
+            (_, _, ":") if wanted == "`{`" => "if:",
+            (_, _, ":") if is_type(next) => "x:",
+            (_, "\"" | "0", ":") if first != "{" && text(2) != "{" && wanted.contains(")") => "{:",
+            (_, _, ":") if wanted == "`,` or `)`" => "f(a:",
+            (_, _, "for") if wanted.contains(']') => "[for",
+            (_, "f" | "F" | "r" | "b" | "u", "\"") => "f\"",
+            (_, "print" | "println" | "echo" | "puts", "\"" | "0") => "println",
+            (_, "vec", "!") => "Vec",
+            (_, "format", "!") => "format",
+            (_, _, "!") if next == "(" => "x!",
+            (_, "==", "=") => "===",
+            (_, "!=", "=") => "!==",
+            (_, "for", "(") => "for (",
+            (_, "let" | "mut", "(" | "[" | "{") => "(,",
+            (_, _, "mut") if first == "fn" => "fn mut",
+            (_, _, "fn") if wanted == "a name" => "class",
+            (_, word, "[") if is_type(word) => "int[]",
+            (_, word, _) if is_type(word) && is_name && wanted == "`:`" => "int x:",
+            (_, word, _) if is_type(word) && is_name && wanted.contains('}') => "",
+            (_, word, _) if is_type(word) && is_name => "var",
+            (_, _, "const" | "var" | "val" | "static" | "final") if wanted.starts_with("`fn`") => "top let",
+            (_, _, "..=" | "..") if wanted == "`=>`" => "0.. =>",
+            (_, _, "is") => "is",
             (_, "if" | "while", "let") => "if let",
             (_, "+", "+") => "++",
             (_, "-", "-") => "--",
@@ -99,8 +136,9 @@ impl Parser {
             (_, _, "=") if first == "fn" => "a =",
             (_, _, ",") if first == "assert" => "assert,",
             ("(", _, ",") => "(,",
-            (_, word @ ("not" | "loop" | "var" | "const" | "val" | "def" | "func" | "function" | "class" | "try" | "throw" | "raise" | "await" | "async" | "elif"), _) => word,
+            (_, word @ ("not" | "loop" | "var" | "const" | "val" | "def" | "func" | "function" | "class" | "try" | "throw" | "raise" | "await" | "async" | "elif" | "lambda" | "switch" | "case" | "default" | "pass" | "del" | "foreach" | "unless" | "until"), _) => word,
             (_, _, "let") => "top let",
+            (_, before, _) if self.tok().noted && (is_name_or_number(before) || matches!(before, ")" | "]")) => "//",
             (_, _, word) => word,
         })
     }
@@ -172,12 +210,29 @@ impl Parser {
         ["fn", "struct", "enum", "service", "layer", "test", "import", "private"].iter().any(|k| self.at(k))
     }
 
-    pub fn items(&mut self) -> Res<Vec<Item>> {
-        let mut out = Vec::new();
+    /// Everything in a file. After an error it goes on at the next line that starts with a declaration,
+    /// so that whoever repairs the file sees more than one mistake at a time.
+    pub fn items(&mut self) -> Result<Vec<Item>, Vec<Diag>> {
+        let (mut out, mut errs) = (Vec::new(), Vec::new());
         while !self.at_eof() {
-            out.push(self.item()?);
+            let start = self.pos;
+            // Left over from the declaration with the mistake.
+            if !errs.is_empty() && self.eat("}") {
+                continue;
+            }
+            match self.item() {
+                Ok(item) => out.push(item),
+                Err(d) => {
+                    errs.push(d);
+                    (self.pos, self.depth, self.struct_ok) = (start, 0, true);
+                    self.next();
+                    while !self.at_eof() && !(self.tok().edge && self.at_item()) {
+                        self.next();
+                    }
+                }
+            }
         }
-        Ok(out)
+        if errs.is_empty() { Ok(out) } else { Err(errs) }
     }
 
     fn item(&mut self) -> Res<Item> {

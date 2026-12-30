@@ -186,6 +186,41 @@ fn fake_site(answers: Vec<(u16, &'static str)>) -> (String, std::thread::JoinHan
 }
 
 #[test]
+fn other_ai_models() {
+    let (address, work) = fake_site(vec![
+        (200, r#"{"id":"1","choices":[{"index":0,"message":{"role":"assistant","content":"Hi!"},"finish_reason":"stop"}],"usage":{}}"#),
+        (200, r#"{"choices":[{"message":{"role":"assistant","content":null,"refusal":"No."}}]}"#),
+        (200, r#"{"choices":[{"message":{"content":"half"},"finish_reason":"length"}]}"#),
+        (200, r#"{"choices":[]}"#),
+        (404, r#"{"error":{"message":"no such model"}}"#),
+    ]);
+    let code = format!(
+        "fn main() needs {{ Http }} {{
+    provide {{ FixedEnv([], [\"OTHER_KEY\": \"key-2\"]) }} {{
+        provide {{ ChatAi(\"{address}/v1/\", \"m\", \"OTHER_KEY\") }} {{
+            print(Ai.chat([.System(\"Be brief.\"), .User(\"a\"), .Assistant(\"b\"), .User(\"c\")]))
+        }}
+        provide {{ ChatAi(\"{address}/v1\", \"m\", \"\") }} {{ for i in 0..4 {{ print(Ai.ask(\"q\")) }} }}
+        provide {{ ChatAi(\"{address}\", \"m\", \"NO_KEY\") }} {{ print(Ai.ask(\"q\")) }}
+    }}
+}}"
+    );
+    program(
+        &code,
+        "Result.Ok(\"Hi!\")\nResult.Err(\"m declined to answer this: No.\")
+Result.Err(\"the answer of m was too long and got cut off\")\nResult.Err(\"m gave no answer\")
+Result.Err(\"m: status 404 {\\\"error\\\":{\\\"message\\\":\\\"no such model\\\"}}\")
+Result.Err(\"set the environment variable NO_KEY to your API key first\")",
+    );
+    let asked = work.join().unwrap();
+    assert!(asked[0].contains("post /v1/chat/completions") && asked[0].contains("authorization: bearer key-2"), "{}", asked[0]);
+    assert!(asked[0].ends_with(
+        r#"{"model":"m","messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"a"},{"role":"assistant","content":"b"},{"role":"user","content":"c"}]}"#
+    ), "{}", asked[0]);
+    assert!(asked[1].contains("post /v1/chat/completions") && !asked[1].contains("authorization"), "{}", asked[1]);
+}
+
+#[test]
 fn claude() {
     let (address, work) = fake_site(vec![
         (200, r#"{"stop_reason":"end_turn","content":[{"type":"thinking","thinking":""},{"type":"text","text":"Hi"},{"type":"text","text":"!"}]}"#),
