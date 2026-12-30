@@ -1,0 +1,105 @@
+// Campfire: a website that shows what Fire can do. Double-click start.cmd, or:
+//   fire run main.fire
+// Then open http://localhost:8080 in a browser.
+
+import "fractal.fire"
+import "race.fire"
+import "weather.fire"
+import "wall.fire"
+import "page.fire"
+import "style.fire"
+import "script.fire"
+
+struct Problem { error: str }
+
+fn problem(status: int, why: str) -> Response { json_reply(status, Problem { error: why }) }
+
+fn file(kind: str, text: str) -> Response {
+    Response {
+        status: 200
+        headers: [
+            "content-type": "${kind}; charset=utf-8",
+            "cache-control": "no-cache",
+            // Only this website's own files may run here.
+            "content-security-policy": "default-src 'self'; frame-ancestors 'none'"
+        ]
+        body: text
+    }
+}
+
+fn handle(request: Request) -> Response needs { Http, Fs, Clock } {
+    let values = request.query()
+    match "${request.method} ${request.path()}" {
+        "GET /" => file("text/html", page())
+        "GET /style.css" => file("text/css", style())
+        "GET /script.js" => file("text/javascript", script())
+        "GET /icon.svg" => file("image/svg+xml", icon())
+        "GET /api/fractal" => json_reply(200, picture(view_from(values), 800, 450))
+        "POST /api/race" => match run_lap(values.get("job") ?? "") {
+            some(lap) => json_reply(200, lap)
+            none => problem(404, "There is no such job.")
+        }
+        "GET /api/weather" => {
+            let city = (values.get("city") ?? "").trim()
+            if city == "" || city.len() > 60 { return problem(400, "Write the name of a city.") }
+            match weather(city) {
+                .Ok(weather) => json_reply(200, weather)
+                .Err(why) => problem(502, why)
+            }
+        }
+        "GET /api/notes" => match notes() {
+            .Ok(notes) => json_reply(200, notes)
+            .Err(why) => problem(500, why)
+        }
+        "POST /api/notes" => {
+            // Browsers don't let other websites send this type, so only this page can write messages.
+            if request.headers.get("content-type") != some("application/json") {
+                return problem(415, "Messages must be sent as JSON.")
+            }
+            let new: Result<NewNote, str> = from_json(request.body)
+            match new {
+                .Ok(new) => match leave(new) {
+                    .Ok(note) => json_reply(201, note)
+                    .Err(why) => problem(400, why)
+                }
+                .Err(why) => problem(400, why)
+            }
+        }
+        _ => problem(404, "There is no such page.")
+    }
+}
+
+fn main() needs { Server, Http, Fs, Clock } {
+    let address = "localhost:8080"
+    print("Lighting Campfire at http://${address}")
+    print("Leave this window open. Close it to put the fire out.")
+    match Server.listen(address, handle) {
+        .Ok(_) => {}
+        .Err(why) => print("Campfire could not start. Is it already open in another window?\n${why}")
+    }
+}
+
+fn send(method: str, url: str, body: str) -> Response needs { Http, Fs, Clock } {
+    handle(Request { method: method, url: url, headers: ["content-type": "application/json"], body: body })
+}
+
+test "pages" {
+    provide { MemFs, FixedClock(0), FakeHttp([:]) } {
+        assert send("GET", "/", "").body.contains("<h1>")
+        assert send("GET", "/script.js", "").headers["content-type"] == "text/javascript; charset=utf-8"
+        assert send("GET", "/secret", "").status == 404
+        assert send("POST", "/api/race?job=cooking", "").status == 404
+        assert send("GET", "/api/weather?city=", "").status == 400
+    }
+}
+
+test "messages" {
+    provide { MemFs, FixedClock(7), FakeHttp([:]) } {
+        assert send("GET", "/api/notes", "").body == "[]"
+        assert send("POST", "/api/notes", "{\"name\": \"Ada\", \"text\": \"hi\"}").status == 201
+        assert send("GET", "/api/notes", "").body == "[{\"id\":1,\"name\":\"Ada\",\"text\":\"hi\",\"at\":7}]"
+        assert send("POST", "/api/notes", "{\"name\": \"Ada\"}").body == "{\"error\":\"`text` is missing\"}"
+        let other = Request { method: "POST", url: "/api/notes", headers: ["content-type": "text/plain"], body: "{}" }
+        assert handle(other).status == 415
+    }
+}

@@ -37,6 +37,7 @@ bin\fire mcp                           # how to connect AI apps
 | | Try |
 |---|---|
 | Websites and APIs | `fire run examples/site.fire`, then open http://localhost:8080. `fire run examples/weather.fire` asks a website |
+| All of it on one page | [Campfire](Campfire/new%20test/main.fire), a website with a zoomable fractal, a race against JavaScript, the weather and saved messages. Double-click `Campfire/new test/start.cmd` |
 | Chats with Claude | `fire run examples/chatbot.fire`. It needs your own API key in `ANTHROPIC_API_KEY` |
 | Apps for others | `fire build <file>` makes one `.exe` with everything in it. The text of the program is inside and can be read, so keep no secrets in it |
 | Let AI models write Fire | `fire mcp` for apps such as Claude, Cursor and VS Code, and [SDKs for Python and JavaScript](sdk/README.md) |

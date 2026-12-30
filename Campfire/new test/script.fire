@@ -1,0 +1,259 @@
+// What the page does in the browser. This part has to be JavaScript, the language of browsers.
+
+fn script() -> str {
+    "'use strict';
+const find = (id) => document.getElementById(id);
+
+// ---- talking to Fire ----
+
+async function ask(address, options) {
+    let reply;
+    try {
+        reply = await fetch(address, options);
+    } catch {
+        throw new Error('Fire is not answering. Is its window still open?');
+    }
+    const answer = await reply.json().catch(() => ({}));
+    if (!reply.ok) throw new Error(answer.error || 'Something went wrong in the Fire program. Its window says what.');
+    return answer;
+}
+
+function say(place, text, wrong) {
+    place.textContent = text;
+    place.classList.toggle('wrong', Boolean(wrong));
+}
+
+// A button that is switched off loses its place for people who use the keyboard, so this only marks it.
+const rest = (button, resting) => button.setAttribute('aria-disabled', String(resting));
+const resting = (button) => button.getAttribute('aria-disabled') === 'true';
+
+// ---- the picture ----
+
+const canvas = find('picture');
+const brush = canvas.getContext('2d');
+const readout = find('readout');
+const start = { x: -0.6, y: 0, zoom: 1 };
+const deepest = 1e12;
+let view = start;
+let latest = 0;
+
+// From night to coal, ember, flame and back.
+const stops = [[16, 10, 14], [72, 16, 14], [168, 38, 12], [247, 112, 28], [255, 205, 98], [255, 244, 214], [214, 92, 30], [70, 20, 24]];
+const colors = Array.from({ length: 4096 }, (_, code) => {
+    if (code === 4095) return [10, 14, 20];
+    const at = (code / 90 * 0.9) % stops.length;
+    const [a, b] = [stops[Math.floor(at)], stops[(Math.floor(at) + 1) % stops.length]];
+    return a.map((value, i) => value + (b[i] - value) * (at % 1));
+});
+const digits = new Map(Array.from('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_', (c, i) => [c.charCodeAt(0), i]));
+
+function paint({ width, height, points }) {
+    const image = brush.createImageData(width, height);
+    for (let i = 0; i < width * height; i++) {
+        const code = digits.get(points.charCodeAt(2 * i)) * 64 + digits.get(points.charCodeAt(2 * i + 1));
+        image.data.set(colors[code], 4 * i);
+        image.data[4 * i + 3] = 255;
+    }
+    canvas.width = width;
+    canvas.height = height;
+    brush.putImageData(image, 0, 0);
+}
+
+function still() {
+    canvas.classList.remove('moving');
+    canvas.style.transform = '';
+}
+
+async function show(next) {
+    const turn = ++latest;
+    const from = view;
+    view = next;
+    say(readout, 'Drawing…');
+    // Moves the old picture to where the new one will be, until that is ready.
+    const scale = next.zoom / from.zoom;
+    const high = canvas.clientHeight / 3 * next.zoom;
+    if (scale !== 1 && scale <= 8 && scale >= 0.125) {
+        canvas.classList.add('moving');
+        canvas.style.transform = `translate(\${(from.x - next.x) * high}px, \${(from.y - next.y) * high}px) scale(\${scale})`;
+    }
+    try {
+        const picture = await ask('/api/fractal?' + new URLSearchParams(next));
+        if (turn !== latest) return;
+        paint(picture);
+        find('frame').classList.remove('lost');
+        const depth = Math.round(next.zoom).toLocaleString('en');
+        const points = (picture.width * picture.height).toLocaleString('en');
+        say(readout, `Fire drew \${points} points in \${picture.ms} ms. Zoom: \${depth}×`);
+    } catch (e) {
+        if (turn !== latest) return;
+        find('frame').classList.add('lost');
+        say(readout, e.message, true);
+    }
+    still();
+    rest(find('closer'), view.zoom >= deepest);
+    rest(find('back'), view.zoom <= 1);
+    rest(find('home'), view.zoom <= 1);
+}
+
+function deeper(x, y) {
+    if (view.zoom < deepest) show({ x, y, zoom: Math.min(view.zoom * 3, deepest) });
+}
+
+canvas.addEventListener('click', (e) => {
+    const box = find('frame').getBoundingClientRect();
+    const size = 3 / view.zoom / box.height;
+    deeper(view.x + (e.clientX - box.left - box.width / 2) * size, view.y + (e.clientY - box.top - box.height / 2) * size);
+});
+find('closer').addEventListener('click', () => deeper(view.x, view.y));
+find('back').addEventListener('click', () => {
+    if (view.zoom > 1) show(view.zoom <= 3 ? start : { ...view, zoom: view.zoom / 3 });
+});
+find('home').addEventListener('click', () => {
+    if (view.zoom > 1 || find('frame').classList.contains('lost')) show(start);
+});
+for (const button of document.querySelectorAll('[data-zoom]')) {
+    const { x, y, zoom } = button.dataset;
+    button.addEventListener('click', () => show({ x: Number(x), y: Number(y), zoom: Number(zoom) }));
+}
+
+// ---- the race: the same jobs as in race.fire ----
+
+function primes(size) {
+    const prime = new Array(size).fill(true);
+    let count = 0;
+    for (let i = 2; i < size; i++) {
+        if (prime[i]) {
+            count++;
+            for (let j = i * i; j < size; j += i) prime[j] = false;
+        }
+    }
+    return count;
+}
+const fib = (n) => (n < 2 ? n : fib(n - 1) + fib(n - 2));
+function fractions(last) {
+    let sum = 0;
+    for (let i = 1; i <= last; i++) sum += 1 / i;
+    return Math.floor(sum * 1000) / 1000;
+}
+const jobs = { primes: () => primes(2000000), calls: () => fib(32), fractions: () => fractions(20000000) };
+const pause = () => new Promise((done) => setTimeout(done, 60));
+
+find('race').addEventListener('click', async (e) => {
+    const button = e.currentTarget;
+    const status = find('race-status');
+    const rows = [...find('laps').rows];
+    if (resting(button)) return;
+    rest(button, true);
+    let won = 0;
+    try {
+        for (const row of rows) for (const cell of row.querySelectorAll('td')) {
+            cell.textContent = '–';
+            cell.className = '';
+        }
+        for (const row of rows) {
+            const [fire, browser] = row.querySelectorAll('td');
+            say(status, 'Running…');
+            const lap = await ask('/api/race?job=' + row.dataset.job, { method: 'POST' });
+            fire.textContent = lap.ms + ' ms';
+            await pause();
+            const began = performance.now();
+            const answer = jobs[row.dataset.job]();
+            const ms = Math.round(performance.now() - began);
+            browser.textContent = ms + ' ms';
+            if (Math.abs(Number(lap.answer) - answer) > 0.0011) throw new Error('The two answers are different: ' + lap.answer + ' and ' + answer);
+            if (lap.ms !== ms) (lap.ms < ms ? fire : browser).classList.add('first');
+            if (lap.ms < ms) won++;
+            await pause();
+        }
+        say(status, `Same answers. Fire was faster in \${won} of \${rows.length}.`);
+    } catch (e) {
+        say(status, e.message, true);
+    }
+    button.textContent = 'Race again';
+    rest(button, false);
+});
+
+// ---- the weather ----
+
+find('weather').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const button = e.target.querySelector('button');
+    const sky = find('sky');
+    const line = (text, kind) => {
+        const p = document.createElement('p');
+        p.textContent = text;
+        p.className = kind || '';
+        return p;
+    };
+    if (resting(button)) return;
+    rest(button, true);
+    sky.replaceChildren(line('Asking…', 'quiet'));
+    try {
+        const w = await ask('/api/weather?' + new URLSearchParams({ city: find('city').value.trim() }));
+        sky.replaceChildren(line(Math.round(w.degrees) + ' °C', 'big'), line(w.city), line(`\${w.sky}, wind \${Math.round(w.wind)} km/h`, 'quiet'));
+    } catch (e) {
+        sky.replaceChildren(line(e.message, 'wrong'));
+    }
+    rest(button, false);
+});
+
+// ---- the messages ----
+
+function noteItem({ name, text, at }) {
+    const item = document.createElement('li');
+    const who = document.createElement('strong');
+    who.textContent = name;
+    const when = document.createElement('time');
+    when.dateTime = new Date(at).toISOString();
+    when.textContent = new Date(at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+    const what = document.createElement('p');
+    what.textContent = text;
+    item.append(who, when, what);
+    return item;
+}
+
+async function showNotes() {
+    const list = find('notes');
+    const only = (text, kind) => {
+        const item = document.createElement('li');
+        item.textContent = text;
+        item.className = kind;
+        list.replaceChildren(item);
+    };
+    try {
+        const notes = await ask('/api/notes');
+        if (notes.length) list.replaceChildren(...notes.map(noteItem));
+        else only('Nobody has written yet. Be the first.', 'quiet');
+    } catch (e) {
+        only(e.message, 'wrong');
+    }
+    list.setAttribute('aria-busy', 'false');
+}
+
+find('leave').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target;
+    const button = form.querySelector('button');
+    const status = find('leave-status');
+    if (resting(button)) return;
+    rest(button, true);
+    say(status, 'Saving…');
+    try {
+        await ask('/api/notes', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ name: form.elements.name.value, text: form.elements.text.value }),
+        });
+        form.elements.text.value = '';
+        say(status, 'Your message is on the wall.');
+        await showNotes();
+    } catch (e) {
+        say(status, e.message, true);
+    }
+    rest(button, false);
+});
+
+show(start);
+showNotes();
+"
+}

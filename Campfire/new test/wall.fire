@@ -1,0 +1,63 @@
+// Messages that visitors leave. They are kept in messages.json, next to the program.
+
+struct Note { id: int, name: str, text: str, at: int }
+struct NewNote { name: str, text: str }
+
+private fn file() -> str { "messages.json" }
+
+// All messages, the newest first.
+fn notes() -> Result<[Note], str> needs { Fs } {
+    match Fs.read_text(file()) {
+        some(text) => {
+            let notes: Result<[Note], str> = from_json(text)
+            match notes {
+                .Ok(notes) => .Ok(notes)
+                .Err(why) => .Err("messages.json can't be read: ${why}")
+            }
+        }
+        none => .Ok([])
+    }
+}
+
+fn leave(new: NewNote) -> Result<Note, str> needs { Fs, Clock } {
+    let name = new.name.trim()
+    let text = new.text.trim()
+    if name == "" { return .Err("Write your name first.") }
+    if text == "" { return .Err("Write a message first.") }
+    if name.len() > 40 { return .Err("The name can have up to 40 letters.") }
+    if text.len() > 280 { return .Err("The message can have up to 280 letters.") }
+    let old = notes()?
+    let id = if old.len() == 0 { 1 } else { old[0].id + 1 }
+    let note = Note { id: id, name: name, text: text, at: Clock.now_ms() }
+    if !Fs.write_text(file(), to_json([note] + old)) { return .Err("The message couldn't be saved on this computer.") }
+    .Ok(note)
+}
+
+test "keeps messages, the newest first" {
+    provide { MemFs, FixedClock(5) } {
+        assert notes() == .Ok([])
+        assert leave(NewNote { name: " Ada ", text: "hello" }) == .Ok(Note { id: 1, name: "Ada", text: "hello", at: 5 })
+        assert leave(NewNote { name: "Bo", text: "<b>hi</b>" }) == .Ok(Note { id: 2, name: "Bo", text: "<b>hi</b>", at: 5 })
+        assert notes() == .Ok([
+            Note { id: 2, name: "Bo", text: "<b>hi</b>", at: 5 },
+            Note { id: 1, name: "Ada", text: "hello", at: 5 }
+        ])
+    }
+}
+
+test "refuses empty and long messages" {
+    provide { MemFs, FixedClock(5) } {
+        assert leave(NewNote { name: " ", text: "x" }) == .Err("Write your name first.")
+        assert leave(NewNote { name: "x", text: "" }) == .Err("Write a message first.")
+        assert leave(NewNote { name: "x", text: "y".repeat(281) }) == .Err("The message can have up to 280 letters.")
+        assert notes() == .Ok([])
+    }
+}
+
+test "never overwrites a broken file" {
+    provide { MemFs, FixedClock(5) } {
+        let saved = Fs.write_text("messages.json", "[{")
+        let left = leave(NewNote { name: "x", text: "y" })
+        assert Fs.read_text("messages.json") == some("[{")
+    }
+}

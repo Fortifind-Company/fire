@@ -1,0 +1,62 @@
+// The weather in any city, from https://open-meteo.com. It is free and needs no key.
+
+struct Weather { city: str, degrees: float, wind: float, sky: str }
+
+private struct Place { name: str, country: str?, latitude: float, longitude: float }
+private struct Places { results: [Place]? }
+private struct Now { temperature_2m: float, wind_speed_10m: float, weather_code: int }
+private struct Forecast { current: Now }
+
+// https://open-meteo.com/en/docs says what the codes mean.
+private fn sky(code: int) -> str {
+    if code == 0 { return "clear sky" }
+    if code <= 2 { return "some clouds" }
+    if code == 3 { return "cloudy" }
+    if code <= 48 { return "fog" }
+    if code <= 57 { return "drizzle" }
+    if code <= 67 { return "rain" }
+    if code <= 77 { return "snow" }
+    if code <= 82 { return "showers" }
+    if code <= 86 { return "snow showers" }
+    "thunderstorm"
+}
+
+// The error is for the reader of the page, so it says nothing about addresses.
+fn weather(city: str) -> Result<Weather, str> needs { Http } {
+    let found = match Http.get("https://geocoding-api.open-meteo.com/v1/search?count=1&name=${url_encode(city)}") {
+        .Ok(text) => text
+        .Err(_) => return .Err("The weather service can't be reached. Is this computer online?")
+    }
+    let places: Places = from_json(found)?
+    let all = places.results ?? []
+    if all.len() == 0 { return .Err("There is no city called “${city}” on the map.") }
+    let place = all[0]
+
+    let at = "latitude=${place.latitude}&longitude=${place.longitude}"
+    let fields = "temperature_2m,wind_speed_10m,weather_code"
+    let text = match Http.get("https://api.open-meteo.com/v1/forecast?${at}&current=${fields}") {
+        .Ok(text) => text
+        .Err(_) => return .Err("The weather service didn't answer. Try again in a moment.")
+    }
+    let forecast: Forecast = from_json(text)?
+    let name = match place.country {
+        some(country) => "${place.name}, ${country}"
+        none => place.name
+    }
+    let now = forecast.current
+    .Ok(Weather { city: name, degrees: now.temperature_2m, wind: now.wind_speed_10m, sky: sky(now.weather_code) })
+}
+
+test "finds the city and asks for its weather" {
+    let find = "https://geocoding-api.open-meteo.com/v1/search?count=1&name="
+    let pages = [
+        "${find}New%20York": "{\"results\": [{\"name\": \"New York\", \"country\": \"United States\", \"latitude\": 40.7, \"longitude\": -74.0}]}",
+        "${find}Nowhere": "{\"generationtime_ms\": 0.4}",
+        "https://api.open-meteo.com/v1/forecast?latitude=40.7&longitude=-74.0&current=temperature_2m,wind_speed_10m,weather_code": "{\"current\": {\"temperature_2m\": 21.5, \"wind_speed_10m\": 9, \"weather_code\": 61}}"
+    ]
+    provide { FakeHttp(pages) } {
+        assert weather("New York") == .Ok(Weather { city: "New York, United States", degrees: 21.5, wind: 9.0, sky: "rain" })
+        assert weather("Nowhere") == .Err("There is no city called “Nowhere” on the map.")
+        assert weather("Paris") == .Err("The weather service can't be reached. Is this computer online?")
+    }
+}

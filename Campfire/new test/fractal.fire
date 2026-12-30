@@ -1,0 +1,104 @@
+// Draws the Mandelbrot set: every point of the picture is one small calculation, repeated many times.
+
+// The part of the set to draw. At zoom 1 the picture is 3 high, and each zoom divides that.
+struct View { x: float, y: float, zoom: float }
+
+struct Picture { width: int, height: int, most: int, ms: int, points: str }
+
+private fn log2(x: float) -> float {
+    let mut rest = x
+    let mut out = 0.0
+    while rest >= 2.0 {
+        rest = rest / 2.0
+        out += 1.0
+    }
+    let mut part = 0.5
+    for i in 0..8 {
+        rest = rest * rest
+        if rest >= 2.0 {
+            rest = rest / 2.0
+            out += part
+        }
+        part = part / 2.0
+    }
+    out
+}
+
+// How many steps a point takes to fly away, or -1 if it never does. The fraction makes the colors smooth.
+fn steps(cx: float, cy: float, most: int) -> float {
+    let mut x = 0.0
+    let mut y = 0.0
+    for step in 0..most {
+        let xx = x * x
+        let yy = y * y
+        if xx + yy > 256.0 { return step.to_float() - log2(log2(xx + yy) / 8.0) }
+        y = 2.0 * x * y + cy
+        x = xx - yy + cx
+    }
+    -1.0
+}
+
+// Deeper pictures need more steps to stay sharp.
+fn steps_for(zoom: float) -> int { 250 + (60.0 * log2(zoom)).to_int() }
+
+// Each point becomes two characters, which stand for a number from 0 to 4095. 4095 is a point that never flies away.
+fn draw(view: View, width: int, height: int) -> str {
+    let digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_".chars()
+    let mut codes: [str] = []
+    for a in digits { for b in digits { codes.push(a + b) } }
+
+    let most = steps_for(view.zoom)
+    let size = 3.0 / view.zoom / height.to_float()
+    let mut points = ""
+    for row in 0..height {
+        let y = view.y + (row - height / 2).to_float() * size
+        for column in 0..width {
+            let n = steps(view.x + (column - width / 2).to_float() * size, y, most)
+            let code = if n < 0.0 { 4095 } else { (n.sqrt() * 90.0).to_int() }
+            points += codes[if code > 4095 { 4094 } else { code }]
+        }
+    }
+    points
+}
+
+fn picture(view: View, width: int, height: int) -> Picture needs { Clock } {
+    let start = Clock.now_ms()
+    let points = draw(view, width, height)
+    Picture { width: width, height: height, most: steps_for(view.zoom), ms: Clock.now_ms() - start, points: points }
+}
+
+// The number in an address, or the usual one if it is missing, not a number or out of range.
+private fn number(values: [str: str], name: str, usual: float, low: float, high: float) -> float {
+    let n = parse_float(values.get(name) ?? "") ?? usual
+    if n >= low && n <= high { n } else { usual }
+}
+
+fn view_from(values: [str: str]) -> View {
+    View {
+        x: number(values, "x", -0.6, -3.0, 3.0)
+        y: number(values, "y", 0.0, -3.0, 3.0)
+        zoom: number(values, "zoom", 1.0, 1.0, 1000000000000.0)
+    }
+}
+
+test "the middle never flies away, far points do at once" {
+    assert steps(0.0, 0.0, 500) == -1.0
+    assert steps(-1.0, 0.0, 500) == -1.0
+    assert steps(2.0, 2.0, 500) < 4.0
+}
+
+test "a picture has two characters for each point" {
+    provide { FixedClock(0) } {
+        let small = picture(View { x: -0.6, y: 0.0, zoom: 1.0 }, 8, 6)
+        assert small.points.len() == 96
+        assert small.points.contains("__")
+    }
+}
+
+test "strange addresses give the usual view" {
+    let usual = View { x: -0.6, y: 0.0, zoom: 1.0 }
+    assert view_from([:]) == usual
+    assert view_from(["x": "abc", "y": "nan", "zoom": "inf"]) == usual
+    assert view_from(["x": "99", "zoom": "-5"]) == usual
+    assert view_from(["x": "-0.75", "y": "1e-7", "zoom": "200"]) == View { x: -0.75, y: 0.0000001, zoom: 200.0 }
+}
