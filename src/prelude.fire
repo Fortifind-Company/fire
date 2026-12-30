@@ -363,6 +363,13 @@ layer FakeAi(answers: [str]): Ai {
     }
 }
 
+// The numbers from `from` up to, but not including, `to`.
+fn range(from: int, to: int) -> [int] {
+    let mut out: [int] = []
+    for i in from..to { out.push(i) }
+    out
+}
+
 // ---- answers and requests of a web server ----
 
 fn text_reply(status: int, text: str) -> Response {

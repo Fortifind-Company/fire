@@ -13,6 +13,7 @@ mod jit;
 mod json;
 mod lexer;
 mod mcp;
+mod parallel;
 mod parser;
 mod repl;
 mod runtime;
@@ -29,6 +30,7 @@ use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 /// Programs make many small values, and this is much faster at that than the Windows allocator.
 #[global_allocator]
@@ -199,7 +201,10 @@ fn load(files: &Files, file: &str) -> Option<(ir::Program, Sources)> {
         load_imports(files, &mut sources, own, path.parent().unwrap_or(Path::new("")), &mut seen, &mut items)
     });
     let errs = match loaded.map_err(|d| vec![d]).and_then(|_| check::check(&items)) {
-        Ok((p, _)) => return Some((p, sources)),
+        Ok((mut p, _)) => {
+            p.items = Some(Arc::new(items));
+            return Some((p, sources));
+        }
         Err(errs) => errs,
     };
     let errs: Vec<String> = errs.iter().map(|d| sources.render(d)).collect();

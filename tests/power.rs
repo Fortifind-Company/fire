@@ -290,3 +290,78 @@ fn layers_for_tests() {
     );
     assert!(ok && out.contains("1 passed"), "{out}{err}");
 }
+
+#[test]
+fn all_processor_cores() {
+    // The same results as `map`, in the same order, whatever the items and results are.
+    program(
+        r#"struct P { name: str, xs: [int], m: [str: float] }
+enum Tree { Leaf, Node(Tree, int, Tree) }
+fn tree(n: int) -> Tree { if n == 0 { .Leaf } else { .Node(tree(n - 1), n, .Leaf) } }
+fn make(i: int) -> P { P { name: "n${i}", xs: range(0, i % 5), m: ["a": i.to_float(), "b": 1.5] } }
+fn main() {
+    let ns = range(0, 500)
+    let start = 1000
+    let label = "x"
+    let add = (x: int) => x + start
+    assert ns.parallel_map(make) == ns.map(make)
+    assert ns.parallel_map(i => "${label}${add(i)}") == ns.map(i => "${label}${add(i)}")
+    assert ns.map(make).parallel_map(p => p.name + p.xs.map(x => str(x)).join("")) == ns.map(i => make(i).name + range(0, i % 5).map(x => str(x)).join(""))
+    assert range(0, 20).parallel_map(i => tree(500 + i)) == range(0, 20).map(i => tree(500 + i))
+    assert ns.parallel_map(i => if i % 2 == 0 { some([i % 256].to_bytes().slice(0, 0)) } else { none }).len() == 500
+    let fs = [(x: int) => x + 1, (x: int) => x * start]
+    print(fs.parallel_map(f => f(5)))
+    print(range(0, 3).parallel_map(i => range(0, 3).parallel_map(j => i * j)))
+    let nothing: [int] = []
+    print(nothing.parallel_map(x => x + 1))
+    let shared = "same".to_bytes()
+    print(range(0, 40).parallel_map(i => shared).all(b => b == shared))
+}"#,
+        "[6, 5000]\n[[0, 0, 0], [0, 1, 2], [0, 2, 4]]\n[]\ntrue",
+    );
+    // Text comes out in order, and only up to the first item that fails.
+    let (_, out, err) = on("run", "fn main() {\nrange(0, 100).parallel_map(x => {\nprint(x)\n10 / (x - 40)\n})\n}");
+    let text: Vec<String> = (0..=40).map(|i| i.to_string()).collect();
+    assert_eq!(out.lines().collect::<Vec<_>>(), text);
+    assert!(err.contains("division by zero") && err.contains("in `function value`, called at"), "{err}");
+    stops("range(0, 50).parallel_map(x => { if x > 7 { panic(\"at ${x}\") }\nx })", "at 8");
+    stops("print(range(0, 3).parallel_map(x => (y: int) => x + y).len())", "the results of `parallel_map` can't contain functions");
+    // Other cores have no services, except the ones that the function makes itself.
+    rejects(
+        "fn main() needs { Fs } { print([\"a\"].parallel_map(p => Fs.read_text(p))) }",
+        "this function uses `Fs`, but other processor cores can't use services",
+    );
+    let (ok, _, err) = on("run", "fn main() needs { Clock } {\nlet f = (x: int) => x + Clock.now_ms()\nprint([1, 2].parallel_map(x => f(x)))\n}");
+    assert!(!ok && err.contains("a function here uses `Clock`"), "{err}");
+    prints("print([\"a\", \"b\"].parallel_map(p => provide { MemFs } {\nFs.write_text(p, p)\nFs.read_text(p)\n}))", "[some(\"a\"), some(\"b\")]");
+}
+
+#[test]
+fn small_functions() {
+    // The code of small functions is put in the place of a call. Nothing else may change.
+    program(
+        r#"fn half(a: int, b: int) -> int { a / b }
+fn two(a: int) -> int {
+    let mut x = half(a, a - 3)
+    x += 1
+    x
+}
+fn even(n: int) -> bool { if n == 0 { true } else { odd(n - 1) } }
+fn odd(n: int) -> bool { if n == 0 { false } else { even(n - 1) } }
+fn root(x: float, up: bool) -> float { if up && x > 1.0 { x.sqrt() } else { -x } }
+fn pair(a: int, b: int) -> int { a * 10 + b }
+fn main() {
+    let mut a = 1
+    let b = 2
+    a = pair(a, pair(b, a))
+    print("${a} ${two(5)} ${even(9)} ${odd(9)} ${root(9.0, true)} ${root(9.0, false)}")
+    print(range(0, 5).map(x => two(x + 4)))
+}"#,
+        "31 3 false true 3.0 -9.0\n[5, 3, 3, 2, 2]",
+    );
+    let (_, _, err) = on("run", "fn half(a: int, b: int) -> int { a / b }\nfn two(a: int) -> int { half(a, a - 3) + 1 }\nfn main() { print(two(3)) }");
+    let (half, two) = (err.find("in `half`, called at"), err.find("in `two`, called at"));
+    assert!(err.contains("division by zero") && half.is_some() && half < two, "{err}");
+    let (_, _, err) = on("run", "fn a(n: int) -> int { b(n) + 1 }\nfn b(n: int) -> int { a(n) + 1 }\nfn main() { print(a(1)) }");
+    assert!(err.contains("too much recursion"));
+}

@@ -244,6 +244,41 @@ fn quiet(n: &Node) -> bool {
     }
 }
 
+/// How much code this function is, if it is so simple that its code can be used in place of a call:
+/// only numbers and bools, and nothing that jumps out of it.
+fn simple(f: &Func) -> Option<usize> {
+    fn all<'a>(f: &Func, ns: impl IntoIterator<Item = &'a Node>) -> Option<usize> {
+        ns.into_iter().try_fold(1, |sum, n| Some(sum + size(f, n)?))
+    }
+    fn size(f: &Func, n: &Node) -> Option<usize> {
+        let inside = match &n.kind {
+            Kind::Int(_) | Kind::Float(_) | Kind::Bool(_) | Kind::Load(Loc::Local(_)) => Some(1),
+            Kind::Binary(_, a, b) => all(f, [&**a, &**b]),
+            Kind::Not(x) | Kind::Neg(x) => all(f, [&**x]),
+            Kind::If(c, a, Some(b)) => all(f, [&**c, &**a, &**b]),
+            Kind::Method(m, x, args) if !m.calls() => all(f, std::iter::once(&**x).chain(args)),
+            Kind::CallFn(_, args) => all(f, args),
+            // These have no value, but the one at the end of a block has.
+            Kind::Let(_, x) => return all(f, [&**x]),
+            Kind::Assign(Place { root: Loc::Local(_), steps, .. }, _, x) if steps.is_empty() => {
+                return all(f, [&**x]);
+            }
+            Kind::Block(ns, true) => all(f, ns),
+            _ => None,
+        };
+        inside.filter(|_| register(f.repr(n.ty)).is_some())
+    }
+    let numbers = f.slots.iter().all(|t| register(f.repr(*t)).is_some());
+    if f.in_memory || !numbers || !f.captured.is_empty() || register(f.repr(f.ret)).is_none() {
+        return None;
+    }
+    size(f, &f.body)
+}
+
+/// A function with at most this much code is put in the place of a call, and only so much in one function.
+const SMALL: usize = 40;
+const MOST_INLINE: usize = 4000;
+
 impl<'p> Jit<'p> {
     /// Scalars are passed in registers and the rest in the frame, which starts with the parameters.
     fn signature(&self, f: &Func) -> Signature {
@@ -301,6 +336,11 @@ struct Gen<'a, 'p> {
     base: V,
     depth: V,
     slots: Vec<Slot>,
+    /// Slots in this function's own frame. Temporaries come after them.
+    frame: usize,
+    /// Functions whose code is being put in the place of a call, and how much of that there is.
+    inline: Vec<*const Func>,
+    inline_size: usize,
     tmp: usize,
     max_tmp: usize,
     loops: Vec<Loop>,
@@ -344,6 +384,9 @@ impl<'a, 'p> Gen<'a, 'p> {
             vm: params[0],
             base: params[1],
             depth: params[2],
+            frame: slots.len(),
+            inline: vec![f],
+            inline_size: 0,
             slots,
             tmp: 0,
             max_tmp: 0,
@@ -495,7 +538,7 @@ impl<'a, 'p> Gen<'a, 'p> {
     // ---- values ----
 
     fn offset(&self, tmp: usize) -> i32 {
-        ((self.slots.len() + tmp) as i64 * SIZE) as i32
+        ((self.frame + tmp) as i64 * SIZE) as i32
     }
 
     fn address(&mut self, at: V, offset: i32) -> V {
@@ -848,6 +891,12 @@ impl<'a, 'p> Gen<'a, 'p> {
 
     fn call(&mut self, n: &'p Node, id: usize, args: &'p [Node]) -> Val {
         let callee: &'p Func = &self.p.fns[id];
+        if self.inline.len() <= 4 && !self.inline.contains(&(callee as *const Func)) {
+            if let Some(size) = simple(callee).filter(|s| *s <= SMALL && self.inline_size + s <= MOST_INLINE) {
+                self.inline_size += size;
+                return self.call_inline(n, callee, args);
+            }
+        }
         let first = self.tmp;
         let mut regs = vec![];
         for (i, x) in args.iter().enumerate() {
@@ -863,6 +912,47 @@ impl<'a, 'p> Gen<'a, 'p> {
         }
         self.check_depth(n, first);
         self.enter(n, callee, first, &regs)
+    }
+
+    /// The code of a simple function in the place of a call.
+    fn call_inline(&mut self, n: &'p Node, callee: &'p Func, args: &'p [Node]) -> Val {
+        let mut regs = Vec::with_capacity(args.len());
+        for (i, x) in args.iter().enumerate() {
+            let v = self.eval(x);
+            regs.push(self.scalar(v, callee.repr(callee.slots[i])));
+        }
+        let slot = |g: &mut Self, t: &TypeId| {
+            let r = callee.repr(*t);
+            Slot::Var(g.b.declare_var(register(r).expect("a scalar")), r)
+        };
+        let slots: Vec<Slot> = callee.slots.iter().map(|t| slot(self, t)).collect();
+        for (s, x) in slots.iter().zip(regs) {
+            if let Slot::Var(var, _) = s {
+                self.b.def_var(*var, x);
+            }
+        }
+        let (bad, ok) = (self.b.create_block(), self.b.create_block());
+        self.b.set_cold_block(bad);
+        let (outer, outer_slots) = (self.f, std::mem::replace(&mut self.slots, slots));
+        self.f = callee;
+        self.fails.push(bad);
+        self.inline.push(callee);
+        let v = self.eval(&callee.body);
+        let ret = callee.repr(callee.ret);
+        let x = self.scalar(v, ret);
+        self.inline.pop();
+        self.fails.pop();
+        self.slots = outer_slots;
+        self.f = outer;
+        self.jump(ok, &[]);
+
+        // The trace is the same as after a real call.
+        self.b.switch_to_block(bad);
+        let args = [self.vm, self.pin(n), self.pin(callee)];
+        self.rt(rt::trace as *const u8, &args, None);
+        self.jump(self.fail_block(), &[]);
+        self.b.switch_to_block(ok);
+        Self::of_scalar(ret, x)
     }
 
     /// Fails when there are too many calls, or no room for a frame after `first` temporaries.

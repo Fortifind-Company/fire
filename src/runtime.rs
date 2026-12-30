@@ -9,6 +9,7 @@ use crate::ir::*;
 use crate::json::{self, Shape};
 use crate::values::{Fields, Key, Map};
 use crate::web::{self, Request, Response};
+use crate::parallel::{self, Pool};
 use crate::system;
 use crate::window::{self, Window};
 use crate::bytes;
@@ -57,8 +58,8 @@ impl Value {
 
 /// A function value with its copied variables and the services it can use.
 pub struct Closure {
-    func: Rc<Func>,
-    captured: Vec<(usize, Value)>,
+    pub func: Rc<Func>,
+    pub captured: Vec<(usize, Value)>,
     env: Env,
 }
 
@@ -110,9 +111,9 @@ pub struct RunError {
     pub trace: Vec<(String, Span)>,
 }
 
-type Run<T> = Result<T, Box<RunError>>;
+pub type Run<T> = Result<T, Box<RunError>>;
 
-fn fail<T>(span: Span, msg: impl Into<String>) -> Run<T> {
+pub fn fail<T>(span: Span, msg: impl Into<String>) -> Run<T> {
     Err(Box::new(RunError { diag: Diag::new(span, msg), trace: vec![] }))
 }
 
@@ -130,8 +131,9 @@ type Env = Rc<Vec<Option<Rc<Instance>>>>;
 
 pub const MAX_CALLS: u64 = 10_000;
 const MAX_TRACE: usize = 8;
-/// Values that fit in all frames together.
+/// Values that fit in all frames together, and in those of the threads of `parallel_map`.
 const REGION: usize = 1 << 22;
+const WORKER_REGION: usize = 1 << 20;
 /// The largest frame. Calls stop this far from the end, so frames need no check of their own.
 pub const MAX_FRAME: usize = 1 << 16;
 
@@ -147,6 +149,7 @@ pub struct Vm<'p> {
     /// Frames can't start after this.
     pub limit: *mut Value,
     region: *mut Value,
+    size: usize,
     p: &'p Program,
     env: Env,
     /// Environments to go back to at the end of each `provide`.
@@ -162,6 +165,10 @@ pub struct Vm<'p> {
     shapes: Vec<Rc<Vec<Shape>>>,
     shape_ids: HashMap<(*const OnceCell<Vec<Shape>>, Vec<i64>), i64>,
     out: std::io::BufWriter<std::io::Stdout>,
+    /// Takes what the program prints in place of `out`.
+    pub capture: Option<Vec<u8>>,
+    /// Whether this thread belongs to a `parallel_map`.
+    is_worker: bool,
     /// Writes each line at once.
     pub flush_lines: bool,
     /// What `Env.args` returns.
@@ -174,8 +181,8 @@ pub struct Vm<'p> {
     agent: Option<ureq::Agent>,
 }
 
-fn region_layout() -> Layout {
-    Layout::array::<Value>(REGION).expect("a fixed size")
+fn region_layout(size: usize) -> Layout {
+    Layout::array::<Value>(size).expect("a fixed size")
 }
 
 impl Drop for Vm<'_> {
@@ -185,7 +192,7 @@ impl Drop for Vm<'_> {
             let start = unsafe { std::slice::from_raw_parts(self.region, 20_000) };
             assert!(!start.iter().any(|v| v.has_pointer()), "a frame wasn't cleaned up");
         }
-        unsafe { std::alloc::dealloc(self.region.cast(), region_layout()) }
+        unsafe { std::alloc::dealloc(self.region.cast(), region_layout(self.size)) }
     }
 }
 
@@ -194,6 +201,17 @@ impl<'p> Vm<'p> {
     /// Tests have none.
     /// The program must be compiled already.
     pub fn new(p: &'p Program, real: u32) -> Vm<'p> {
+        Self::with_region(p, real, REGION)
+    }
+
+    /// For a thread of `parallel_map`. It has no services.
+    pub fn for_worker(p: &'p Program) -> Vm<'p> {
+        let mut vm = Self::with_region(p, 0, WORKER_REGION);
+        vm.is_worker = true;
+        vm
+    }
+
+    fn with_region(p: &'p Program, real: u32, size: usize) -> Vm<'p> {
         let empty: Env = Rc::new(vec![]);
         let env = (0..p.services)
             .map(|i| {
@@ -202,15 +220,16 @@ impl<'p> Vm<'p> {
             })
             .collect();
         // Zeroed memory is a row of `Value::Int(0)`.
-        let region: *mut Value = unsafe { std::alloc::alloc_zeroed(region_layout()) }.cast();
+        let region: *mut Value = unsafe { std::alloc::alloc_zeroed(region_layout(size)) }.cast();
         if region.is_null() {
-            std::alloc::handle_alloc_error(region_layout());
+            std::alloc::handle_alloc_error(region_layout(size));
         }
         Vm {
             depth: 0,
             top: region,
-            limit: unsafe { region.add(REGION - MAX_FRAME) },
+            limit: unsafe { region.add(size - MAX_FRAME) },
             region,
+            size,
             p,
             env: Rc::new(env),
             outer_envs: vec![],
@@ -221,6 +240,8 @@ impl<'p> Vm<'p> {
             shapes: vec![],
             shape_ids: HashMap::new(),
             out: std::io::BufWriter::new(std::io::stdout()),
+            capture: None,
+            is_worker: false,
             flush_lines: std::io::stdout().is_terminal(),
             args: vec![],
             quiet: false,
@@ -231,6 +252,35 @@ impl<'p> Vm<'p> {
 
     pub fn flush(&mut self) {
         let _ = self.out.flush();
+    }
+
+    pub fn write(&mut self, text: &[u8]) {
+        if let Some(all) = &mut self.capture {
+            all.extend_from_slice(text);
+            return;
+        }
+        let _ = self.out.write_all(text);
+        if self.flush_lines && !text.is_empty() {
+            self.flush();
+        }
+    }
+
+    pub fn program(&self) -> &'p Program {
+        self.p
+    }
+
+    pub fn service_name(&self, id: usize) -> &str {
+        &self.p.service_names[id]
+    }
+
+    /// The other threads, if this one can use them.
+    pub fn pool(&self) -> Option<&'p Pool> {
+        let items = self.p.items.as_ref().filter(|_| !self.is_worker)?;
+        Some(self.p.pool.get_or_init(|| Pool::start(items)))
+    }
+
+    pub fn closure(&self, func: Rc<Func>, captured: Vec<(usize, Value)>) -> Closure {
+        Closure { func, captured, env: self.env.clone() }
     }
 
     pub fn run(&mut self, f: &Func, args: &[Value]) -> Run<Value> {
@@ -296,7 +346,7 @@ impl<'p> Vm<'p> {
         })
     }
 
-    fn call_closure(&mut self, f: &Value, args: &mut [Value], span: Span) -> Run<Value> {
+    pub fn call_closure(&mut self, f: &Value, args: &mut [Value], span: Span) -> Run<Value> {
         let Value::Fn(c) = f else { unreachable!("only functions are called, not {f:?}") };
         if Rc::ptr_eq(&self.env, &c.env) {
             return self.call(&c.func, args, &c.captured, span);
@@ -327,6 +377,7 @@ impl<'p> Vm<'p> {
         };
         let f = &args[args.len() - 1];
         Ok(match m {
+            Method::ListParallelMap => parallel::map(self, list, f, span)?,
             Method::ListMap => {
                 let out = list.iter().map(|v| self.call1(f, v, span)).collect::<Run<Vec<_>>>()?;
                 Value::List(Rc::new(out))
@@ -393,10 +444,7 @@ impl<'p> Vm<'p> {
         let some = |s: String| Value::Some(Rc::new(Value::Str(Rc::new(s))));
         Ok(match (service, method, args) {
             (0, 0, [Value::Str(s)]) => {
-                let _ = self.out.write_all(s.as_bytes());
-                if self.flush_lines {
-                    self.flush();
-                }
+                self.write(s.as_bytes());
                 Value::Unit
             }
             (0, 1, []) => {
@@ -647,10 +695,7 @@ impl<'p> Vm<'p> {
                 let mut s = String::new();
                 show(self.p, &v, false, &mut s);
                 s.push('\n');
-                let _ = self.out.write_all(s.as_bytes());
-                if self.flush_lines {
-                    self.flush();
-                }
+                self.write(s.as_bytes());
                 Value::Unit
             }
             (Builtin::Str, Value::Str(_)) => v,

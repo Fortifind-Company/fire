@@ -1,11 +1,13 @@
 //! The checked program that `jit.rs` compiles. Names are resolved to numbers here.
 
-use crate::ast::BinOp;
+use crate::ast::{BinOp, Item};
 use crate::diag::Span;
 use crate::gen::Gen;
 use crate::json::Shape;
+use crate::parallel::Pool;
 use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Which type a value has, as an index into `Func::types`. 0 is `Unit`.
 pub type TypeId = u32;
@@ -149,6 +151,7 @@ pub enum Method {
     ListAll,
     ListFind,
     ListSortBy,
+    ListParallelMap,
     OptMap,
 }
 
@@ -156,7 +159,7 @@ impl Method {
     /// Whether this method calls a function value, which may do anything.
     pub fn calls(self) -> bool {
         use Method::*;
-        matches!(self, ListMap | ListFilter | ListFold | ListAny | ListAll | ListFind | ListSortBy | OptMap)
+        matches!(self, ListMap | ListFilter | ListFold | ListAny | ListAll | ListFind | ListSortBy | ListParallelMap | OptMap)
     }
 }
 
@@ -296,6 +299,12 @@ pub struct Func {
     pub captured: Vec<usize>,
     pub ret: TypeId,
     pub body: Node,
+    /// Services that a function value takes from where it was made.
+    pub uses: Vec<usize>,
+    /// Whether it has copied variables that hold the shape of a type.
+    pub takes_shapes: bool,
+    /// The place in `Program::function`, which is the same whenever the program is checked.
+    pub number: Cell<usize>,
     /// Known once the function around it is checked.
     pub types: Rc<OnceCell<Vec<Repr>>>,
     /// Keep every variable in memory, so the REPL can read them afterwards.
@@ -327,8 +336,14 @@ pub struct Test {
 #[derive(Default)]
 pub struct Program {
     pub fns: Vec<Rc<Func>>,
+    /// All function values in the code.
+    pub lambdas: Vec<Rc<Func>>,
+    /// What the program was made from, for threads that need one of their own.
+    pub items: Option<Arc<Vec<Item>>>,
+    pub pool: OnceCell<Pool>,
     pub layers: Vec<Layer>,
     pub services: usize,
+    pub service_names: Vec<String>,
     pub tests: Vec<Test>,
     pub main: Option<usize>,
     /// The services that `main` needs, and where it says so.
@@ -336,4 +351,11 @@ pub struct Program {
     /// Names used to print values.
     pub structs: Vec<(String, Vec<String>)>,
     pub enums: Vec<(String, Vec<String>)>,
+}
+
+impl Program {
+    /// The function with this `number`.
+    pub fn function(&self, number: usize) -> &Rc<Func> {
+        self.fns.get(number).unwrap_or_else(|| &self.lambdas[number - self.fns.len()])
+    }
 }

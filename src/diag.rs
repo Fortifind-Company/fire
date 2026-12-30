@@ -70,7 +70,7 @@ pub fn habit(word: &str) -> Option<&'static str> {
         "if let" => "write `match x { some(v) => ..., none => ... }` or `x ?? default`",
         "top let" => "variables live in functions; for a constant, write `fn limit() -> int { 10 }`",
         "=> if" => "`match` arms have no conditions; use `if` inside the arm",
-        "0.." => "a range only works in `for`; a list of numbers can be built with `push`",
+        "0.." => "a range only works in `for`; a list of numbers is `range(0, 10)`",
         "{ .." => "the old value comes first: `User { ..old, age: 3 }`",
         "(," => "there are no tuples; use a `struct`",
         "assert," => "`assert` takes only a condition, and shows both sides when it fails",

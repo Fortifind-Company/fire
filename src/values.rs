@@ -49,6 +49,12 @@ impl Fields {
         unsafe { self.0.as_ref() }
     }
 
+    /// The values, after making sure that nothing else shares them.
+    pub fn own_mut(&mut self) -> &mut [Value] {
+        self.own();
+        unsafe { std::slice::from_raw_parts_mut(self.values(), self.head().len) }
+    }
+
     /// Makes sure that nothing else shares these.
     pub fn own(&mut self) {
         if self.head().count.get() != 1 {
@@ -196,6 +202,11 @@ impl Map {
 
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
+    }
+
+    /// The items in any order. Unlike `iter` this changes nothing inside.
+    pub fn unordered(&self) -> impl Iterator<Item = (&Key, &Value)> {
+        self.items.iter()
     }
 
     pub fn get(&self, k: &Key) -> Option<&Value> {

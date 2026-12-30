@@ -202,6 +202,8 @@ pub struct Defs {
     services: Vec<ServiceDef>,
     layers: Vec<LayerDef>,
     fns: Vec<Sig>,
+    /// Function values, in the order in which they were checked.
+    lambdas: RefCell<Vec<Rc<ir::Func>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -241,6 +243,7 @@ pub fn check(items: &[Item]) -> Result<(Program, Defs), Vec<Diag>> {
         return Err(errs);
     }
     let mut p = Program { services: defs.services.len(), ..Default::default() };
+    p.service_names = defs.services.iter().map(|s| s.name.clone()).collect();
     p.structs =
         defs.structs.iter().map(|(n, fs, _)| (n.clone(), fs.iter().map(|f| f.0.clone()).collect())).collect();
     p.enums =
@@ -274,6 +277,10 @@ pub fn check(items: &[Item]) -> Result<(Program, Defs), Vec<Diag>> {
         }
     }
     if errs.is_empty() {
+        p.lambdas = defs.lambdas.take();
+        for (i, f) in p.fns.iter().chain(&p.lambdas).enumerate() {
+            f.number.set(i);
+        }
         Ok((p, defs))
     } else {
         Err(errs)
@@ -575,7 +582,7 @@ fn closest<'a>(name: &str, options: impl Iterator<Item = &'a str>) -> Option<Str
 fn methods_of(t: &Type) -> &'static str {
     match t {
         Type::Str => "len trim upper lower contains starts_with ends_with split lines replace chars slice find repeat to_bytes from_hex from_base64",
-        Type::List(_) => "len push pop contains join reverse sort slice min max map filter fold any all find sort_by to_bytes to_floats",
+        Type::List(_) => "len push pop contains join reverse sort slice min max map parallel_map filter fold any all find sort_by to_bytes to_floats",
         Type::Packed(Packed::Bytes) => "len push slice find to_str hex base64 to_list",
         Type::Packed(Packed::Floats) => "len push slice to_list",
         Type::Map(..) => "len has get remove keys values",
@@ -863,6 +870,9 @@ struct Frame {
     loops: u32,
     /// Variables of the function around this one: where they are there, and the slot here.
     captures: Vec<(Loc, usize)>,
+    /// Services that are provided inside this function, and those that it takes from outside.
+    own: Vec<usize>,
+    uses: RefCell<Vec<usize>>,
 }
 
 /// The state while checking one function body and the functions inside it.
@@ -890,8 +900,10 @@ struct Cx<'a> {
 type Typed = (Node, Type);
 
 /// The variable with the shape of a type parameter. Programs can't have a name like this.
+const SHAPE_OF: &str = "shape of ";
+
 fn shape_var(name: &str) -> String {
-    format!("shape of {name}")
+    format!("{SHAPE_OF}{name}")
 }
 
 fn item_of(p: Packed) -> Type {
@@ -1007,6 +1019,9 @@ impl<'a> Cx<'a> {
             slots: self.f.slots.clone(),
             params,
             captured: vec![],
+            uses: vec![],
+            takes_shapes: false,
+            number: Cell::new(usize::MAX),
             ret: self.type_id(ret),
             body,
             types: self.types.clone(),
@@ -1790,11 +1805,29 @@ impl<'a> Cx<'a> {
         func.captured = self.f.captures.iter().map(|c| c.1).collect();
         let outer = self.outer.pop().expect("pushed above");
         let f = std::mem::replace(&mut self.f, outer);
-        Ok((node(Kind::Lambda(Rc::new(func), f.captures), span), Type::func(hints, ret)))
+        func.takes_shapes = f.scopes[0].iter().any(|v| v.name.starts_with(SHAPE_OF));
+        func.uses = f.uses.take();
+        self.note_use(&func.uses);
+        let func = Rc::new(func);
+        self.defs.lambdas.borrow_mut().push(func.clone());
+        Ok((node(Kind::Lambda(func, f.captures), span), Type::func(hints, ret)))
+    }
+
+    /// Remembers services that the current function takes from outside.
+    fn note_use(&self, services: &[usize]) {
+        let mut uses = self.f.uses.borrow_mut();
+        for s in services {
+            if !self.f.own.contains(s) && !uses.contains(s) {
+                uses.push(*s);
+            }
+        }
     }
 
     fn need(&self, services: &[usize], who: &str, span: Span) -> Res<()> {
-        let Some(s) = services.iter().find(|s| !self.avail.contains(s)) else { return Ok(()) };
+        let Some(s) = services.iter().find(|s| !self.avail.contains(s)) else {
+            self.note_use(services);
+            return Ok(());
+        };
         let name = &self.defs.services[*s].name;
         let layer = self.defs.layers.iter().find(|l| l.service == *s);
         let example = layer.map_or("a layer for it".to_string(), |l| format!("`provide {{ {} }} {{ ... }}`", l.name));
@@ -2049,6 +2082,9 @@ impl<'a> Cx<'a> {
             (Type::List(i), "all") => (Method::ListAll, vec![func(&[i], &Type::Bool)], Type::Bool),
             (Type::List(i), "find") => (Method::ListFind, vec![func(&[i], &Type::Bool)], Type::Opt(i.clone())),
             (Type::List(i), "sort_by") => (Method::ListSortBy, vec![func(&[i], &out)], t.clone()),
+            (Type::List(i), "parallel_map") => {
+                (Method::ListParallelMap, vec![func(&[i], &out)], Type::list(out.clone()))
+            }
             (Type::Opt(i), "map") => (Method::OptMap, vec![func(&[i], &out)], Type::opt(out.clone())),
             (Type::Map(..), "len") => (Method::MapLen, vec![], Type::Int),
             (Type::Map(k, _), "has") => (Method::MapHas, vec![(**k).clone()], Type::Bool),
@@ -2107,6 +2143,18 @@ impl<'a> Cx<'a> {
         };
         let params: Vec<_> = params.into_iter().map(|t| ("value".to_string(), t)).collect();
         let args = self.args(&m.text, &params, args, span)?;
+        if method == Method::ListParallelMap {
+            let uses = match &args[0].kind {
+                Kind::Lambda(f, _) => &f.uses,
+                Kind::FnValue(id) => &self.defs.fns[*id].needs,
+                _ => &vec![],
+            };
+            if let Some(s) = uses.first() {
+                let name = &self.defs.services[*s].name;
+                return Err(Diag::new(args[0].span, format!("this function uses `{name}`, but other processor cores can't use services"))
+                    .help("get what it needs before, and only work things out in `parallel_map`"));
+            }
+        }
         if method == Method::ListSortBy {
             let key = self.resolve(&out);
             if !self.allows(&key, Limit::Ord) {
@@ -2118,7 +2166,7 @@ impl<'a> Cx<'a> {
     }
 
     fn provide(&mut self, layers: &[(Name, Vec<Expr>)], body: &Block, span: Span, want: Option<&Type>) -> Res<Typed> {
-        let before = self.avail.clone();
+        let before = (self.avail.clone(), self.f.own.clone());
         let mut out = Vec::new();
         for (name, args) in layers {
             let id = match self.defs.type_names.get(&name.text, name.span) {
@@ -2136,10 +2184,11 @@ impl<'a> Cx<'a> {
             if !self.avail.contains(&def.service) {
                 self.avail.push(def.service);
             }
+            self.f.own.push(def.service);
             out.push((id, args));
         }
         let r = self.block(body, want);
-        self.avail = before;
+        (self.avail, self.f.own) = before;
         let (b, ty) = r?;
         Ok((node(Kind::Provide(out, Box::new(b)), span), ty))
     }

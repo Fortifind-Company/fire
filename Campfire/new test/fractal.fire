@@ -46,15 +46,19 @@ fn draw(view: View, width: int, height: int) -> Picture {
     // Deeper pictures need more steps to stay sharp.
     let most = 250 + (60.0 * log2(view.zoom)).to_int()
     let size = 3.0 / view.zoom / height.to_float()
-    let mut points: [int] = []
-    for row in 0..height {
+    // Every row is a job of its own, so all processor cores can help.
+    let rows = range(0, height).parallel_map(row => {
         let y = view.y + (row - height / 2).to_float() * size
+        let mut points: [int] = []
         for column in 0..width {
             let n = steps(view.x + (column - width / 2).to_float() * size, y, most)
             let turn = if n > 0.0 { n.sqrt() * 0.1125 } else { 0.0 }
             points.push(if n < 0.0 { 0 } else { 1 + ((turn - turn.floor()) * 255.0).to_int() })
         }
-    }
+        points
+    })
+    let mut points: [int] = []
+    for row in rows { points += row }
     Picture { width: width, colors: colors(), points: points }
 }
 
