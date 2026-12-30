@@ -27,7 +27,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 /// Machine code reads and writes these directly, so `jit.rs` depends on this layout: `repr(u8)`
 /// puts the tag first, the numbers and pointers at byte 8 and a variant's index at byte 2.
 /// Everything from `Str` on is a pointer to a counted allocation.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 #[repr(u8)]
 pub enum Value {
     Int(i64) = 0,
@@ -47,7 +47,28 @@ pub enum Value {
     Floats(Rc<Vec<f64>>) = 13,
 }
 
+impl Clone for Value {
+    #[inline]
+    fn clone(&self) -> Value {
+        match self {
+            // Most values in long lists are like this, and copying their bits is the fastest way.
+            v if !v.has_pointer() => unsafe { std::ptr::read(v) },
+            Value::Str(s) => Value::Str(s.clone()),
+            Value::Some(v) => Value::Some(v.clone()),
+            Value::List(l) => Value::List(l.clone()),
+            Value::Map(m) => Value::Map(m.clone()),
+            Value::Fn(f) => Value::Fn(f.clone()),
+            Value::Struct(id, f) => Value::Struct(*id, f.clone()),
+            Value::Variant(i, id, f) => Value::Variant(*i, *id, f.clone()),
+            Value::Bytes(b) => Value::Bytes(b.clone()),
+            Value::Floats(f) => Value::Floats(f.clone()),
+            Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Unit | Value::None => unreachable!("copied above"),
+        }
+    }
+}
+
 impl Value {
+    #[inline]
     fn has_pointer(&self) -> bool {
         !matches!(self, Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Unit | Value::None)
     }
