@@ -55,6 +55,12 @@ const HABITS: &[(&str, &str, &str)] = &[
     ("let xs = [1]\nif xs { }", "x.len() > 0", "let x = [1]\nif x.len() > 0 { print(\"ok\") }"),
     ("let a: int? = some(1)\nprint(a + 1)", "?? default", "let a: int? = some(1)\nif (a ?? 0) + 1 == 2 { print(\"ok\") }"),
     ("if 1 > 0:\n    print(1)", "without `:`", "if 1 > 0 { print(\"ok\") }"),
+    ("let mut xs = [:]\nxs.push(1)", "an empty list is `let mut xs: [int] = []`", "let mut xs: [int] = []\nxs.push(1)\nif xs == [1] { print(\"ok\") }"),
+    ("let xs: [int] = [:]", "an empty list is `[]`", "let xs: [int] = []\nif xs.len() == 0 { print(\"ok\") }"),
+    ("let m: [str: int] = []", "an empty map is `[:]`", "let m: [str: int] = [:]\nif m.len() == 0 { print(\"ok\") }"),
+    ("let n = 3\nprint(n.to_int())", "already `int`; leave `.to_int()` out", "let n = 3\nif n == 3 { print(\"ok\") }"),
+    ("print(total)", "exists only in the function or test that makes it", "let total = 1\nif total == 1 { print(\"ok\") }"),
+    ("let m = [\"a\": 2]\nif m.get(\"a\") ?? \"\" == 2 { }", "expected", "let m = [\"a\": 2]\nif m.get(\"a\") ?? 0 == 2 && m.get(\"b\") ?? 1 + 1 > 1 { print(\"ok\") }"),
 ];
 
 #[test]
@@ -69,6 +75,8 @@ fn hints_for_habits() {
     program(&format!("{good}fn main() {{\n{}\n}}", calls.join("\n")), &want.join("\n"));
 
     for (bad, hint) in [
+        ("struct A { name: str, age: int }\nfn f(xs: [A]) { print(xs.sort()) }", "`list.sort_by(x => x.age)`; `x => -x.age` puts the largest first"),
+        ("struct A { name: str }\nfn f(xs: [A]) { print(xs.sort()) }", "`list.sort_by(x => x.name)`"),
         ("fn f(xs: &mut [int]) { }", "there are no references"),
         ("fn f(mut x: int) { }", "let mut y = x"),
         ("fn f(x: int): int { x }", "fn name(a: int) -> int"),
@@ -108,6 +116,46 @@ fn several_mistakes_at_once() {
     let many: String = (0..14).map(|i| format!("fn f{i}() {{ let = 1 }}\n")).collect();
     let (_, _, err) = on("check", &many);
     assert!(err.matches("error: ").count() == 10 && err.contains("and 4 more errors"), "{err}");
+}
+
+#[test]
+fn several_mistakes_in_one_function() {
+    let code = r#"struct Person { name: str, age: int }
+fn main() {
+    let people = [Person { name: "Ada", age: 36 }]
+    let sorted = people.sort()
+    let names: [str] = []
+    for p in sorted {
+        names.push(p.name)
+        names.push(p.nothing.at_all)
+        total += p.age
+    }
+    let size = names.length
+    if size > 3 { print(size + 1) }
+    let twice = (x: int) => {
+        let y = x.foo()
+        y + 1
+    }
+    print(twice(2) + size)
+    print(total + 1)
+    for i in 0..3 {
+        if i { print("a" - 1) }
+    }
+    print(sorted[0].name)
+}
+"#;
+    let (_, _, err) = on("check", code);
+    let found: Vec<&str> = err.lines().filter(|l| l.starts_with("error: ")).collect();
+    // Nothing about `sorted[0]`, `size` or `y`: that only follows from the mistakes before it.
+    let want = [
+        "error: `[Person]` has no method `sort`",
+        "error: `names` can't be changed",
+        "error: unknown name `total`",
+        "error: `[str]` has no field `length`",
+        "error: `int` has no method `foo`",
+        "error: expected `bool`, found `int`",
+    ];
+    assert_eq!(found, want, "{err}");
 }
 
 #[test]

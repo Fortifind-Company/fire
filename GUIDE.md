@@ -36,8 +36,13 @@ fn main() {
     print("total: ${total(items)}, ${describe(Size.Large(3))}")
     for i, item in items { print("${i}: ${item.name}") }
     print(items.filter(x => x.price > 3.5).map(x => x.name).join(", "))
+    let dearest = items.sort_by(x => -x.price)            // largest first; `x => x.price` puts the smallest first
+    print(dearest[0].name)
 
-    let mut ages: [str: int] = [:]                        // an empty map; an empty list is `let mut xs: [int] = []`
+    let mut cheap: [str] = []                             // an empty list: `[]`
+    for item in items { if item.price < 4.0 { cheap.push(item.name) } }
+
+    let mut ages: [str: int] = [:]                        // an empty map: `[:]`
     for name in ["Bo", "Ada", "Bo"] { ages[name] = (ages.get(name) ?? 0) + 1 }
     for name, age in ages { print("${name}: ${age}") }    // sorted by key: Ada, then Bo
 
@@ -55,7 +60,7 @@ test "adds prices" { assert total([]) == 0.0 }
 
 ## Rules
 
-- At the top level there are only functions, types, tests, imports, services and layers. No global variables, no `fn` inside a function.
+- At the top level there are only functions, types, tests, imports, services and layers. No global variables, no `fn` inside a function. A test can call functions, but doesn't see the variables of `main`.
 - `let x = 1` can't change, `let mut x = 1` can. Parameters can't change: copy one with `let mut y = x`.
 - Everything is copied when assigned or passed. There are no references. A function that changes something returns it: `list = add(list, x)`.
 - Types: `int` `float` `bool` `str`, list `[int]`, map `[str: int]`, maybe missing `int?`, function `fn(int) -> bool`, `Result<int, str>`. Write the types of parameters and results; `let` works them out.
@@ -80,7 +85,7 @@ test "adds prices" { assert total([]) == 0.0 }
 
 ## Files, time and input
 
-These are services. A function that uses one says `needs`, and so does every function that calls it, up to `main`:
+These are services. A function that uses one says `needs`, and so does every function that calls it, up to `main`. `print` alone needs nothing.
 
 ```fire
 fn greet() needs { Console, Clock } {
@@ -162,7 +167,7 @@ fn main() {
 }
 ```
 
-Where an optional value is wanted, write `some(x)` or `none`; a plain `x` is an error. `?` can be used inside a longer expression, as in `half(text)? + 1`.
+Where an optional value is wanted, write `some(x)` or `none`; a plain `x` is an error. `?` can be used inside a longer expression, as in `half(text)? + 1`. `??` comes before comparisons: `x ?? 0 == 2` is `(x ?? 0) == 2`.
 
 `?` works on optional values in functions that return an optional value, and on a `Result` in functions that return a `Result` with the same error type.
 

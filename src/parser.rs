@@ -550,11 +550,10 @@ impl Parser {
         }
         match self.shift() {
             Some((_, _, true)) => return None,
-            Some((op, _, false)) => return Some((op, 8)),
+            Some((op, _, false)) => return Some((op, 9)),
             None => {}
         }
         Some(match s {
-            "??" => (BinOp::Coalesce, 1),
             "||" => (BinOp::Or, 2),
             "&&" => (BinOp::And, 3),
             "==" => (BinOp::Eq, 4),
@@ -563,14 +562,16 @@ impl Parser {
             "<=" => (BinOp::Le, 4),
             ">" => (BinOp::Gt, 4),
             ">=" => (BinOp::Ge, 4),
-            "|" => (BinOp::BitOr, 5),
-            "^" => (BinOp::BitXor, 6),
-            "&" => (BinOp::BitAnd, 7),
-            "+" => (BinOp::Add, 9),
-            "-" => (BinOp::Sub, 9),
-            "*" => (BinOp::Mul, 10),
-            "/" => (BinOp::Div, 10),
-            "%" => (BinOp::Rem, 10),
+            // So `x ?? 0 == 2` means `(x ?? 0) == 2`.
+            "??" => (BinOp::Coalesce, 5),
+            "|" => (BinOp::BitOr, 6),
+            "^" => (BinOp::BitXor, 7),
+            "&" => (BinOp::BitAnd, 8),
+            "+" => (BinOp::Add, 10),
+            "-" => (BinOp::Sub, 10),
+            "*" => (BinOp::Mul, 11),
+            "/" => (BinOp::Div, 11),
+            "%" => (BinOp::Rem, 11),
             _ => return None,
         })
     }

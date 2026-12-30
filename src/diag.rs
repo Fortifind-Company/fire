@@ -23,11 +23,15 @@ pub struct Diag {
     pub help: Option<String>,
     /// The input ended too early. The REPL uses this to ask for another line.
     pub at_eof: bool,
+    /// Other mistakes in the same function.
+    pub more: Vec<Diag>,
+    /// A block inside the function has found this, and decided that it is worth telling.
+    pub kept: bool,
 }
 
 impl Diag {
     pub fn new(span: Span, msg: impl Into<String>) -> Diag {
-        Diag { msg: msg.into(), span, help: None, at_eof: false }
+        Diag { msg: msg.into(), span, help: None, at_eof: false, more: Vec::new(), kept: false }
     }
     pub fn help(mut self, help: impl Into<String>) -> Diag {
         self.help = Some(help.into());

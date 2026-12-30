@@ -213,6 +213,8 @@ pub struct Var {
     pub ty: Type,
     pub mutable: bool,
     pub loc: Loc,
+    /// Its line has a mistake, so what depends on it says nothing new.
+    pub broken: bool,
 }
 
 const BUILTIN_FNS: &[&str] = &[
@@ -264,8 +266,12 @@ pub fn check(items: &[Item]) -> Result<(Program, Defs), Vec<Diag>> {
             Item::Test { name, params, body, .. } => check_test(&defs, name, params, body).map(|t| p.tests.push(t)),
             _ => Ok(()),
         };
-        if let Err(d) = r {
-            errs.push(d);
+        if let Err(mut d) = r {
+            let (more, span) = (std::mem::take(&mut d.more), d.span);
+            errs.extend(std::iter::once(d).chain(more).filter(|d| !d.msg.is_empty()));
+            if errs.is_empty() {
+                errs.push(Diag::new(span, "there is a mistake in here"));
+            }
             // Keep the numbering in step with `defs`.
             match item {
                 Item::Fn(_) => {
@@ -486,7 +492,7 @@ fn check_layer(defs: &Defs, l: &LayerDecl, def: &LayerDef) -> Res<ir::Layer> {
     let mut vars: Vec<Var> = Vec::new();
     for (name, ty) in &def.params {
         let loc = Loc::State(vars.len());
-        vars.push(Var { name: name.clone(), ty: ty.clone(), mutable: false, loc });
+        vars.push(Var { name: name.clone(), ty: ty.clone(), mutable: false, loc, broken: false });
     }
     let mut state = Vec::new();
     for s in &l.state {
@@ -503,7 +509,7 @@ fn check_layer(defs: &Defs, l: &LayerDecl, def: &LayerDef) -> Res<ir::Layer> {
         }
         let loc = Loc::State(vars.len());
         let ty_of_state = ty.clone();
-        vars.push(Var { name: s.name.text.clone(), ty, mutable: s.mutable, loc });
+        vars.push(Var { name: s.name.text.clone(), ty, mutable: s.mutable, loc, broken: false });
         state.push(cx.func(&def.name, 0, node, &ty_of_state));
     }
     cx.finish()?;
@@ -915,9 +921,16 @@ struct Cx<'a> {
     types: Rc<OnceCell<Vec<(Repr, bool)>>>,
     /// What each type variable turned out to be.
     subst: RefCell<Vec<Option<Type>>>,
+    /// Whether this statement uses a variable whose own line has a mistake.
+    uses_broken: bool,
+    /// Whether a mistake was found in this function.
+    failed: bool,
+    told: Vec<String>,
 }
 
 type Typed = (Node, Type);
+
+const UNKNOWN_TYPE: &str = "can't tell the type of this value";
 
 /// The variable with the shape of a type parameter. Programs can't have a name like this.
 const SHAPE_OF: &str = "shape of ";
@@ -980,6 +993,9 @@ impl<'a> Cx<'a> {
             used: RefCell::new(vec![Type::Unit]),
             types: Rc::default(),
             subst: RefCell::default(),
+            uses_broken: false,
+            failed: false,
+            told: vec![],
         }
     }
 
@@ -1159,7 +1175,7 @@ impl<'a> Cx<'a> {
     }
 
     fn unknown_type(&self, span: Span) -> Diag {
-        Diag::new(span, "can't tell the type of this value")
+        Diag::new(span, UNKNOWN_TYPE)
             .help("add a type, for example `let xs: [int] = []` or `(x: int) => x + 1`")
     }
 
@@ -1169,7 +1185,7 @@ impl<'a> Cx<'a> {
         let slot = self.f.slots.len();
         let id = self.type_id(&ty);
         self.f.slots.push(id);
-        let var = Var { name: name.to_string(), ty, mutable, loc: Loc::Local(slot) };
+        let var = Var { name: name.to_string(), ty, mutable, loc: Loc::Local(slot), broken: false };
         self.f.scopes.last_mut().expect("at least one scope").push(var);
         slot
     }
@@ -1181,10 +1197,12 @@ impl<'a> Cx<'a> {
     /// Finds a variable. One from a function around this one is captured on the way.
     fn lookup(&mut self, name: &str) -> Option<Var> {
         if let Some(v) = self.f.find(name) {
+            self.uses_broken |= v.broken;
             return Some(v.clone());
         }
         let (depth, mut var) =
             self.outer.iter().enumerate().rev().find_map(|(i, f)| f.find(name).map(|v| (i, v.clone())))?;
+        self.uses_broken |= var.broken;
         let id = self.type_id(&var.ty);
         for f in self.outer[depth + 1..].iter_mut().chain([&mut self.f]) {
             let slot = f.slots.len();
@@ -1227,6 +1245,8 @@ impl<'a> Cx<'a> {
             (Type::Bool, Type::Opt(_)) => "write `x.is_some()`",
             (Type::Unit, _) => "to return a value, say its type: `fn name(a: int) -> int { ... }`. `main` returns nothing",
             (_, Type::Unit) => "the last expression is the result; without one, or after an `if` without `else`, there is none",
+            (Type::List(_), Type::Map(..)) => "an empty list is `[]`; `[:]` is an empty map",
+            (Type::Map(..), Type::List(_)) => "an empty map is `[:]`; `[]` is an empty list",
             (&BYTES, Type::Str) => "write `text.to_bytes()`",
             (Type::Str, &BYTES) => "write `data.to_str()` if it is text, or `data.hex()` to show it",
             (&FLOATS, Type::List(_)) => "write `list.to_floats()`",
@@ -1264,22 +1284,106 @@ impl<'a> Cx<'a> {
     fn stmts_inner(&mut self, b: &Block, want: Option<&Type>) -> Res<Typed> {
         let mut out = Vec::new();
         let mut never = false;
+        let mut result = None;
+        let mut errs: Option<Vec<Diag>> = None;
+        let around = self.uses_broken;
+        let mut uses_broken = around;
         for (i, s) in b.stmts.iter().enumerate() {
             let last = i + 1 == b.stmts.len();
-            if let (Stmt::Expr(e), true, false) = (s, last, b.closed) {
-                if want != Some(&Type::Unit) {
-                    let (n, ty) = self.infer(e, want)?;
+            let before = self.place_now();
+            self.uses_broken = false;
+            let r = match s {
+                Stmt::Expr(e) if last && !b.closed && want != Some(&Type::Unit) => self.infer(e, want).map(|(n, ty)| {
+                    result = Some(ty);
+                    (n, false)
+                }),
+                s => self.stmt(s),
+            };
+            match r {
+                Ok((n, diverges)) => {
+                    never |= diverges;
                     out.push(n);
-                    let ty = if never { Type::Never } else { ty };
-                    return Ok((node(Kind::Block(out, true), b.span), ty));
+                    if let (Stmt::Let(_), true, Some(v)) = (s, self.uses_broken, self.f.scopes.last_mut().and_then(|v| v.last_mut())) {
+                        v.broken = true;
+                    }
+                }
+                Err(d) => {
+                    // Go on after the mistake, to find all of them at once.
+                    self.back_to(before);
+                    self.after_mistake(s, d, errs.get_or_insert_with(Vec::new));
                 }
             }
-            let (n, diverges) = self.stmt(s)?;
-            never |= diverges;
-            out.push(n);
+            uses_broken |= self.uses_broken;
         }
-        let ty = if never { Type::Never } else { Type::Unit };
-        Ok((node(Kind::Block(out, false), b.span), ty))
+        if let Some(mut errs) = errs {
+            self.uses_broken = false;
+            let more = errs.split_off(errs.len().min(1));
+            // Without a new mistake here, this only passes on that there was one before.
+            let first = errs.pop().unwrap_or_else(|| Diag { kept: true, ..Diag::new(b.span, "") });
+            return Err(Diag { more, ..first });
+        }
+        self.uses_broken = uses_broken;
+        let ends = result.is_some();
+        let ty = if never { Type::Never } else { result.unwrap_or(Type::Unit) };
+        Ok((node(Kind::Block(out, ends), b.span), ty))
+    }
+
+    /// Where the checker is, to go on from there after a mistake.
+    fn place_now(&self) -> (usize, usize, u32, Vec<usize>, Vec<usize>) {
+        (self.outer.len(), self.f.scopes.len(), self.f.loops, self.avail.clone(), self.f.own.clone())
+    }
+
+    fn back_to(&mut self, before: (usize, usize, u32, Vec<usize>, Vec<usize>)) {
+        while self.outer.len() > before.0 {
+            self.f = self.outer.pop().expect("just counted");
+        }
+        self.f.scopes.truncate(before.1);
+        (self.f.loops, self.avail, self.f.own) = (before.2, before.3, before.4);
+    }
+
+    /// Declares a variable whose own line has a mistake.
+    fn declare_broken(&mut self, name: &Name, mutable: bool) {
+        let ty = self.fresh();
+        self.declare(&name.text, ty, mutable);
+        if let Some(v) = self.f.scopes.last_mut().and_then(|v| v.last_mut()) {
+            v.broken = true;
+        }
+    }
+
+    /// Keeps what a mistake says, unless it only follows from an earlier one.
+    fn after_mistake(&mut self, s: &Stmt, mut d: Diag, errs: &mut Vec<Diag>) {
+        let more = std::mem::take(&mut d.more);
+        let from_block = d.kept;
+        if !d.kept {
+            let follows = self.failed && (self.uses_broken || d.msg == UNKNOWN_TYPE);
+            // Such as a variable that is missing in several lines.
+            let once = d.msg.starts_with("unknown ") || d.msg.ends_with(" can't be changed");
+            d.kept = !follows && !(once && self.told.contains(&d.msg));
+            self.told.push(d.msg.clone());
+        }
+        errs.extend(Some(d).filter(|d| d.kept && !d.msg.is_empty()).into_iter().chain(more));
+        self.failed = true;
+        match s {
+            Stmt::Let(l) => match l.ty.as_ref().and_then(|t| self.defs.ty(t, &self.tparams).ok()) {
+                Some(ty) => drop(self.declare(&l.name.text, ty, l.mutable)),
+                None => self.declare_broken(&l.name, l.mutable),
+            },
+            // The mistake was before the body, so the body is still to be checked.
+            Stmt::For { var, second, body, .. } if !from_block => {
+                let before = self.place_now();
+                self.f.scopes.push(vec![]);
+                for name in [Some(var), second.as_ref()].into_iter().flatten() {
+                    self.declare_broken(name, false);
+                }
+                if let Err(mut d) = self.loop_body(body) {
+                    let more = std::mem::take(&mut d.more);
+                    errs.extend(Some(d).filter(|d| d.kept && !d.msg.is_empty()).into_iter().chain(more));
+                }
+                self.back_to(before);
+                self.uses_broken = false;
+            }
+            _ => {}
+        }
     }
 
     fn let_value(&mut self, s: &LetStmt) -> Res<Typed> {
@@ -1497,6 +1601,20 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// How to sort a list of structs: by a field that has an order.
+    fn sort_part(&self, list: &Type) -> Option<String> {
+        let Type::List(item) = list else { return None };
+        let Type::Struct(id, _) = self.resolve(item) else { return None };
+        let fields = &self.defs.structs[id].1;
+        let number = fields.iter().find(|f| matches!(f.1, Type::Int | Type::Float));
+        let (part, _) = number.or_else(|| fields.iter().find(|f| f.1 == Type::Str))?;
+        let down = match number {
+            Some(_) => format!("; `x => -x.{part}` puts the largest first"),
+            None => String::new(),
+        };
+        Some(format!("sort by a part: `list.sort_by(x => x.{part})`{down}"))
+    }
+
     fn unknown_name(&self, span: Span, n: &str) -> Diag {
         let vars = self.outer.iter().chain([&self.f]).flat_map(|f| f.scopes.iter().flatten()).map(|v| v.name.as_str());
         if let Some((name, ..)) = self.defs.enums.iter().find(|(_, variants, _)| variants.iter().any(|v| v.0 == n)) {
@@ -1563,7 +1681,12 @@ impl<'a> Cx<'a> {
                 None if self.defs.type_names.has(n, span) => {
                     return Err(Diag::new(span, format!("`{n}` is not a value")))
                 }
-                None => return Err(self.unknown_name(span, n)),
+                None => {
+                    let d = self.unknown_name(span, n);
+                    let elsewhere = "a variable exists only in the function or test that makes it; pass it on as a parameter, or make it here";
+                    let variable = d.help.is_none() && n.starts_with(|c: char| c.is_lowercase());
+                    return Err(if variable { d.help(elsewhere) } else { d });
+                }
             },
             ExprKind::DotVariant(v) => return self.dot_variant(v, &[], span, want),
             ExprKind::List(items) => {
@@ -2190,9 +2313,18 @@ impl<'a> Cx<'a> {
                         let known = methods_of(t);
                         let help = match (t, m.text.as_str()) {
                             (Type::Str, "join") => Some("write `list.join(\", \")`: the list comes first".to_string()),
+                            (Type::Map(..), "push" | "append" | "add" | "push_back" | "pop") => {
+                                Some("this is a map; an empty list is `let mut xs: [int] = []`, and `[:]` is an empty map".to_string())
+                            }
+                            (Type::Int, "to_int") | (Type::Float, "to_float") => {
+                                Some(format!("it is already `{}`; leave `.{}()` out", self.show(t), m.text))
+                            }
                             (_, name) => method_habit(name).map(String::from),
                         };
                         if known.split(' ').any(|k| k == m.text) {
+                            if let (Some(part), "sort" | "min" | "max") = (self.sort_part(t), m.text.as_str()) {
+                                return Err(d.help(part));
+                            }
                             return Err(d.help(match m.text.as_str() {
                                 "join" => "it joins text; turn the items into text first: `xs.map(x => str(x)).join(\", \")`",
                                 "to_bytes" => "the items must be `int`, from 0 to 255",
