@@ -8,7 +8,7 @@ use crate::check;
 use crate::diag::Span;
 use crate::ir::Program;
 use crate::jit;
-use crate::runtime::{fail, Run, Value, Vm};
+use crate::runtime::{fail, Closure, Run, Value, Vm};
 use crate::values::Key;
 use std::cell::UnsafeCell;
 use std::rc::Rc;
@@ -86,6 +86,15 @@ impl Job {
     }
 }
 
+/// The items must stay until the other threads are done with them, whatever happens in this one.
+struct Closing<'a>(&'a Job);
+
+impl Drop for Closing<'_> {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
 impl Drop for Inside<'_> {
     fn drop(&mut self) {
         self.0.state.lock().expect("nothing fails while it is locked").1 -= 1;
@@ -153,10 +162,16 @@ fn call(vm: &mut Vm, f: &Value, item: Value, span: Span) -> Run<Value> {
 
 pub fn map(vm: &mut Vm, items: &[Value], f: &Value, span: Span) -> Run<Value> {
     let Value::Fn(c) = f else { unreachable!("only functions are called, not {f:?}") };
-    if let Some(s) = needed(f).or_else(|| items.iter().find_map(needed)) {
+    let mut shapes = false;
+    let mut look = |c: &Closure| {
+        shapes |= c.func.takes_shapes;
+        c.func.uses.first().copied()
+    };
+    if let Some(s) = in_functions(f, &mut look).or_else(|| items.iter().find_map(|v| in_functions(v, &mut look))) {
         return fail(span, format!("a function here uses `{}`, but other processor cores can't use services", vm.service_name(s)));
     }
-    let pool = if items.len() < 2 || c.func.takes_shapes { None } else { vm.pool() };
+    // The numbers of shapes are only known in this thread.
+    let pool = if items.len() < 2 || shapes { None } else { vm.pool() };
     let Some(Pool(threads)) = pool.filter(|p| !p.0.is_empty()) else {
         let all = items.iter().map(|v| call(vm, f, v.clone(), span)).collect::<Run<Vec<_>>>()?;
         return Ok(Value::List(Rc::new(all)));
@@ -179,8 +194,9 @@ pub fn map(vm: &mut Vm, items: &[Value], f: &Value, span: Span) -> Run<Value> {
         // One that has stopped just doesn't help.
         let _ = t.send(job.clone());
     }
+    let closing = Closing(&job);
     work(vm, &job, f, |_, v| v.clone(), |_| {});
-    job.close();
+    drop(closing);
     // All of them, because a thread that comes too late may be the last to let go of the job.
     let all: Vec<_> = job.results.iter().map(|r| unsafe { (*r.get()).take() }).collect();
     let mut out = Vec::with_capacity(all.len());
@@ -192,14 +208,14 @@ pub fn map(vm: &mut Vm, items: &[Value], f: &Value, span: Span) -> Run<Value> {
     Ok(Value::List(Rc::new(out)))
 }
 
-/// A service that a function in this value uses.
-fn needed(v: &Value) -> Option<usize> {
+/// What `look` finds first in the functions inside this value.
+fn in_functions(v: &Value, look: &mut impl FnMut(&Closure) -> Option<usize>) -> Option<usize> {
     match v {
-        Value::Fn(c) => c.func.uses.first().copied().or_else(|| c.captured.iter().find_map(|(_, v)| needed(v))),
-        Value::Some(v) => needed(v),
-        Value::List(vs) => vs.iter().find_map(needed),
-        Value::Struct(_, vs) | Value::Variant(_, _, vs) => vs.iter().find_map(needed),
-        Value::Map(m) => m.unordered().find_map(|(k, v)| needed(&k.0).or_else(|| needed(v))),
+        Value::Fn(c) => look(c).or_else(|| c.captured.iter().find_map(|(_, v)| in_functions(v, look))),
+        Value::Some(v) => in_functions(v, look),
+        Value::List(vs) => vs.iter().find_map(|v| in_functions(v, look)),
+        Value::Struct(_, vs) | Value::Variant(_, _, vs) => vs.iter().find_map(|v| in_functions(v, look)),
+        Value::Map(m) => m.unordered().find_map(|(k, v)| in_functions(&k.0, look).or_else(|| in_functions(v, look))),
         _ => None,
     }
 }

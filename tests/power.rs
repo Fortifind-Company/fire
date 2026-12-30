@@ -319,6 +319,11 @@ fn main() {
 }"#,
         "[6, 5000]\n[[0, 0, 0], [0, 1, 2], [0, 2, 4]]\n[]\ntrue",
     );
+    // Functions that read any type from JSON, made somewhere else.
+    program(
+        "fn reader<T: Json>(like: T) -> fn(str) -> Result<T, str> {\n(s: str) => {\nlet r: Result<T, str> = from_json(s)\nr\n}\n}\nfn main() {\nlet read = reader([1])\nlet texts = range(0, 20000).map(i => \"[${i}]\")\nprint(texts.parallel_map(s => read(s)) == texts.map(s => read(s)))\nprint(texts.map(s => read).parallel_map(f => f(\"[5]\")).all(r => r == .Ok([5])))\n}",
+        "true\ntrue",
+    );
     // Text comes out in order, and only up to the first item that fails.
     let (_, out, err) = on("run", "fn main() {\nrange(0, 100).parallel_map(x => {\nprint(x)\n10 / (x - 40)\n})\n}");
     let text: Vec<String> = (0..=40).map(|i| i.to_string()).collect();
