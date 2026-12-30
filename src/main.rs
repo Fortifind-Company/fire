@@ -14,11 +14,13 @@ mod json;
 mod lexer;
 mod matrix;
 mod mcp;
+mod memory;
 mod parallel;
 mod parser;
 mod repl;
 mod runtime;
 mod system;
+mod text;
 mod values;
 mod web;
 mod window;
@@ -35,7 +37,7 @@ use std::sync::Arc;
 
 /// Programs make many small values, and this is much faster at that than the Windows allocator.
 #[global_allocator]
-static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+static ALLOCATOR: memory::Memory = memory::Memory;
 
 const HELP: &str = "\
 The Fire programming language

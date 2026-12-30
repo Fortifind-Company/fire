@@ -5,6 +5,7 @@
 
 use crate::ir::Program;
 use crate::runtime::{show_text, Value};
+use crate::text::Text;
 use crate::values::{Key, Map};
 use std::fmt::Write;
 use std::rc::Rc;
@@ -455,7 +456,7 @@ impl Builder<'_> {
             (Shape::Float, j) => return self.wrong("a number", &j),
             (Shape::Bool, Json::Bool(b)) => Value::Bool(b),
             (Shape::Bool, j) => return self.wrong("a bool", &j),
-            (Shape::Str, Json::Str(s)) => Value::Str(Rc::new(s)),
+            (Shape::Str, Json::Str(s)) => Value::Str(Text::from(s)),
             (Shape::Str, j) => return self.wrong("a text", &j),
             (Shape::Bytes, Json::Str(s)) => match crate::bytes::from_base64(&s) {
                 Some(b) => Value::Bytes(Rc::new(b)),
@@ -490,7 +491,7 @@ impl Builder<'_> {
                     let key = match (&shapes[*k], name.parse()) {
                         (Shape::Int, Ok(i)) => Value::Int(i),
                         (Shape::Int, _) => return Err(format!("the key {name:?} isn't an `int`{}", self.at())),
-                        _ => Value::Str(Rc::new(name)),
+                        _ => Value::Str(Text::from(name)),
                     };
                     out.push((Key(key), value));
                 }
@@ -552,10 +553,10 @@ impl Builder<'_> {
             Json::Bool(b) => (1, Value::Bool(b)),
             Json::Int(i) => (2, Value::Float(i as f64)),
             Json::Float(f) => (2, Value::Float(f)),
-            Json::Str(s) => (3, Value::Str(Rc::new(s))),
+            Json::Str(s) => (3, Value::Str(Text::from(s))),
             Json::List(js) => (4, Value::List(Rc::new(js.into_iter().map(|j| self.raw(j)).collect()))),
             Json::Map(js) => {
-                let items = js.into_iter().map(|(k, j)| (Key(Value::Str(Rc::new(k))), self.raw(j)));
+                let items = js.into_iter().map(|(k, j)| (Key(Value::Str(Text::from(k))), self.raw(j)));
                 (5, Value::Map(Rc::new(items.collect())))
             }
         };

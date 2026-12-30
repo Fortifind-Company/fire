@@ -5,6 +5,7 @@ use crate::diag::Span;
 use crate::gen::Gen;
 use crate::json::Shape;
 use crate::parallel::Pool;
+use crate::text::Text;
 use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -19,8 +20,53 @@ pub enum Repr {
     Float,
     Bool,
     Unit,
+    /// A struct with only a few numbers and bools, which needs no memory while code works on it.
+    Flat(Flat),
     /// A `Value` in memory. Also used when the type is a type parameter.
     Boxed,
+}
+
+/// Which struct it is and what its fields are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Flat {
+    pub id: u32,
+    pub len: usize,
+    /// One bit for each field that is a float, and for each that is a bool.
+    floats: u8,
+    bools: u8,
+}
+
+impl Flat {
+    pub const MOST: usize = 8;
+    /// A function can return 8 numbers in registers that aren't floats, and one says if it failed.
+    const MOST_WHOLE: usize = 7;
+
+    /// None when a field isn't a number or a bool, or when there are too many.
+    pub fn new(id: usize, fields: impl Iterator<Item = Repr>) -> Option<Flat> {
+        let mut flat = Flat { id: id as u32, len: 0, floats: 0, bools: 0 };
+        for r in fields {
+            if flat.len == Flat::MOST {
+                return None;
+            }
+            match r {
+                Repr::Int => {}
+                Repr::Float => flat.floats |= 1 << flat.len,
+                Repr::Bool => flat.bools |= 1 << flat.len,
+                Repr::Unit | Repr::Flat(_) | Repr::Boxed => return None,
+            }
+            flat.len += 1;
+        }
+        let whole = flat.len - flat.floats.count_ones() as usize;
+        (flat.len > 0 && whole <= Flat::MOST_WHOLE).then_some(flat)
+    }
+
+    pub fn field(self, i: usize) -> Repr {
+        match (self.floats >> i & 1, self.bools >> i & 1) {
+            (1, _) => Repr::Float,
+            (_, 1) => Repr::Bool,
+            _ => Repr::Int,
+        }
+    }
 }
 
 pub struct Node {
@@ -223,7 +269,7 @@ pub enum Kind {
     Int(i64),
     Float(f64),
     Bool(bool),
-    Str(Rc<String>),
+    Str(Text),
     Unit,
     None,
     Some(Box<Node>),

@@ -5,9 +5,10 @@ use crate::diag::{habit, method_habit, type_habit, Diag, Res, Span, BUILT_IN};
 use crate::exhaustive;
 use crate::gen::Gen;
 use crate::json::{Shape, JSON};
-use crate::ir::{self, Builtin, Kind, Loc, Math, Method, Node, Packed, Pat, Place, Program, Repr, Step, TypeId};
+use crate::ir::{self, Builtin, Flat, Kind, Loc, Math, Method, Node, Packed, Pat, Place, Program, Repr, Step, TypeId};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
+use crate::text::Text;
 use std::rc::Rc;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1036,12 +1037,19 @@ impl<'a> Cx<'a> {
 
     /// Checks what had to wait until all types were known.
     fn finish(&self) -> Res<()> {
-        let repr = |t: &Type| match self.resolve(t) {
+        let simple = |t: &Type| match t {
             Type::Int => Repr::Int,
             Type::Float => Repr::Float,
             Type::Bool => Repr::Bool,
             Type::Unit => Repr::Unit,
             _ => Repr::Boxed,
+        };
+        let repr = |t: &Type| match self.resolve(t) {
+            Type::Struct(i, args) => {
+                let (_, fields, names) = &self.defs.structs[i];
+                Flat::new(i, fields.iter().map(|(_, t)| simple(&t.subst(names, &args)))).map_or(Repr::Boxed, Repr::Flat)
+            }
+            t => simple(&t),
         };
         let _ = self.types.set(self.used.borrow().iter().map(repr).collect());
         for (t, limit, span, text) in self.pending.borrow().iter() {
@@ -1476,12 +1484,12 @@ impl<'a> Cx<'a> {
             ExprKind::Unit => (Kind::Unit, Type::Unit),
             ExprKind::None => (Kind::None, Type::opt(self.fresh())),
             ExprKind::Str(pieces) => match pieces.as_slice() {
-                [StrPiece::Lit(s)] => (Kind::Str(Rc::new(s.clone())), Type::Str),
+                [StrPiece::Lit(s)] => (Kind::Str(Text::from(s.as_str())), Type::Str),
                 _ => {
                     let mut out = Vec::new();
                     for p in pieces {
                         out.push(match p {
-                            StrPiece::Lit(s) => node(Kind::Str(Rc::new(s.clone())), span),
+                            StrPiece::Lit(s) => node(Kind::Str(Text::from(s.as_str())), span),
                             StrPiece::Expr(e) => self.infer(e, None)?.0,
                         });
                     }

@@ -2,6 +2,7 @@
 
 use crate::check::Type;
 use crate::runtime::Value;
+use crate::text::Text;
 use crate::values::Key;
 use std::rc::Rc;
 
@@ -59,7 +60,7 @@ impl Gen {
             Gen::Unit => Value::Unit,
             Gen::Str => {
                 let n = many(rng);
-                Value::Str(Rc::new((0..n).map(|_| CHARS[rng.below(CHARS.len())]).collect()))
+                Value::Str(Text::from((0..n).map(|_| CHARS[rng.below(CHARS.len())]).collect::<String>()))
             }
             Gen::Bytes => {
                 let n = many(rng);
@@ -127,7 +128,7 @@ impl Gen {
                     plain[i] = 'a';
                     out.push(plain);
                 }
-                out.into_iter().map(|c| Value::Str(Rc::new(c.into_iter().collect()))).collect()
+                out.into_iter().map(|c| Value::Str(Text::from(c.into_iter().collect::<String>()))).collect()
             }
             (_, Value::Bytes(b)) => {
                 let mut out = shorter(b);

@@ -9,6 +9,7 @@ use crate::diag::Span;
 use crate::ir::Program;
 use crate::jit;
 use crate::runtime::{fail, Closure, Run, Value, Vm};
+use crate::text::Text;
 use crate::values::Key;
 use std::cell::UnsafeCell;
 use std::rc::Rc;
@@ -229,7 +230,7 @@ fn copy(vm: &Vm, v: &Value) -> Value {
         Value::Bool(b) => Value::Bool(*b),
         Value::Unit => Value::Unit,
         Value::None => Value::None,
-        Value::Str(s) => Value::Str(Rc::new(String::clone(s))),
+        Value::Str(s) => Value::Str(Text::from(s.as_str())),
         Value::Some(v) => Value::Some(Rc::new(copy(vm, v))),
         Value::List(vs) => Value::List(Rc::new(all(vs))),
         Value::Map(m) => {
@@ -251,7 +252,7 @@ fn copy(vm: &Vm, v: &Value) -> Value {
 fn unshare(v: &mut Value) {
     match v {
         Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Unit | Value::None => {}
-        Value::Str(s) => drop(Rc::make_mut(s)),
+        Value::Str(s) => s.own(),
         Value::Some(v) => unshare(Rc::make_mut(v)),
         Value::List(vs) => Rc::make_mut(vs).iter_mut().for_each(unshare),
         Value::Map(m) => {

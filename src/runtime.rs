@@ -12,6 +12,7 @@ use crate::web::{self, Request, Response};
 use crate::matrix::{self, Matrix};
 use crate::parallel::{self, Pool};
 use crate::system;
+use crate::text::Text;
 use crate::window::{self, Window};
 use crate::bytes;
 use std::alloc::Layout;
@@ -35,7 +36,7 @@ pub enum Value {
     Bool(bool) = 2,
     Unit = 3,
     None = 4,
-    Str(Rc<String>) = 5,
+    Str(Text) = 5,
     Some(Rc<Value>) = 6,
     List(Rc<Vec<Value>>) = 7,
     Map(Rc<Map>) = 8,
@@ -193,6 +194,8 @@ pub struct Vm<'p> {
     is_worker: bool,
     /// Writes each line at once.
     pub flush_lines: bool,
+    /// Where texts are put together.
+    scratch: String,
     /// What `Env.args` returns.
     pub args: Vec<String>,
     /// Drops everything the program writes.
@@ -257,6 +260,7 @@ impl<'p> Vm<'p> {
             outer_envs: vec![],
             current: None,
             error: None,
+            scratch: String::new(),
             random: Default::default(),
             connections: Default::default(),
             shapes: vec![],
@@ -391,6 +395,7 @@ impl<'p> Vm<'p> {
     }
 
     /// Methods that call a function value.
+    #[inline(never)]
     fn method_with_fn(&mut self, m: Method, recv: &Value, args: &[Value], span: Span) -> Run<Value> {
         let list = match recv {
             Value::List(l) => l,
@@ -449,6 +454,7 @@ impl<'p> Vm<'p> {
         })
     }
 
+    #[inline(never)]
     fn call_service(&mut self, service: usize, method: usize, args: &mut [Value], span: Span) -> Run<Value> {
         let inst = self.env[service].clone().expect("the checker makes sure services are provided");
         let Some(layer) = inst.layer else { return self.real_service(service, method, args, span) };
@@ -462,8 +468,9 @@ impl<'p> Vm<'p> {
     }
 
     /// Services in prelude order: Console, Fs, Clock, Random, Env, Http, Server, Window.
+    #[inline(never)]
     fn real_service(&mut self, service: usize, method: usize, args: &[Value], span: Span) -> Run<Value> {
-        let some = |s: String| Value::Some(Rc::new(Value::Str(Rc::new(s))));
+        let some = |s: String| Value::Some(Rc::new(Value::Str(Text::from(s))));
         Ok(match (service, method, args) {
             (0, 0, [Value::Str(s)]) => {
                 self.write(s.as_bytes());
@@ -507,7 +514,7 @@ impl<'p> Vm<'p> {
                 Value::Int((*low as i128 + ((r as u128 * size) >> 64) as i128) as i64)
             }
             (4, 0, []) => {
-                Value::List(Rc::new(self.args.iter().map(|a| Value::Str(Rc::new(a.clone()))).collect()))
+                Value::List(Rc::new(self.args.iter().map(|a| Value::Str(Text::from(a.clone()))).collect()))
             }
             // Names that can't be in the environment would make `var_os` panic.
             (4, 1, [Value::Str(n)]) if n.is_empty() || n.contains(['=', '\0']) => Value::None,
@@ -520,7 +527,7 @@ impl<'p> Vm<'p> {
             (5, 0, [Value::Str(url)]) => {
                 let r = Request { method: "GET".into(), url: url.to_string(), headers: vec![], body: String::new() };
                 result(self.fetch(r).and_then(|r| match r.status {
-                    0..400 => Ok(Value::Str(Rc::new(r.body))),
+                    0..400 => Ok(Value::Str(Text::from(r.body))),
                     s => Err(format!("can't get {}: status {s}", url.split('?').next().unwrap_or(""))),
                 }))
             }
@@ -612,6 +619,7 @@ impl<'p> Vm<'p> {
     }
 
     /// The number of a shape in `shapes`. `params` are the numbers of those that go into it.
+    #[inline(never)]
     fn shape(&mut self, place: &OnceCell<Vec<Shape>>, params: &[Value]) -> i64 {
         let params: Vec<i64> = params.iter().map(|v| if let Value::Int(i) = v { *i } else { 0 }).collect();
         let key = (std::ptr::from_ref(place), params);
@@ -658,14 +666,6 @@ impl<'p> Vm<'p> {
             Kind::Map(_) => {
                 Value::Map(Rc::new(args.chunks_exact_mut(2).map(|kv| (Key(kv[0].take()), kv[1].take())).collect()))
             }
-            Kind::Interp(_) => {
-                let size = |v: &Value| if let Value::Str(s) = v { s.len() } else { 8 };
-                let mut s = String::with_capacity(args.iter().map(size).sum());
-                for v in args {
-                    show(self.p, v, false, &mut s);
-                }
-                Value::Str(Rc::new(s))
-            }
             Kind::Binary(op, ..) => return arith(*op, &args[0], &args[1], n.span),
             Kind::Neg(_) => match &args[0] {
                 Value::Int(i) => match i.checked_neg() {
@@ -706,6 +706,7 @@ impl<'p> Vm<'p> {
         })
     }
 
+    #[inline(never)]
     fn builtin(&mut self, b: Builtin, args: &mut [Value], span: Span) -> Run<Value> {
         let v = args[0].take();
         let opt = |v: Option<Value>| v.map_or(Value::None, |v| Value::Some(Rc::new(v)));
@@ -724,18 +725,18 @@ impl<'p> Vm<'p> {
             (Builtin::Str, _) => {
                 let mut s = String::new();
                 show(self.p, &v, false, &mut s);
-                Value::Str(Rc::new(s))
+                Value::Str(Text::from(s))
             }
             (Builtin::Panic, Value::Str(s)) => return fail(span, s.to_string()),
             (Builtin::ToJson, _) => {
                 let mut s = String::new();
                 match json::write(self.p, &v, &mut s) {
-                    Ok(()) => Value::Str(Rc::new(s)),
+                    Ok(()) => Value::Str(Text::from(s)),
                     Err(e) => return fail(span, e),
                 }
             }
-            (Builtin::UrlEncode, Value::Str(s)) => Value::Str(Rc::new(web::url_encode(s))),
-            (Builtin::UrlDecode, Value::Str(s)) => Value::Str(Rc::new(web::url_decode(s))),
+            (Builtin::UrlEncode, Value::Str(s)) => Value::Str(Text::from(web::url_encode(s))),
+            (Builtin::UrlDecode, Value::Str(s)) => Value::Str(Text::from(web::url_decode(s))),
             (Builtin::Zeros(p), Value::Int(n)) => {
                 let Some(n) = usize::try_from(*n).ok().filter(|n| *n <= MAX_ZEROS) else {
                     return fail(span, format!("can't make a list with {n} zeros"));
@@ -793,7 +794,7 @@ impl<'p> Vm<'p> {
 fn result(r: Result<Value, String>) -> Value {
     let (i, v) = match r {
         Ok(v) => (0, v),
-        Err(e) => (1, Value::Str(Rc::new(e))),
+        Err(e) => (1, Value::Str(Text::from(e))),
     };
     Value::Variant(i, 0, std::iter::once(v).collect())
 }
@@ -819,7 +820,7 @@ fn to_int(v: &Value) -> i64 {
 }
 
 fn text(s: String) -> Value {
-    Value::Str(Rc::new(s))
+    Value::Str(Text::from(s))
 }
 
 fn raw(b: Vec<u8>) -> Value {
@@ -924,6 +925,25 @@ pub mod rt {
         }
     }
 
+    /// Writes `n` values after each other as one text, which replaces the first.
+    pub unsafe extern "C" fn interp(vm: &mut Vm, args: *mut Value, n: usize) {
+        let mut out = std::mem::take(&mut vm.scratch);
+        for v in std::slice::from_raw_parts_mut(args, n) {
+            match &*v {
+                Value::Str(s) => out.push_str(s),
+                Value::Int(i) => write_int(&mut out, *i),
+                v => show(vm.p, v, false, &mut out),
+            }
+            *v = Value::Unit;
+        }
+        args.write(Value::Str(Text::from(out.as_str())));
+        // The memory is used again, unless that would hold on to a lot of it.
+        if out.capacity() <= 1 << 16 {
+            out.clear();
+            vm.scratch = out;
+        }
+    }
+
     pub unsafe extern "C" fn drop(v: *mut Value) {
         *v = Value::Unit;
     }
@@ -987,15 +1007,26 @@ pub mod rt {
         super::compare(*op, a, b) as u8
     }
 
+    /// How many characters a text has.
+    pub extern "C" fn str_len(v: &Value) -> i64 {
+        let Value::Str(s) = v else { unreachable!("the checker saw a text") };
+        s.chars().count() as i64
+    }
+
+    pub extern "C" fn map_len(v: &Value) -> i64 {
+        let Value::Map(m) = v else { unreachable!("the checker saw a map") };
+        m.len() as i64
+    }
+
     pub extern "C" fn is_str(v: &Value, s: &String) -> u8 {
-        matches!(v, Value::Str(x) if **x == *s) as u8
+        matches!(v, Value::Str(x) if x.as_str() == s) as u8
     }
 
     /// Makes sure that nothing else shares this list or struct.
     pub extern "C" fn own(v: &mut Value) {
         match v {
             Value::List(l) => {
-                Rc::make_mut(l);
+                list_of(l);
             }
             Value::Struct(_, fields) => fields.own(),
             Value::Bytes(b) => {
@@ -1109,8 +1140,11 @@ pub mod rt {
         let v = v.take();
         match (op, &mut *old, &v) {
             // Growing in place keeps `text += ...` in a loop fast.
-            (BinOp::Add, Value::Str(a), Value::Str(b)) => Rc::make_mut(a).push_str(b),
-            (BinOp::Add, Value::List(a), Value::List(b)) => Rc::make_mut(a).extend(b.iter().cloned()),
+            (BinOp::Add, Value::Str(a), Value::Str(b)) => a.push_str(b),
+            (BinOp::Add, Value::List(a), Value::List(b)) => match Rc::get_mut(a) {
+                Some(a) => copy_items(a, b),
+                None => *a = Rc::new(joined(a, b)),
+            },
             (BinOp::Add, Value::Bytes(a), Value::Bytes(b)) => Rc::make_mut(a).extend_from_slice(b),
             (BinOp::Add, Value::Floats(a), Value::Floats(b)) => Rc::make_mut(a).extend_from_slice(b),
             (op, a, _) => {
@@ -1185,9 +1219,38 @@ fn out_of_range(i: i64, len: usize) -> String {
     format!("index {i} is out of range: the list has {len} item{s}")
 }
 
+/// Adds copies of all items of `from`, which has the same type.
+fn copy_items(to: &mut Vec<Value>, from: &[Value]) {
+    // If the first one is a number, all of them are, and then their bits can be copied at once.
+    if !matches!(from.first(), Some(Value::Int(_) | Value::Float(_) | Value::Bool(_))) {
+        return to.extend(from.iter().cloned());
+    }
+    debug_assert!(!from.iter().any(Value::has_pointer));
+    to.reserve(from.len());
+    unsafe {
+        std::ptr::copy_nonoverlapping(from.as_ptr(), to.as_mut_ptr().add(to.len()), from.len());
+        to.set_len(to.len() + from.len());
+    }
+}
+
+fn joined(a: &[Value], b: &[Value]) -> Vec<Value> {
+    let mut all = Vec::with_capacity(a.len() + b.len());
+    copy_items(&mut all, a);
+    copy_items(&mut all, b);
+    all
+}
+
+/// The items of a list, after making sure that nothing else shares them.
+fn list_of(l: &mut Rc<Vec<Value>>) -> &mut Vec<Value> {
+    if Rc::get_mut(l).is_none() {
+        *l = Rc::new(joined(l, &[]));
+    }
+    Rc::get_mut(l).expect("just made")
+}
+
 fn list_mut(v: &mut Value) -> &mut Vec<Value> {
     match v {
-        Value::List(l) => Rc::make_mut(l),
+        Value::List(l) => list_of(l),
         v => unreachable!("expected a list, got {v:?}"),
     }
 }
@@ -1236,8 +1299,8 @@ fn arith(op: BinOp, l: &Value, r: &Value, span: Span) -> Run<Value> {
             BinOp::Div => a / b,
             _ => a % b,
         }),
-        (Value::Str(a), Value::Str(b)) => Value::Str(Rc::new([a.as_str(), b.as_str()].concat())),
-        (Value::List(a), Value::List(b)) => Value::List(Rc::new(a.iter().chain(b.iter()).cloned().collect())),
+        (Value::Str(a), Value::Str(b)) => Value::Str(Text::from([a.as_str(), b.as_str()].concat())),
+        (Value::List(a), Value::List(b)) => Value::List(Rc::new(joined(a, b))),
         (Value::Bytes(a), Value::Bytes(b)) => raw([a.as_slice(), b].concat()),
         (Value::Floats(a), Value::Floats(b)) => Value::Floats(Rc::new([a.as_slice(), b].concat())),
         _ => unreachable!("can't calculate with {l:?} and {r:?}"),
@@ -1245,9 +1308,9 @@ fn arith(op: BinOp, l: &Value, r: &Value, span: Span) -> Run<Value> {
 }
 
 fn method(m: Method, recv: Value, args: &[Value], span: Span) -> Run<Value> {
-    let text = |s: String| Value::Str(Rc::new(s));
+    let text = |s: String| Value::Str(Text::from(s));
     let list = |v: Vec<Value>| Value::List(Rc::new(v));
-    let chars = |s: &str| list(s.chars().map(|c| text(c.to_string())).collect());
+    let chars = |s: &str| list(s.chars().map(|c| Value::Str((&*c.encode_utf8(&mut [0; 4])).into())).collect());
     let optional = |v: Option<Value>| v.map_or(Value::None, |v| Value::Some(Rc::new(v)));
     let checked = |v: Option<i64>| match v {
         Some(v) => Ok(Value::Int(v)),
@@ -1255,7 +1318,7 @@ fn method(m: Method, recv: Value, args: &[Value], span: Span) -> Run<Value> {
     };
     Ok(match (m, &recv, args) {
         (Method::StrLen, Value::Str(s), _) => Value::Int(s.chars().count() as i64),
-        (Method::StrTrim, Value::Str(s), _) => text(s.trim().to_string()),
+        (Method::StrTrim, Value::Str(s), _) => Value::Str(s.trim().into()),
         (Method::StrUpper, Value::Str(s), _) => text(s.to_uppercase()),
         (Method::StrLower, Value::Str(s), _) => text(s.to_lowercase()),
         (Method::StrContains, Value::Str(s), [Value::Str(a)]) => Value::Bool(s.contains(a.as_str())),
@@ -1263,7 +1326,7 @@ fn method(m: Method, recv: Value, args: &[Value], span: Span) -> Run<Value> {
         (Method::StrEndsWith, Value::Str(s), [Value::Str(a)]) => Value::Bool(s.ends_with(a.as_str())),
         (Method::StrSplit, Value::Str(s), [Value::Str(a)]) if a.is_empty() => chars(s),
         (Method::StrSplit, Value::Str(s), [Value::Str(a)]) => {
-            list(s.split(a.as_str()).map(|p| text(p.to_string())).collect())
+            list(s.split(a.as_str()).map(|p| Value::Str(p.into())).collect())
         }
         (Method::StrReplace, Value::Str(s), [Value::Str(a), Value::Str(b)]) => text(s.replace(a.as_str(), b)),
         (Method::StrChars, Value::Str(s), _) => chars(s),
@@ -1285,7 +1348,7 @@ fn method(m: Method, recv: Value, args: &[Value], span: Span) -> Run<Value> {
             }
             text(s.repeat(*n as usize))
         }
-        (Method::StrLines, Value::Str(s), _) => list(s.lines().map(|l| text(l.to_string())).collect()),
+        (Method::StrLines, Value::Str(s), _) => list(s.lines().map(|l| Value::Str(l.into())).collect()),
         (Method::ListMin, Value::List(l), _) => l
             .iter()
             .min_by(|a, b| total_order(a, b))
@@ -1310,7 +1373,7 @@ fn method(m: Method, recv: Value, args: &[Value], span: Span) -> Run<Value> {
         }
         (Method::ListReverse, Value::List(l), _) => list(l.iter().rev().cloned().collect()),
         (Method::ListSort, Value::List(l), _) => {
-            let mut l = (**l).clone();
+            let mut l = joined(l, &[]);
             l.sort_by(total_order);
             list(l)
         }
@@ -1318,14 +1381,14 @@ fn method(m: Method, recv: Value, args: &[Value], span: Span) -> Run<Value> {
             if *a < 0 || a > b || *b > l.len() as i64 {
                 return fail(span, format!("can't take {a} to {b} of a list with length {}", l.len()));
             }
-            list(l[*a as usize..*b as usize].to_vec())
+            list(joined(&l[*a as usize..*b as usize], &[]))
         }
         (Method::IntToHex, Value::Int(i), _) => text(format!("{i:x}")),
         (Method::StrToBytes, Value::Str(s), _) => raw(s.as_bytes().to_vec()),
         (Method::StrFromHex, Value::Str(s), _) => optional(bytes::from_hex(s).map(raw)),
         (Method::StrFromBase64, Value::Str(s), _) => optional(bytes::from_base64(s).map(raw)),
         (Method::BytesToText, Value::Bytes(b), _) => {
-            optional(std::str::from_utf8(b).ok().map(|s| text(s.to_string())))
+            optional(std::str::from_utf8(b).ok().map(|s| Value::Str(s.into())))
         }
         (Method::BytesToHex, Value::Bytes(b), _) => text(bytes::to_hex(b)),
         (Method::BytesToBase64, Value::Bytes(b), _) => text(bytes::to_base64(b)),

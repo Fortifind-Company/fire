@@ -185,6 +185,9 @@ impl Hash for Key {
 pub struct Map {
     items: IndexMap<Key, Value, foldhash::fast::RandomState>,
     order: RefCell<Order>,
+    /// Where the last key was found. Programs often use the same key again at once, to read a value
+    /// and then change it.
+    last: Cell<usize>,
 }
 
 /// Positions in `items`.
@@ -209,18 +212,45 @@ impl Map {
         self.items.iter()
     }
 
+    /// The position of the key that was found last, if this is the same one.
+    fn again(&self, k: &Key) -> Option<usize> {
+        let last = self.last.get();
+        let same = match (&self.items.get_index(last)?.0 .0, &k.0) {
+            (Value::Str(a), Value::Str(b)) => a.same_key(b),
+            (Value::Int(a), Value::Int(b)) => a == b,
+            _ => false,
+        };
+        same.then_some(last)
+    }
+
+    fn find(&self, k: &Key) -> Option<usize> {
+        if let Some(i) = self.again(k) {
+            return Some(i);
+        }
+        let found = self.items.get_index_of(k)?;
+        self.last.set(found);
+        Some(found)
+    }
+
     pub fn get(&self, k: &Key) -> Option<&Value> {
-        self.items.get(k)
+        self.items.get_index(self.find(k)?).map(|(_, v)| v)
     }
 
     pub fn get_mut(&mut self, k: &Key) -> Option<&mut Value> {
-        self.items.get_mut(k)
+        let i = self.find(k)?;
+        self.items.get_index_mut(i).map(|(_, v)| v)
     }
 
     /// The value of a key. A missing one is added, with unit as its value.
     pub fn place(&mut self, k: Key) -> &mut Value {
+        if let Some(i) = self.again(&k) {
+            return self.items.get_index_mut(i).expect("just found").1;
+        }
         match self.items.entry(k) {
-            Entry::Occupied(e) => e.into_mut(),
+            Entry::Occupied(e) => {
+                self.last.set(e.index());
+                e.into_mut()
+            }
             Entry::Vacant(e) => {
                 let order = self.order.get_mut();
                 // Sorting is quick when most of it is sorted already.
@@ -279,7 +309,7 @@ impl Map {
 
 impl FromIterator<(Key, Value)> for Map {
     fn from_iter<I: IntoIterator<Item = (Key, Value)>>(from: I) -> Map {
-        Map { items: from.into_iter().collect(), order: RefCell::default() }
+        Map { items: from.into_iter().collect(), ..Default::default() }
     }
 }
 

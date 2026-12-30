@@ -106,6 +106,8 @@ enum Val {
     Borrow(V, i32),
     /// Owned by the frame.
     Temp(usize),
+    /// The fields of a struct. Its type can also come as a `Borrow` or a `Temp`.
+    Flat([V; Flat::MOST], Flat),
     /// The code here is never reached.
     Never,
 }
@@ -113,6 +115,7 @@ enum Val {
 #[derive(Clone, Copy)]
 enum Slot {
     Var(Variable, Repr),
+    Flat([Variable; Flat::MOST], Flat),
     Memory,
     /// Holds unit.
     Nothing,
@@ -200,8 +203,26 @@ fn register(r: Repr) -> Option<Type> {
         Repr::Int => Some(I64),
         Repr::Float => Some(F64),
         Repr::Bool => Some(I8),
-        Repr::Unit | Repr::Boxed => None,
+        Repr::Unit | Repr::Flat(_) | Repr::Boxed => None,
     }
+}
+
+/// What one value with this representation is made of, when it isn't in memory.
+fn pieces(r: Repr) -> impl Iterator<Item = Repr> {
+    let len = if let Repr::Flat(f) = r { f.len } else { register(r).is_some() as usize };
+    (0..len).map(move |i| if let Repr::Flat(f) = r { f.field(i) } else { r })
+}
+
+fn registers(r: Repr) -> impl Iterator<Item = Type> {
+    pieces(r).map(|r| register(r).expect("a scalar"))
+}
+
+fn in_registers(r: Repr) -> bool {
+    registers(r).next().is_some()
+}
+
+fn field_offset(i: usize) -> i32 {
+    PARTS + (i as i64 * SIZE) as i32
 }
 
 /// The slots that are filled before the function starts.
@@ -245,7 +266,7 @@ fn quiet(n: &Node) -> bool {
 }
 
 /// How much code this function is, if it is so simple that its code can be used in place of a call:
-/// only numbers and bools, and nothing that jumps out of it.
+/// only numbers, bools and structs of them, and nothing that jumps out of it.
 fn simple(f: &Func) -> Option<usize> {
     fn all<'a>(f: &Func, ns: impl IntoIterator<Item = &'a Node>) -> Option<usize> {
         ns.into_iter().try_fold(1, |sum, n| Some(sum + size(f, n)?))
@@ -258,18 +279,22 @@ fn simple(f: &Func) -> Option<usize> {
             Kind::If(c, a, Some(b)) => all(f, [&**c, &**a, &**b]),
             Kind::Method(m, x, args) if !m.calls() => all(f, std::iter::once(&**x).chain(args)),
             Kind::CallFn(_, args) => all(f, args),
+            Kind::Struct(_, fields) => all(f, fields.iter().map(|(_, x)| x)),
+            Kind::Field(x, _) => all(f, [&**x]),
             // These have no value, but the one at the end of a block has.
             Kind::Let(_, x) => return all(f, [&**x]),
-            Kind::Assign(Place { root: Loc::Local(_), steps, .. }, _, x) if steps.is_empty() => {
+            Kind::Assign(Place { root: Loc::Local(_), steps, .. }, _, x)
+                if matches!(steps.as_slice(), [] | [Step::Field(_)]) =>
+            {
                 return all(f, [&**x]);
             }
             Kind::Block(ns, true) => all(f, ns),
             _ => None,
         };
-        inside.filter(|_| register(f.repr(n.ty)).is_some())
+        inside.filter(|_| in_registers(f.repr(n.ty)))
     }
-    let numbers = f.slots.iter().all(|t| register(f.repr(*t)).is_some());
-    if f.in_memory || !numbers || !f.captured.is_empty() || register(f.repr(f.ret)).is_none() {
+    let numbers = f.slots.iter().all(|t| in_registers(f.repr(*t)));
+    if f.in_memory || !numbers || !f.captured.is_empty() || !in_registers(f.repr(f.ret)) {
         return None;
     }
     size(f, &f.body)
@@ -284,9 +309,9 @@ impl<'p> Jit<'p> {
     fn signature(&self, f: &Func) -> Signature {
         let mut sig = Signature::new(CallConv::Tail);
         sig.params = vec![AbiParam::new(I64); 3];
-        sig.params.extend(filled(f).filter_map(|(_, r)| register(r)).map(AbiParam::new));
+        sig.params.extend(filled(f).flat_map(|(_, r)| registers(r)).map(AbiParam::new));
         sig.returns = vec![AbiParam::new(I8)];
-        sig.returns.extend(register(f.repr(f.ret)).map(AbiParam::new));
+        sig.returns.extend(registers(f.repr(f.ret)).map(AbiParam::new));
         sig
     }
 
@@ -309,20 +334,79 @@ impl<'p> Jit<'p> {
         let depth = b.ins().load(I64, FLAGS, vm, VM_DEPTH);
         let mut args = vec![vm, base, depth];
         for (i, r) in filled(f) {
-            if register(r).is_some() {
-                args.push(load_scalar(&mut b, r, base, (i as i64 * SIZE) as i32));
+            let offset = (i as i64 * SIZE) as i32;
+            if let Repr::Flat(flat) = r {
+                let fields = b.ins().load(I64, FLAGS, base, offset + PAYLOAD);
+                args.extend((0..flat.len).map(|i| load_scalar(&mut b, flat.field(i), fields, field_offset(i))));
+                let at = b.ins().iadd_imm_s(base, offset as i64);
+                self.helper(&mut b, rt::drop as *const u8, at, None);
+            } else if register(r).is_some() {
+                args.push(load_scalar(&mut b, r, base, offset));
             }
         }
         let callee = self.module.declare_func_in_func(id, b.func);
         let call = b.ins().call(callee, &args);
         let results = b.inst_results(call).to_vec();
-        if let Some(v) = results.get(1) {
-            let at = if f.in_memory { f.slots.len() } else { 0 };
-            store_scalar(&mut b, f.repr(f.ret), *v, base, (at as i64 * SIZE) as i32);
+        let at = if f.in_memory { f.slots.len() } else { 0 };
+        let at = (at as i64 * SIZE) as i32;
+        match f.repr(f.ret) {
+            Repr::Flat(flat) => {
+                // After a failure nothing may be left in the frame.
+                let (ok, end) = (b.create_block(), b.create_block());
+                b.ins().brif(results[0], end, &[], ok, &[]);
+                b.switch_to_block(ok);
+                let len = b.ins().iconst(I64, flat.len as i64);
+                let fields = self.helper(&mut b, rt::fields as *const u8, len, Some(I64)).expect("returns an address");
+                for (i, v) in results[1..].iter().enumerate() {
+                    store_scalar(&mut b, flat.field(i), *v, fields, field_offset(i));
+                }
+                let head = b.ins().iconst(I64, STRUCT | (flat.id as i64) << 32);
+                b.ins().store(FLAGS, head, base, at);
+                b.ins().store(FLAGS, fields, base, at + PAYLOAD);
+                b.ins().jump(end, &[]);
+                b.switch_to_block(end);
+            }
+            r if register(r).is_some() => store_scalar(&mut b, r, results[1], base, at),
+            _ => {}
         }
         b.ins().return_(&[results[0]]);
         b.seal_all_blocks();
         b.finalize(self.module.target_config());
+    }
+
+    /// Calls a function in `runtime::rt` with one argument.
+    fn helper(&mut self, b: &mut FunctionBuilder, f: *const u8, arg: V, ret: Option<Type>) -> Option<V> {
+        let mut sig = self.module.make_signature();
+        sig.params = vec![AbiParam::new(I64)];
+        sig.returns = ret.iter().map(|t| AbiParam::new(*t)).collect();
+        let sig = b.import_signature(sig);
+        let f = b.ins().iconst(I64, f as i64);
+        let call = b.ins().call_indirect(sig, f, &[arg]);
+        b.inst_results(call).first().copied()
+    }
+}
+
+/// A place for a variable.
+fn slot(b: &mut FunctionBuilder, r: Repr) -> Slot {
+    match r {
+        Repr::Boxed => Slot::Memory,
+        Repr::Unit => Slot::Nothing,
+        Repr::Flat(f) => {
+            let mut vars = [Variable::from_u32(0); Flat::MOST];
+            for (var, t) in vars.iter_mut().zip(registers(r)) {
+                *var = b.declare_var(t);
+            }
+            Slot::Flat(vars, f)
+        }
+        r => Slot::Var(b.declare_var(register(r).expect("a scalar")), r),
+    }
+}
+
+fn variables(s: &Slot) -> &[Variable] {
+    match s {
+        Slot::Var(var, _) => std::slice::from_ref(var),
+        Slot::Flat(vars, f) => &vars[..f.len],
+        Slot::Memory | Slot::Nothing => &[],
     }
 }
 
@@ -358,18 +442,12 @@ impl<'a, 'p> Gen<'a, 'p> {
         b.append_block_params_for_function_params(start);
         b.switch_to_block(start);
         let params = b.block_params(start).to_vec();
-        let slots: Vec<Slot> = (f.slots.iter())
-            .map(|t| match f.repr(*t) {
-                _ if f.in_memory => Slot::Memory,
-                Repr::Boxed => Slot::Memory,
-                Repr::Unit => Slot::Nothing,
-                r => Slot::Var(b.declare_var(register(r).expect("a scalar")), r),
-            })
-            .collect();
+        let slots: Vec<Slot> =
+            f.slots.iter().map(|t| if f.in_memory { Slot::Memory } else { slot(&mut b, f.repr(*t)) }).collect();
         let mut regs = params[3..].iter();
         for (i, _) in filled(f) {
-            if let Slot::Var(var, _) = slots[i] {
-                b.def_var(var, *regs.next().expect("one for each scalar"));
+            for var in variables(&slots[i]) {
+                b.def_var(*var, *regs.next().expect("one for each register"));
             }
         }
         let (fail, done) = (b.create_block(), b.create_block());
@@ -402,9 +480,8 @@ impl<'a, 'p> Gen<'a, 'p> {
         let f = self.f;
         let ret = f.repr(f.ret);
         let results: Vec<V> = match ret {
-            Repr::Unit => vec![],
             Repr::Boxed => vec![self.b.append_block_param(self.done, I64), self.b.append_block_param(self.done, I64)],
-            r => vec![self.b.append_block_param(self.done, register(r).expect("a scalar"))],
+            r => registers(r).map(|t| self.b.append_block_param(self.done, t)).collect(),
         };
         let v = self.eval(&f.body);
         self.leave(v);
@@ -433,9 +510,7 @@ impl<'a, 'p> Gen<'a, 'p> {
         let n = self.int(frame as i64);
         self.rt(rt::clear as *const u8, &[self.base, n], None);
         let mut out = vec![self.b.ins().iconst(I8, 1)];
-        if register(ret).is_some() {
-            out.push(self.scalar(Val::Never, ret));
-        }
+        out.extend(self.in_pieces(Val::Never, ret));
         self.b.ins().return_(&out);
         self.b.seal_all_blocks();
         let config = self.jit.module.target_config();
@@ -618,6 +693,14 @@ impl<'a, 'p> Gen<'a, 'p> {
             }
             Val::Tag(t) => (self.int(t), self.int(0)),
             Val::Never => (self.int(UNIT), self.int(0)),
+            Val::Flat(parts, f) => {
+                let len = self.int(f.len as i64);
+                let fields = self.rt(rt::fields as *const u8, &[len], Some(I64)).expect("returns an address");
+                for (i, v) in parts[..f.len].iter().enumerate() {
+                    store_scalar(&mut self.b, f.field(i), *v, fields, field_offset(i));
+                }
+                (self.int(STRUCT | (f.id as i64) << 32), fields)
+            }
             Val::Borrow(at, offset) => self.copy(at, offset),
             Val::Temp(t) => {
                 let offset = self.offset(t);
@@ -666,6 +749,35 @@ impl<'a, 'p> Gen<'a, 'p> {
                 Repr::Bool => self.b.ins().iconst(I8, 0),
                 _ => self.int(0),
             },
+            Val::Flat(..) => unreachable!("a struct isn't a scalar"),
+        }
+    }
+
+    /// The registers for this value. Only for values that can be in registers.
+    fn in_pieces(&mut self, v: Val, r: Repr) -> Vec<V> {
+        match (r, v) {
+            (Repr::Flat(f), Val::Flat(parts, _)) => parts[..f.len].to_vec(),
+            (Repr::Flat(_), Val::Never | Val::Tag(_)) => pieces(r).map(|r| self.scalar(v, r)).collect(),
+            (Repr::Flat(f), v) => {
+                let (at, offset) = self.place_of(v);
+                let fields = self.load(at, offset + PAYLOAD);
+                let parts = (0..f.len).map(|i| load_scalar(&mut self.b, f.field(i), fields, field_offset(i))).collect();
+                self.free(v);
+                parts
+            }
+            (Repr::Unit | Repr::Boxed, _) => vec![],
+            (r, v) => vec![self.scalar(v, r)],
+        }
+    }
+
+    fn of_pieces(r: Repr, from: &[V]) -> Val {
+        match r {
+            Repr::Flat(f) => {
+                let mut parts = [from[0]; Flat::MOST];
+                parts[..f.len].copy_from_slice(from);
+                Val::Flat(parts, f)
+            }
+            r => Self::of_scalar(r, from[0]),
         }
     }
 
@@ -681,7 +793,7 @@ impl<'a, 'p> Gen<'a, 'p> {
     /// Puts scalars in registers when the type is known to be one.
     fn fit(&mut self, v: Val, r: Repr) -> Val {
         match (r, v) {
-            (_, Val::Never) | (Repr::Boxed, _) => v,
+            (_, Val::Never) | (Repr::Boxed | Repr::Flat(_), _) => v,
             (Repr::Unit, _) => {
                 self.free(v);
                 Val::Tag(UNIT)
@@ -736,6 +848,10 @@ impl<'a, 'p> Gen<'a, 'p> {
                     let x = self.b.use_var(var);
                     Self::of_scalar(r, x)
                 }
+                Slot::Flat(vars, f) => {
+                    let parts: Vec<V> = vars[..f.len].iter().map(|var| self.b.use_var(*var)).collect();
+                    Self::of_pieces(Repr::Flat(f), &parts)
+                }
                 Slot::Memory => Val::Borrow(self.base, (i as i64 * SIZE) as i32),
                 Slot::Nothing => Val::Tag(UNIT),
             },
@@ -747,6 +863,12 @@ impl<'a, 'p> Gen<'a, 'p> {
             Slot::Var(var, r) => {
                 let x = self.scalar(v, r);
                 self.b.def_var(var, x);
+            }
+            Slot::Flat(vars, f) => {
+                let parts = self.in_pieces(v, Repr::Flat(f));
+                for (var, x) in vars.iter().zip(parts) {
+                    self.b.def_var(*var, x);
+                }
             }
             Slot::Memory => {
                 let pair = self.take(v);
@@ -773,8 +895,8 @@ impl<'a, 'p> Gen<'a, 'p> {
                 self.jump(join, &[]);
             }
             r => {
-                let x = self.scalar(v, r);
-                self.jump(join, &[x]);
+                let parts = self.in_pieces(v, r);
+                self.jump(join, &parts);
             }
         }
         self.tmp = tmp;
@@ -782,7 +904,7 @@ impl<'a, 'p> Gen<'a, 'p> {
 
     fn join_block(&mut self, r: Repr) -> ir::Block {
         let join = self.b.create_block();
-        if let Some(t) = register(r) {
+        for t in registers(r) {
             self.b.append_block_param(join, t);
         }
         join
@@ -796,7 +918,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 self.set_tmp(self.tmp + 1);
                 Val::Temp(self.tmp - 1)
             }
-            r => Self::of_scalar(r, self.b.block_params(join)[0]),
+            r => Self::of_pieces(r, self.b.block_params(join)),
         }
     }
 
@@ -833,7 +955,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 let (a, b) = self.take(v);
                 vec![a, b]
             }
-            r => vec![self.scalar(v, r)],
+            r => self.in_pieces(v, r),
         };
         self.unwind(0, 0);
         self.jump(self.done, &args);
@@ -906,7 +1028,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                     self.to_temp(v);
                 }
                 Repr::Unit => self.free(v),
-                r => regs.push(self.scalar(v, r)),
+                r => regs.extend(self.in_pieces(v, r)),
             }
             self.set_tmp(first + i + 1);
         }
@@ -919,17 +1041,11 @@ impl<'a, 'p> Gen<'a, 'p> {
         let mut regs = Vec::with_capacity(args.len());
         for (i, x) in args.iter().enumerate() {
             let v = self.eval(x);
-            regs.push(self.scalar(v, callee.repr(callee.slots[i])));
+            regs.extend(self.in_pieces(v, callee.repr(callee.slots[i])));
         }
-        let slot = |g: &mut Self, t: &TypeId| {
-            let r = callee.repr(*t);
-            Slot::Var(g.b.declare_var(register(r).expect("a scalar")), r)
-        };
-        let slots: Vec<Slot> = callee.slots.iter().map(|t| slot(self, t)).collect();
-        for (s, x) in slots.iter().zip(regs) {
-            if let Slot::Var(var, _) = s {
-                self.b.def_var(*var, x);
-            }
+        let slots: Vec<Slot> = callee.slots.iter().map(|t| slot(&mut self.b, callee.repr(*t))).collect();
+        for (var, x) in slots.iter().flat_map(variables).zip(regs) {
+            self.b.def_var(*var, x);
         }
         let (bad, ok) = (self.b.create_block(), self.b.create_block());
         self.b.set_cold_block(bad);
@@ -939,7 +1055,7 @@ impl<'a, 'p> Gen<'a, 'p> {
         self.inline.push(callee);
         let v = self.eval(&callee.body);
         let ret = callee.repr(callee.ret);
-        let x = self.scalar(v, ret);
+        let parts = self.in_pieces(v, ret);
         self.inline.pop();
         self.fails.pop();
         self.slots = outer_slots;
@@ -952,7 +1068,7 @@ impl<'a, 'p> Gen<'a, 'p> {
         self.rt(rt::trace as *const u8, &args, None);
         self.jump(self.fail_block(), &[]);
         self.b.switch_to_block(ok);
-        Self::of_scalar(ret, x)
+        Self::of_pieces(ret, &parts)
     }
 
     /// Fails when there are too many calls, or no room for a frame after `first` temporaries.
@@ -990,7 +1106,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 self.set_tmp(first + 1);
                 Val::Temp(first)
             }
-            r => Self::of_scalar(r, results[1]),
+            r => Self::of_pieces(r, &results[1..]),
         }
     }
 
@@ -1067,6 +1183,24 @@ impl<'a, 'p> Gen<'a, 'p> {
                     _ => FloatCC::GreaterThanOrEqual,
                 };
                 return self.b.ins().fcmp(cc, x, y);
+            }
+            (Val::Flat(_, f), _) | (_, Val::Flat(_, f)) if matches!(op, BinOp::Eq | BinOp::Ne) => {
+                // Later uses see the fields too. The last value goes first, like everywhere.
+                for v in [&mut *b, &mut *a] {
+                    let parts = self.in_pieces(*v, Repr::Flat(f));
+                    *v = Self::of_pieces(Repr::Flat(f), &parts);
+                }
+                let (Val::Flat(xs, _), Val::Flat(ys, _)) = (*a, *b) else { unreachable!("just made") };
+                let mut same = self.b.ins().iconst(I8, 1);
+                for i in 0..f.len {
+                    let c = if f.field(i) == Repr::Float {
+                        self.b.ins().fcmp(FloatCC::Equal, xs[i], ys[i])
+                    } else {
+                        self.b.ins().icmp(IntCC::Equal, xs[i], ys[i])
+                    };
+                    same = self.b.ins().band(same, c);
+                }
+                return if *op == BinOp::Eq { same } else { self.b.ins().bxor_imm_u(same, 1) };
             }
             _ => {}
         }
@@ -1385,7 +1519,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             (at, offset) = match s {
                 Stepped::Field(i) => {
                     let fields = self.own(at, offset);
-                    (fields, PARTS + (*i as i64 * SIZE) as i32)
+                    (fields, field_offset(*i))
                 }
                 Stepped::Index(i, n) => {
                     let list = self.own(at, offset);
@@ -1426,12 +1560,30 @@ impl<'a, 'p> Gen<'a, 'p> {
                 let v = self.eval(x);
                 return self.free(v);
             }
+            if let Slot::Flat(vars, f) = self.slots[i] {
+                let v = self.eval(x);
+                let Some(Step::Field(field)) = place.steps.first() else { return self.set_slot(i, v) };
+                let (var, r) = (vars[*field], f.field(*field));
+                let mut v = self.scalar(v, r);
+                if let Some(op) = op {
+                    let old = self.b.use_var(var);
+                    v = self.arith(op, n, r, old, v, by);
+                }
+                return self.b.def_var(var, v);
+            }
         }
         // Indexes are worked out before the value, in reading order.
         let steps = self.steps(place);
         let v = self.eval(x);
         // The place can be inside what `v` borrows from.
-        let v = if let Val::Borrow(..) = v { Val::Temp(self.to_temp(v)) } else { v };
+        let v = match v {
+            Val::Borrow(..) if in_registers(r) => {
+                let parts = self.in_pieces(v, r);
+                Self::of_pieces(r, &parts)
+            }
+            Val::Borrow(..) => Val::Temp(self.to_temp(v)),
+            v => v,
+        };
         if let Some(Stepped::Item(p, ..)) = steps.last() {
             let mut v = self.scalar(v, r);
             let (at, _) = self.walk(place, &steps, false);
@@ -1461,14 +1613,43 @@ impl<'a, 'p> Gen<'a, 'p> {
             }
             None => {
                 let (at, offset) = self.walk(place, &steps, true);
-                let pair = self.take(v);
-                if r == Repr::Boxed {
-                    self.drop_at(at, offset);
+                if let Val::Flat(parts, f) = v {
+                    self.put_fields(at, offset, parts, f);
+                } else {
+                    let pair = self.take(v);
+                    if !matches!(r, Repr::Int | Repr::Float | Repr::Bool) {
+                        self.drop_at(at, offset);
+                    }
+                    self.put(at, offset, pair);
                 }
-                self.put(at, offset, pair);
             }
         }
         self.tmp = tmp;
+    }
+
+    /// Puts a struct in a place, which has another one or is new. The memory of a struct that
+    /// nothing else uses is used again.
+    fn put_fields(&mut self, at: V, offset: i32, parts: [V; Flat::MOST], f: Flat) {
+        let (there, reuse, new, end) =
+            (self.b.create_block(), self.b.create_block(), self.b.create_block(), self.b.create_block());
+        let c = self.has_tag(at, offset, STRUCT);
+        self.branch(c, there, new);
+        self.b.switch_to_block(there);
+        let fields = self.load(at, offset + PAYLOAD);
+        let count = self.load(fields, 0);
+        let c = self.b.ins().icmp_imm_u(IntCC::Equal, count, 1);
+        self.branch(c, reuse, new);
+        self.b.switch_to_block(reuse);
+        for (i, v) in parts[..f.len].iter().enumerate() {
+            store_scalar(&mut self.b, f.field(i), *v, fields, field_offset(i));
+        }
+        self.jump(end, &[]);
+        self.b.switch_to_block(new);
+        let pair = self.take(Val::Flat(parts, f));
+        self.drop_at(at, offset);
+        self.put(at, offset, pair);
+        self.jump(end, &[]);
+        self.b.switch_to_block(end);
     }
 
     fn push(&mut self, place: &'p Place, x: &'p Node) {
@@ -1558,7 +1739,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 }
                 let parts = self.load(at, offset + PAYLOAD);
                 for (i, p) in ps.iter().enumerate() {
-                    self.pattern(p, Val::Borrow(parts, PARTS + (i as i64 * SIZE) as i32), no);
+                    self.pattern(p, Val::Borrow(parts, field_offset(i)), no);
                 }
             }
         }
@@ -1635,8 +1816,27 @@ impl<'a, 'p> Gen<'a, 'p> {
                 }
                 Val::Temp(tmp)
             }
-            Kind::List(xs) | Kind::Interp(xs) => self.op_with(n, xs),
+            Kind::List(xs) => self.op_with(n, xs),
+            Kind::Interp(xs) => {
+                for x in xs {
+                    let v = self.eval(x);
+                    self.to_temp(v);
+                }
+                let args = [self.vm, self.temp_address(tmp), self.int(xs.len() as i64)];
+                self.rt(rt::interp as *const u8, &args, None);
+                self.set_tmp(tmp + 1);
+                Val::Temp(tmp)
+            }
             Kind::Map(xs) => self.op_with(n, xs.iter().flat_map(|(k, v)| [k, v])),
+            Kind::Struct(_, fields) if matches!(r, Repr::Flat(_)) => {
+                let mut parts = vec![None; fields.len()];
+                for (i, x) in fields {
+                    let v = self.eval(x);
+                    parts[*i] = Some(self.scalar(v, self.f.repr(x.ty)));
+                }
+                let parts: Vec<V> = parts.into_iter().map(|x| x.expect("every field has a value")).collect();
+                Self::of_pieces(r, &parts)
+            }
             Kind::Struct(id, fields) => {
                 let head = STRUCT | (*id as i64) << 32;
                 self.make(head, fields.len(), fields.iter().map(|(i, x)| (*i, x)))
@@ -1723,7 +1923,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 let v = self.eval(x);
                 // What patterns look at. Scalars stay in registers.
                 let (whole, look) = match v {
-                    Val::Int(_) | Val::Float(_) | Val::Bool(_) | Val::Borrow(..) | Val::Never => (v, v),
+                    Val::Int(_) | Val::Float(_) | Val::Bool(_) | Val::Flat(..) | Val::Borrow(..) | Val::Never => (v, v),
                     v => {
                         let t = self.to_temp(v);
                         (Val::Temp(t), Val::Borrow(self.base, self.offset(t)))
@@ -1779,9 +1979,12 @@ impl<'a, 'p> Gen<'a, 'p> {
             }
             Kind::Field(x, i) => {
                 let v = self.eval(x);
+                if let Val::Flat(parts, f) = v {
+                    return Self::of_scalar(f.field(*i), parts[*i]);
+                }
                 let (at, offset) = self.place_of(v);
                 let fields = self.load(at, offset + PAYLOAD);
-                self.part(v, fields, PARTS + (*i as i64 * SIZE) as i32, r)
+                self.part(v, fields, field_offset(*i), r)
             }
             Kind::Index(x, i) => self.index(n, x, i, Whole::List),
             Kind::Key(x, i) => self.index(n, x, i, Whole::Map),
@@ -1932,7 +2135,7 @@ impl<'a, 'p> Gen<'a, 'p> {
         let whole = self.rt(rt::fields as *const u8, &[n], Some(I64)).expect("returns an address");
         for (i, v) in values {
             let pair = self.take(v);
-            self.put(whole, PARTS + (i as i64 * SIZE) as i32, pair);
+            self.put(whole, field_offset(i), pair);
         }
         self.set_tmp(tmp + 1);
         let head = self.int(head);
@@ -2001,20 +2204,18 @@ impl<'a, 'p> Gen<'a, 'p> {
         let list = self.to_temp(v);
         let out = tmp + 1;
         let param = |i: usize| f.repr(f.slots[i]);
-        // The total of a `fold`, in a register if it fits there.
+        // The total of a `fold`, in registers if it fits there.
         let mut total = None;
         if m == Method::ListFold {
             let v = self.eval(&args[0]);
-            match register(param(0)) {
-                Some(t) => {
-                    let var = self.b.declare_var(t);
-                    let x = self.scalar(v, param(0));
-                    self.b.def_var(var, x);
-                    total = Some(var);
+            if in_registers(param(0)) {
+                let vars: Vec<Variable> = registers(param(0)).map(|t| self.b.declare_var(t)).collect();
+                for (var, x) in vars.iter().zip(self.in_pieces(v, param(0))) {
+                    self.b.def_var(*var, x);
                 }
-                None => {
-                    self.to_temp(v);
-                }
+                total = Some(vars);
+            } else {
+                self.to_temp(v);
             }
         }
         self.set_tmp(out + 1);
@@ -2071,10 +2272,10 @@ impl<'a, 'p> Gen<'a, 'p> {
         let item = self.b.ins().iadd(data, offset);
         let mut given = Vec::new();
         if m == Method::ListFold {
-            given.push((0, match total {
-                Some(var) => {
-                    let x = self.b.use_var(var);
-                    Self::of_scalar(param(0), x)
+            given.push((0, match &total {
+                Some(vars) => {
+                    let parts: Vec<V> = vars.iter().map(|var| self.b.use_var(*var)).collect();
+                    Self::of_pieces(param(0), &parts)
                 }
                 None => Val::Temp(out),
             }));
@@ -2090,7 +2291,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                     self.put(self.base, self.offset(first + slot), pair);
                     self.max_tmp = self.max_tmp.max(first + slot + 1);
                 }
-                r => regs.push(self.scalar(v, r)),
+                r => regs.extend(self.in_pieces(v, r)),
             }
         }
         self.set_tmp(first);
@@ -2108,10 +2309,11 @@ impl<'a, 'p> Gen<'a, 'p> {
                 self.jump(next, &[]);
             }
             Method::ListFold => {
-                match total {
-                    Some(var) => {
-                        let x = self.scalar(v, param(0));
-                        self.b.def_var(var, x);
+                match &total {
+                    Some(vars) => {
+                        for (var, x) in vars.iter().zip(self.in_pieces(v, param(0))) {
+                            self.b.def_var(*var, x);
+                        }
                     }
                     None => {
                         let pair = self.take(v);
@@ -2161,9 +2363,9 @@ impl<'a, 'p> Gen<'a, 'p> {
         }
         let result = match (m, total) {
             (Method::ListAny | Method::ListAll, _) => Val::Bool(answer),
-            (_, Some(var)) => {
-                let x = self.b.use_var(var);
-                Self::of_scalar(param(0), x)
+            (_, Some(vars)) => {
+                let parts: Vec<V> = vars.iter().map(|var| self.b.use_var(*var)).collect();
+                Self::of_pieces(param(0), &parts)
             }
             _ => Val::Temp(out),
         };
@@ -2192,6 +2394,27 @@ impl<'a, 'p> Gen<'a, 'p> {
                 let len = self.load(list, self.layout.len);
                 self.free(v);
                 Val::Int(len)
+            }
+            Method::StrLen | Method::MapLen => {
+                let v = self.eval(x);
+                let (at, offset) = self.place_of(v);
+                let f = if m == Method::StrLen { rt::str_len as *const u8 } else { rt::map_len as *const u8 };
+                let at = self.address(at, offset);
+                let len = self.rt(f, &[at], Some(I64)).expect("returns a number");
+                self.free(v);
+                Val::Int(len)
+            }
+            Method::MapHas => {
+                let tmp = self.tmp;
+                let (map, key) = self.both(x, &args[0]);
+                let place = self.place_of(map);
+                let (found, _) = self.find(place, key);
+                let c = self.b.ins().icmp_imm_u(IntCC::NotEqual, found, 0);
+                for t in tmp..self.tmp {
+                    self.drop_at(self.base, self.offset(t));
+                }
+                self.tmp = tmp;
+                Val::Bool(c)
             }
             Method::OptIsSome | Method::OptIsNone => {
                 let tmp = self.tmp;
