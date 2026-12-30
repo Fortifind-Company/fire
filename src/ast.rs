@@ -1,0 +1,223 @@
+//! The syntax tree the parser builds.
+
+use crate::diag::Span;
+
+#[derive(Debug, Clone)]
+pub struct Name {
+    pub text: String,
+    pub span: Span,
+    /// Set on declarations that only their own file can use.
+    pub private: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct TypeExpr {
+    pub kind: TypeKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum TypeKind {
+    /// A name with any type arguments, like `Stack<int>`.
+    Name(String, Vec<TypeExpr>),
+    Map(Box<TypeExpr>, Box<TypeExpr>),
+    Fn(Vec<TypeExpr>, Option<Box<TypeExpr>>),
+    List(Box<TypeExpr>),
+    Opt(Box<TypeExpr>),
+    Unit,
+}
+
+#[derive(Debug, Clone)]
+pub struct Param {
+    pub name: Name,
+    pub ty: TypeExpr,
+}
+
+#[derive(Debug, Clone)]
+pub struct FnSigAst {
+    pub name: Name,
+    pub tparams: Vec<Name>,
+    /// The limit of each type parameter, like `Ord` in `<T: Ord>`.
+    pub limits: Vec<Option<Name>>,
+    pub params: Vec<Param>,
+    pub ret: Option<TypeExpr>,
+    pub needs: Vec<Name>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FnDecl {
+    pub sig: FnSigAst,
+    pub body: Block,
+}
+
+#[derive(Debug, Clone)]
+pub struct LayerDecl {
+    pub name: Name,
+    pub params: Vec<Param>,
+    pub service: Name,
+    pub needs: Vec<Name>,
+    pub state: Vec<LetStmt>,
+    pub methods: Vec<FnDecl>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Item {
+    Fn(FnDecl),
+    Struct { name: Name, tparams: Vec<Name>, fields: Vec<Param> },
+    Enum { name: Name, tparams: Vec<Name>, variants: Vec<(Name, Vec<TypeExpr>)> },
+    Service { name: Name, methods: Vec<FnSigAst> },
+    Layer(LayerDecl),
+    /// Replaced by the file's items before checking.
+    Import { path: String, span: Span },
+    /// With parameters, the test runs many times with made-up values.
+    Test { name: String, span: Span, params: Vec<Param>, body: Block },
+}
+
+impl Item {
+    pub fn name_mut(&mut self) -> Option<&mut Name> {
+        match self {
+            Item::Fn(f) => Some(&mut f.sig.name),
+            Item::Layer(l) => Some(&mut l.name),
+            Item::Struct { name, .. } | Item::Enum { name, .. } | Item::Service { name, .. } => Some(name),
+            Item::Import { .. } | Item::Test { .. } => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    /// The last statement ended with `;`, so the block has no value.
+    pub closed: bool,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct LetStmt {
+    pub name: Name,
+    pub mutable: bool,
+    pub ty: Option<TypeExpr>,
+    pub value: Expr,
+}
+
+#[derive(Debug, Clone)]
+pub enum Stmt {
+    Let(LetStmt),
+    /// `op` is set for `+=` and friends.
+    Assign { target: Expr, op: Option<BinOp>, value: Expr, span: Span },
+    While { cond: Expr, body: Block },
+    /// `second` is set in `for key, value in map` and `for index, item in list`.
+    For { var: Name, second: Option<Name>, iter: Iter, body: Block },
+    Assert { cond: Expr, span: Span },
+    Expr(Expr),
+}
+
+#[derive(Debug, Clone)]
+pub enum Iter {
+    Range { low: Expr, high: Expr, inclusive: bool },
+    List(Expr),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+    Coalesce,
+}
+
+impl BinOp {
+    pub fn text(self) -> &'static str {
+        match self {
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            BinOp::Mul => "*",
+            BinOp::Div => "/",
+            BinOp::Rem => "%",
+            BinOp::Eq => "==",
+            BinOp::Ne => "!=",
+            BinOp::Lt => "<",
+            BinOp::Le => "<=",
+            BinOp::Gt => ">",
+            BinOp::Ge => ">=",
+            BinOp::And => "&&",
+            BinOp::Or => "||",
+            BinOp::Coalesce => "??",
+        }
+    }
+    pub fn is_comparison(self) -> bool {
+        matches!(self, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum StrPiece {
+    Lit(String),
+    Expr(Expr),
+}
+
+#[derive(Debug, Clone)]
+pub enum ExprKind {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Str(Vec<StrPiece>),
+    Unit,
+    None,
+    Name(String),
+    /// `.Circle`, whose enum comes from the context.
+    DotVariant(Name),
+    List(Vec<Expr>),
+    Map(Vec<(Expr, Expr)>),
+    Lambda(Vec<(Name, Option<TypeExpr>)>, Box<Expr>),
+    StructLit(Name, Vec<(Name, Expr)>),
+    Field(Box<Expr>, Name),
+    Index(Box<Expr>, Box<Expr>),
+    Call(Box<Expr>, Vec<Expr>),
+    Not(Box<Expr>),
+    Neg(Box<Expr>),
+    Binary(BinOp, Box<Expr>, Box<Expr>),
+    Try(Box<Expr>),
+    If(Box<Expr>, Block, Option<Box<Expr>>),
+    Match(Box<Expr>, Vec<(Pattern, Expr)>),
+    Block(Block),
+    Provide(Vec<(Name, Vec<Expr>)>, Block),
+    Return(Option<Box<Expr>>),
+    Break,
+    Continue,
+}
+
+#[derive(Debug, Clone)]
+pub struct Pattern {
+    pub kind: PatternKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum PatternKind {
+    Wild,
+    Bind(String),
+    Int(i64),
+    Str(String),
+    Bool(bool),
+    None,
+    Some(Box<Pattern>),
+    /// `Shape.Circle(r)` or `.Circle(r)`.
+    Variant(Option<Name>, Name, Vec<Pattern>),
+}

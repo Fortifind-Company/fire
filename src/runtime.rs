@@ -1,0 +1,1174 @@
+//! What machine code needs while it runs: values, services, and helpers for everything that is
+//! more than a few instructions. The checker guarantees the types, so a wrong one is a bug in Fire.
+
+use crate::ast::BinOp;
+use crate::check::REAL_SERVICES;
+use crate::diag::{Diag, Span};
+use crate::ir::*;
+use crate::web::{self, Request, Response};
+use crate::json;
+use crate::values::{Fields, Key, Map};
+use std::alloc::Layout;
+use std::cell::UnsafeCell;
+use std::cmp::Ordering;
+use std::io::{BufRead, IsTerminal, Write};
+use std::rc::Rc;
+
+/// Values are copied on assignment. Lists and structs share memory until one copy changes.
+///
+/// Machine code reads and writes these directly, so `jit.rs` depends on this layout: `repr(u8)`
+/// puts the tag first, the numbers and pointers at byte 8 and a variant's index at byte 2.
+/// Everything from `Str` on is a pointer to a counted allocation.
+#[derive(Clone, Debug)]
+#[repr(u8)]
+pub enum Value {
+    Int(i64) = 0,
+    Float(f64) = 1,
+    Bool(bool) = 2,
+    Unit = 3,
+    None = 4,
+    Str(Rc<String>) = 5,
+    Some(Rc<Value>) = 6,
+    List(Rc<Vec<Value>>) = 7,
+    Map(Rc<Map>) = 8,
+    Fn(Rc<Closure>) = 9,
+    Struct(u32, Fields) = 10,
+    /// The variant's index, then the enum.
+    Variant(u16, u32, Fields) = 11,
+}
+
+impl Value {
+    fn has_pointer(&self) -> bool {
+        !matches!(self, Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Unit | Value::None)
+    }
+
+    fn take(&mut self) -> Value {
+        std::mem::replace(self, Value::Unit)
+    }
+}
+
+/// A function value with its copied variables and the services it can use.
+pub struct Closure {
+    func: Rc<Func>,
+    captured: Vec<(usize, Value)>,
+    env: Env,
+}
+
+impl std::fmt::Debug for Closure {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("<function>")
+    }
+}
+
+impl Value {
+    /// Whether a function value is anywhere inside this value.
+    pub fn has_fn(&self) -> bool {
+        match self {
+            Value::Fn(_) => true,
+            Value::Some(v) => v.has_fn(),
+            Value::List(vs) => vs.iter().any(Value::has_fn),
+            Value::Struct(_, vs) | Value::Variant(_, _, vs) => vs.iter().any(Value::has_fn),
+            Value::Map(m) => m.iter().any(|(k, v)| k.0.has_fn() || v.has_fn()),
+            _ => false,
+        }
+    }
+}
+
+impl PartialEq for Value {
+    fn eq(&self, other: &Value) -> bool {
+        use Value::*;
+        match (self, other) {
+            (Int(a), Int(b)) => a == b,
+            (Float(a), Float(b)) => a == b,
+            (Bool(a), Bool(b)) => a == b,
+            (Str(a), Str(b)) => a == b,
+            (Unit, Unit) | (None, None) => true,
+            (Some(a), Some(b)) => a == b,
+            (List(a), List(b)) => a == b,
+            (Struct(_, a), Struct(_, b)) => **a == **b,
+            (Variant(i, _, a), Variant(j, _, b)) => i == j && **a == **b,
+            (Map(a), Map(b)) => a == b,
+            (Fn(a), Fn(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+pub struct RunError {
+    pub diag: Diag,
+    /// Calls that led here, innermost first.
+    pub trace: Vec<(String, Span)>,
+}
+
+type Run<T> = Result<T, Box<RunError>>;
+
+fn fail<T>(span: Span, msg: impl Into<String>) -> Run<T> {
+    Err(Box::new(RunError { diag: Diag::new(span, msg), trace: vec![] }))
+}
+
+/// A layer in use, with its own variables.
+struct Instance {
+    /// `None` for the real services of `fire run`.
+    layer: Option<usize>,
+    /// Has room for every variable from the start, so pointers into it stay valid.
+    state: UnsafeCell<Vec<Value>>,
+    env: Env,
+}
+
+/// The provider of each service, by service number.
+type Env = Rc<Vec<Option<Rc<Instance>>>>;
+
+pub const MAX_CALLS: u64 = 10_000;
+const MAX_TRACE: usize = 8;
+/// Values that fit in all frames together.
+const REGION: usize = 1 << 22;
+/// The largest frame. Calls stop this far from the end, so frames need no check of their own.
+pub const MAX_FRAME: usize = 1 << 16;
+
+/// The state of a running program. Machine code uses the first three fields.
+///
+/// Frames live in one block of memory. Every value above the frames in use is one without a
+/// pointer, so a new frame can be used without preparing it.
+#[repr(C)]
+pub struct Vm<'p> {
+    pub depth: u64,
+    /// Where the next frame can start.
+    pub top: *mut Value,
+    /// Frames can't start after this.
+    pub limit: *mut Value,
+    region: *mut Value,
+    p: &'p Program,
+    env: Env,
+    /// Environments to go back to at the end of each `provide`.
+    outer_envs: Vec<Env>,
+    current: Option<Rc<Instance>>,
+    /// Set when a call reports failure.
+    error: Option<Box<RunError>>,
+    random: u64,
+    out: std::io::BufWriter<std::io::Stdout>,
+    flush_lines: bool,
+    /// What `Env.args` returns.
+    pub args: Vec<String>,
+    /// Drops everything the program writes.
+    pub quiet: bool,
+    /// Shows an error that doesn't end the program.
+    pub report: Option<&'p dyn Fn(&RunError)>,
+    /// Set at the first request to a website.
+    agent: Option<ureq::Agent>,
+}
+
+fn region_layout() -> Layout {
+    Layout::array::<Value>(REGION).expect("a fixed size")
+}
+
+impl Drop for Vm<'_> {
+    fn drop(&mut self) {
+        // No frames are in use, so there is nothing to drop inside.
+        if cfg!(debug_assertions) {
+            let start = unsafe { std::slice::from_raw_parts(self.region, 20_000) };
+            assert!(!start.iter().any(|v| v.has_pointer()), "a frame wasn't cleaned up");
+        }
+        unsafe { std::alloc::dealloc(self.region.cast(), region_layout()) }
+    }
+}
+
+impl<'p> Vm<'p> {
+    /// `real` connects the built-in services to the computer. Tests leave it off.
+    /// The program must be compiled already.
+    pub fn new(p: &'p Program, real: bool) -> Vm<'p> {
+        let empty: Env = Rc::new(vec![]);
+        let env = (0..p.services)
+            .map(|i| {
+                (real && i < REAL_SERVICES)
+                    .then(|| Rc::new(Instance { layer: None, state: UnsafeCell::default(), env: empty.clone() }))
+            })
+            .collect();
+        let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        // Zeroed memory is a row of `Value::Int(0)`.
+        let region: *mut Value = unsafe { std::alloc::alloc_zeroed(region_layout()) }.cast();
+        if region.is_null() {
+            std::alloc::handle_alloc_error(region_layout());
+        }
+        Vm {
+            depth: 0,
+            top: region,
+            limit: unsafe { region.add(REGION - MAX_FRAME) },
+            region,
+            p,
+            env: Rc::new(env),
+            outer_envs: vec![],
+            current: None,
+            error: None,
+            random: time.map_or(1, |t| t.as_nanos() as u64) | 1,
+            out: std::io::BufWriter::new(std::io::stdout()),
+            flush_lines: std::io::stdout().is_terminal(),
+            args: vec![],
+            quiet: false,
+            report: None,
+            agent: None,
+        }
+    }
+
+    pub fn flush(&mut self) {
+        let _ = self.out.flush();
+    }
+
+    pub fn run(&mut self, f: &Func, args: &[Value]) -> Run<Value> {
+        let r = self.enter(f, &mut args.to_vec(), &[]);
+        self.flush();
+        r
+    }
+
+    /// Runs REPL code. `vars` are the variables before it, and those after it when it succeeds.
+    pub fn run_repl(&mut self, f: &Func, vars: &mut Vec<Value>) -> Run<Value> {
+        let base = self.top;
+        for (i, v) in vars.iter().enumerate() {
+            unsafe { base.add(i).write(v.clone()) };
+        }
+        let ok = self.jump(f, base);
+        self.flush();
+        if !ok {
+            return Err(self.error.take().expect("set on failure"));
+        }
+        let mut take = |i| unsafe { (*base.add(i)).take() };
+        *vars = (0..f.slots.len()).map(&mut take).collect();
+        Ok(take(f.slots.len()))
+    }
+
+    // ---- calls ----
+
+    /// Runs the machine code of `f` with its frame at `base`.
+    fn jump(&mut self, f: &Func, base: *mut Value) -> bool {
+        let entry = f.entry.get();
+        assert!(!entry.is_null(), "`{}` isn't compiled", f.name);
+        // `jit.rs` gives every entry this signature.
+        let entry: extern "C" fn(*mut Vm, *mut Value) -> u8 = unsafe { std::mem::transmute(entry) };
+        // Machine code changes `depth` before it calls helpers.
+        let depth = self.depth;
+        self.depth += 1;
+        let status = entry((self as *mut Vm<'p>).cast(), base);
+        self.depth = depth;
+        self.top = base;
+        status == 0
+    }
+
+    fn enter(&mut self, f: &Func, args: &mut [Value], captured: &[(usize, Value)]) -> Run<Value> {
+        let base = self.top;
+        for (i, a) in args.iter_mut().enumerate() {
+            unsafe { base.add(i).write(a.take()) };
+        }
+        for (slot, v) in captured {
+            unsafe { base.add(*slot).write(v.clone()) };
+        }
+        match self.jump(f, base) {
+            true => Ok(unsafe { (*base).take() }),
+            false => Err(self.error.take().expect("set on failure")),
+        }
+    }
+
+    fn call(&mut self, f: &Func, args: &mut [Value], captured: &[(usize, Value)], span: Span) -> Run<Value> {
+        if self.depth >= MAX_CALLS || self.top > self.limit {
+            return fail(span, too_deep());
+        }
+        self.enter(f, args, captured).map_err(|mut e| {
+            add_trace(&mut e, f, span);
+            e
+        })
+    }
+
+    fn call_closure(&mut self, f: &Value, args: &mut [Value], span: Span) -> Run<Value> {
+        let Value::Fn(c) = f else { unreachable!("only functions are called, not {f:?}") };
+        if Rc::ptr_eq(&self.env, &c.env) {
+            return self.call(&c.func, args, &c.captured, span);
+        }
+        let env = std::mem::replace(&mut self.env, c.env.clone());
+        let r = self.call(&c.func, args, &c.captured, span);
+        self.env = env;
+        r
+    }
+
+    fn call1(&mut self, f: &Value, arg: &Value, span: Span) -> Run<Value> {
+        self.call_closure(f, &mut [arg.clone()], span)
+    }
+
+    fn test1(&mut self, f: &Value, arg: &Value, span: Span) -> Run<bool> {
+        match self.call1(f, arg, span)? {
+            Value::Bool(b) => Ok(b),
+            v => unreachable!("expected bool, got {v:?}"),
+        }
+    }
+
+    /// Methods that call a function value.
+    fn method_with_fn(&mut self, m: Method, recv: &Value, args: &[Value], span: Span) -> Run<Value> {
+        let list = match recv {
+            Value::List(l) => l,
+            Value::Some(v) => return Ok(Value::Some(Rc::new(self.call1(&args[0], v, span)?))),
+            _ => return Ok(Value::None),
+        };
+        let f = &args[args.len() - 1];
+        Ok(match m {
+            Method::ListMap => {
+                let out = list.iter().map(|v| self.call1(f, v, span)).collect::<Run<Vec<_>>>()?;
+                Value::List(Rc::new(out))
+            }
+            Method::ListFilter => {
+                let mut out = Vec::new();
+                for v in list.iter() {
+                    if self.test1(f, v, span)? {
+                        out.push(v.clone());
+                    }
+                }
+                Value::List(Rc::new(out))
+            }
+            Method::ListFold => {
+                let mut acc = args[0].clone();
+                for v in list.iter() {
+                    acc = self.call_closure(f, &mut [acc, v.clone()], span)?;
+                }
+                acc
+            }
+            Method::ListAny | Method::ListAll => {
+                let stop_at = m == Method::ListAny;
+                for v in list.iter() {
+                    if self.test1(f, v, span)? == stop_at {
+                        return Ok(Value::Bool(stop_at));
+                    }
+                }
+                Value::Bool(!stop_at)
+            }
+            Method::ListFind => {
+                for v in list.iter() {
+                    if self.test1(f, v, span)? {
+                        return Ok(Value::Some(Rc::new(v.clone())));
+                    }
+                }
+                Value::None
+            }
+            Method::ListSortBy => {
+                let mut keyed = Vec::with_capacity(list.len());
+                for v in list.iter() {
+                    keyed.push((self.call1(f, v, span)?, v.clone()));
+                }
+                keyed.sort_by(|a, b| total_order(&a.0, &b.0));
+                Value::List(Rc::new(keyed.into_iter().map(|(_, v)| v).collect()))
+            }
+            m => unreachable!("{m:?} takes no function"),
+        })
+    }
+
+    fn call_service(&mut self, service: usize, method: usize, args: &mut [Value], span: Span) -> Run<Value> {
+        let inst = self.env[service].clone().expect("the checker makes sure services are provided");
+        let Some(layer) = inst.layer else { return self.real_service(service, method, args, span) };
+        let p = self.p;
+        let env = std::mem::replace(&mut self.env, inst.env.clone());
+        let current = self.current.replace(inst);
+        let r = self.call(&p.layers[layer].methods[method], args, &[], span);
+        self.env = env;
+        self.current = current;
+        r
+    }
+
+    /// Services in prelude order: Console, Fs, Clock, Random, Env, Http, Server.
+    fn real_service(&mut self, service: usize, method: usize, args: &[Value], span: Span) -> Run<Value> {
+        let some = |s: String| Value::Some(Rc::new(Value::Str(Rc::new(s))));
+        Ok(match (service, method, args) {
+            (0, 0, [Value::Str(s)]) => {
+                let _ = self.out.write_all(s.as_bytes());
+                if self.flush_lines {
+                    self.flush();
+                }
+                Value::Unit
+            }
+            (0, 1, []) => {
+                self.flush();
+                let mut line = String::new();
+                match std::io::stdin().lock().read_line(&mut line) {
+                    Ok(n) if n > 0 => some(line.trim_end_matches(['\r', '\n']).to_string()),
+                    _ => Value::None,
+                }
+            }
+            (1, 0, [Value::Str(path)]) => std::fs::read_to_string(&**path).map_or(Value::None, some),
+            (1, 1, [Value::Str(path), Value::Str(text)]) => {
+                Value::Bool(std::fs::write(&**path, text.as_bytes()).is_ok())
+            }
+            (2, 0, []) => {
+                let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+                Value::Int(t.map_or(0, |t| t.as_millis() as i64))
+            }
+            (3, 0, [Value::Int(low), Value::Int(high)]) => {
+                if low > high {
+                    return fail(span, "Random.int: low is greater than high");
+                }
+                // xorshift64*
+                self.random ^= self.random >> 12;
+                self.random ^= self.random << 25;
+                self.random ^= self.random >> 27;
+                let r = self.random.wrapping_mul(0x2545_F491_4F6C_DD1D);
+                let size = (*high as i128 - *low as i128 + 1) as u128;
+                // Scaling uses the high bits, which are the good ones.
+                Value::Int((*low as i128 + ((r as u128 * size) >> 64) as i128) as i64)
+            }
+            (4, 0, []) => {
+                Value::List(Rc::new(self.args.iter().map(|a| Value::Str(Rc::new(a.clone()))).collect()))
+            }
+            // Names that can't be in the environment would make `var_os` panic.
+            (4, 1, [Value::Str(n)]) if n.is_empty() || n.contains(['=', '\0']) => Value::None,
+            (4, 1, [Value::Str(n)]) => std::env::var(&**n).map_or(Value::None, some),
+            (2, 1, [Value::Int(ms)]) => {
+                self.flush();
+                std::thread::sleep(std::time::Duration::from_millis((*ms).max(0) as u64));
+                Value::Unit
+            }
+            (5, 0, [Value::Str(url)]) => {
+                let r = Request { method: "GET".into(), url: url.to_string(), headers: vec![], body: String::new() };
+                result(self.fetch(r).and_then(|r| match r.status {
+                    0..400 => Ok(Value::Str(Rc::new(r.body))),
+                    s => Err(format!("can't get {}: status {s}", url.split('?').next().unwrap_or(""))),
+                }))
+            }
+            (5, 1, [r]) => result(self.fetch(to_request(r)).map(from_response)),
+            (6, 0, [Value::Str(address), handle]) => match web::listen(address) {
+                Ok(jobs) => self.serve(jobs, handle, span),
+                Err(e) => result(Err(e)),
+            },
+            _ => unreachable!("prelude services have checked signatures"),
+        })
+    }
+
+    fn fetch(&mut self, r: Request) -> Result<Response, String> {
+        self.flush();
+        web::send(self.agent.get_or_insert_with(web::agent), r)
+    }
+
+    /// Answers requests until the program is stopped. A failure only ends the request it happens in.
+    fn serve(&mut self, jobs: std::sync::mpsc::Receiver<web::Job>, handle: &Value, span: Span) -> Value {
+        self.flush();
+        for (request, answer) in jobs {
+            let place = format!("{} {}", request.method, request.url);
+            let r = self.call1(handle, &from_request(request), span).map(|v| to_response(&v));
+            let r = r.and_then(|r| match web::fault(&r) {
+                Some(why) => fail(span, format!("can't send the answer to {place}: {why}")),
+                None => Ok(r),
+            });
+            self.flush();
+            let r = r.unwrap_or_else(|e| {
+                if let Some(report) = self.report {
+                    report(&e);
+                }
+                Response { status: 500, headers: vec![], body: "something went wrong".to_string() }
+            });
+            // The client may be gone already.
+            let _ = answer.send(r);
+        }
+        result(Err("the server stopped".to_string()))
+    }
+
+    /// Adds a layer to the current environment.
+    fn add_layer(&mut self, id: usize, args: &mut [Value]) -> Run<()> {
+        let p = self.p;
+        let layer = &p.layers[id];
+        let mut state = Vec::with_capacity(args.len() + layer.state.len());
+        state.extend(args.iter_mut().map(Value::take));
+        let inst = Rc::new(Instance { layer: Some(id), state: UnsafeCell::new(state), env: self.env.clone() });
+        // Starting values can use the variables above them.
+        let current = self.current.replace(inst.clone());
+        let mut r = Ok(());
+        for f in &layer.state {
+            match self.enter(f, &mut [], &[]) {
+                Ok(v) => unsafe { (*inst.state.get()).push(v) },
+                Err(e) => {
+                    r = Err(e);
+                    break;
+                }
+            }
+        }
+        self.current = current;
+        r?;
+        Rc::make_mut(&mut self.env)[layer.service] = Some(inst);
+        Ok(())
+    }
+
+    /// Does the work of a node whose parts are already computed.
+    fn apply(&mut self, n: &Node, args: &mut [Value]) -> Run<Value> {
+        let all = |args: &mut [Value]| Rc::new(args.iter_mut().map(Value::take).collect::<Vec<_>>());
+        Ok(match &n.kind {
+            Kind::List(_) => Value::List(all(args)),
+            Kind::Map(_) => {
+                Value::Map(Rc::new(args.chunks_exact_mut(2).map(|kv| (Key(kv[0].take()), kv[1].take())).collect()))
+            }
+            Kind::Interp(_) => {
+                let size = |v: &Value| if let Value::Str(s) = v { s.len() } else { 8 };
+                let mut s = String::with_capacity(args.iter().map(size).sum());
+                for v in args {
+                    show(self.p, v, false, &mut s);
+                }
+                Value::Str(Rc::new(s))
+            }
+            Kind::Binary(op, ..) => return arith(*op, &args[0], &args[1], n.span),
+            Kind::Neg(_) => match &args[0] {
+                Value::Int(i) => match i.checked_neg() {
+                    Some(i) => Value::Int(i),
+                    None => return fail(n.span, "this result is too large for `int`"),
+                },
+                Value::Float(f) => Value::Float(-f),
+                v => unreachable!("can't negate {v:?}"),
+            },
+            Kind::Lambda(func, captures) => {
+                let captured = captures.iter().zip(args).map(|((_, slot), v)| (*slot, v.take())).collect();
+                Value::Fn(Rc::new(Closure { func: func.clone(), captured, env: self.env.clone() }))
+            }
+            Kind::FnValue(id) => {
+                let func = self.p.fns[*id].clone();
+                Value::Fn(Rc::new(Closure { func, captured: vec![], env: self.env.clone() }))
+            }
+            Kind::CallValue(..) => {
+                let f = args[0].take();
+                return self.call_closure(&f, &mut args[1..], n.span);
+            }
+            Kind::CallService(s, m, _) => return self.call_service(*s, *m, args, n.span),
+            Kind::CallBuiltin(b, _) => return self.builtin(*b, args[0].take(), n.span),
+            Kind::FromJson(_, shapes) => {
+                let Value::Str(text) = &args[0] else { unreachable!("the checker saw a text") };
+                result(json::read(self.p, shapes.get().expect("set after checking"), text))
+            }
+            Kind::Method(m, ..) => {
+                let recv = args[0].take();
+                if *m as usize >= Method::ListMap as usize {
+                    return self.method_with_fn(*m, &recv, &args[1..], n.span);
+                }
+                return method(*m, recv, &args[1..], n.span);
+            }
+            _ => unreachable!("`jit.rs` handles the rest"),
+        })
+    }
+
+    fn builtin(&mut self, b: Builtin, v: Value, span: Span) -> Run<Value> {
+        let opt = |v: Option<Value>| v.map_or(Value::None, |v| Value::Some(Rc::new(v)));
+        Ok(match (b, &v) {
+            (Builtin::Print, _) => {
+                if self.quiet {
+                    return Ok(Value::Unit);
+                }
+                let mut s = String::new();
+                show(self.p, &v, false, &mut s);
+                s.push('\n');
+                let _ = self.out.write_all(s.as_bytes());
+                if self.flush_lines {
+                    self.flush();
+                }
+                Value::Unit
+            }
+            (Builtin::Str, Value::Str(_)) => v,
+            (Builtin::Str, _) => {
+                let mut s = String::new();
+                show(self.p, &v, false, &mut s);
+                Value::Str(Rc::new(s))
+            }
+            (Builtin::Panic, Value::Str(s)) => return fail(span, s.to_string()),
+            (Builtin::ToJson, _) => {
+                let mut s = String::new();
+                match json::write(self.p, &v, &mut s) {
+                    Ok(()) => Value::Str(Rc::new(s)),
+                    Err(e) => return fail(span, e),
+                }
+            }
+            (Builtin::UrlEncode, Value::Str(s)) => Value::Str(Rc::new(web::url_encode(s))),
+            (Builtin::UrlDecode, Value::Str(s)) => Value::Str(Rc::new(web::url_decode(s))),
+            (Builtin::ParseInt, Value::Str(s)) => opt(s.trim().parse().ok().map(Value::Int)),
+            (Builtin::ParseFloat, Value::Str(s)) => opt(s.trim().parse().ok().map(Value::Float)),
+            _ => unreachable!("builtins have checked signatures"),
+        })
+    }
+
+    /// The value as it would be written in code.
+    pub fn repr(&self, v: &Value) -> String {
+        let mut s = String::new();
+        show(self.p, v, true, &mut s);
+        s
+    }
+}
+
+
+/// A value of `Result`, the first enum of the prelude.
+fn result(r: Result<Value, String>) -> Value {
+    let (i, v) = match r {
+        Ok(v) => (0, v),
+        Err(e) => (1, Value::Str(Rc::new(e))),
+    };
+    Value::Variant(i, 0, std::iter::once(v).collect())
+}
+
+// `Request` and `Response` are the first two structs of the prelude.
+
+fn text(s: String) -> Value {
+    Value::Str(Rc::new(s))
+}
+
+fn from_headers(headers: web::Headers) -> Value {
+    Value::Map(Rc::new(headers.into_iter().map(|(n, v)| (Key(text(n)), text(v))).collect()))
+}
+
+fn from_request(r: Request) -> Value {
+    let fields = [text(r.method), text(r.url), from_headers(r.headers), text(r.body)];
+    Value::Struct(0, fields.into_iter().collect())
+}
+
+fn from_response(r: Response) -> Value {
+    let fields = [Value::Int(r.status), from_headers(r.headers), text(r.body)];
+    Value::Struct(1, fields.into_iter().collect())
+}
+
+fn to_text(v: &Value) -> String {
+    match v {
+        Value::Str(s) => s.to_string(),
+        v => unreachable!("expected a text, got {v:?}"),
+    }
+}
+
+fn to_headers(v: &Value) -> web::Headers {
+    match v {
+        Value::Map(m) => m.iter().map(|(k, v)| (to_text(&k.0), to_text(v))).collect(),
+        v => unreachable!("expected headers, got {v:?}"),
+    }
+}
+
+fn to_request(v: &Value) -> Request {
+    let Value::Struct(_, f) = v else { unreachable!("expected a request, got {v:?}") };
+    Request { method: to_text(&f[0]), url: to_text(&f[1]), headers: to_headers(&f[2]), body: to_text(&f[3]) }
+}
+
+fn to_response(v: &Value) -> Response {
+    let Value::Struct(_, f) = v else { unreachable!("expected a response, got {v:?}") };
+    let Value::Int(status) = f[0] else { unreachable!("a status is an int") };
+    Response { status, headers: to_headers(&f[1]), body: to_text(&f[2]) }
+}
+
+/// The value as `print` shows it.
+pub fn show_text(p: &Program, v: &Value) -> String {
+    let mut s = String::new();
+    show(p, v, false, &mut s);
+    s
+}
+
+/// Reasons for `fail` with two numbers for the message.
+#[derive(Clone, Copy)]
+#[repr(i64)]
+pub enum Failure {
+    Overflow,
+    DivideByZero,
+    Index,
+    TooDeep,
+    Assert,
+}
+
+fn too_deep() -> String {
+    format!("too much recursion: more than {MAX_CALLS} calls are active")
+}
+
+fn add_trace(e: &mut RunError, f: &Func, span: Span) {
+    if e.trace.len() < MAX_TRACE {
+        e.trace.push((f.name.clone(), span));
+    }
+}
+
+/// Functions that machine code calls. The ones that can fail return 1 (or null) and set `error`.
+///
+/// All pointers are to live values. `jit.rs` keeps the rules: arguments in the frame are owned by
+/// the helper and left as `Unit`, and `top` is set above everything in use before a helper that can
+/// run Fire code.
+pub mod rt {
+    use super::*;
+
+    fn done<T>(vm: &mut Vm, r: Run<T>) -> Option<T> {
+        r.map_err(|e| vm.error = Some(e)).ok()
+    }
+
+    /// Runs `apply` on `n` values and puts the result in place of the first.
+    pub unsafe extern "C" fn op(vm: &mut Vm, node: &Node, args: *mut Value, n: usize) -> u8 {
+        let list = std::slice::from_raw_parts_mut(args, n);
+        let r = vm.apply(node, list);
+        list.fill(Value::Unit);
+        match done(vm, r) {
+            Some(v) => {
+                args.write(v);
+                0
+            }
+            None => 1,
+        }
+    }
+
+    pub unsafe extern "C" fn drop(v: *mut Value) {
+        *v = Value::Unit;
+    }
+
+    pub unsafe extern "C" fn clear(v: *mut Value, n: usize) {
+        for i in 0..n {
+            *v.add(i) = Value::Unit;
+        }
+    }
+
+    pub extern "C" fn push_env(vm: &mut Vm) {
+        vm.outer_envs.push(vm.env.clone());
+    }
+
+    pub extern "C" fn pop_env(vm: &mut Vm) {
+        vm.env = vm.outer_envs.pop().expect("one for each push");
+    }
+
+    pub unsafe extern "C" fn layer(vm: &mut Vm, id: usize, args: *mut Value, n: usize) -> u8 {
+        let list = std::slice::from_raw_parts_mut(args, n);
+        let r = vm.add_layer(id, list);
+        done(vm, r).is_none() as u8
+    }
+
+    pub unsafe extern "C" fn state(vm: &mut Vm, i: usize) -> *mut Value {
+        let inst = vm.current.as_ref().expect("layer variables are only used inside a layer");
+        (*inst.state.get()).as_mut_ptr().add(i)
+    }
+
+    pub extern "C" fn fail(vm: &mut Vm, node: &Node, why: Failure, a: i64, b: i64) {
+        let msg = match why {
+            Failure::Overflow => "this result is too large for `int`".to_string(),
+            Failure::DivideByZero => "division by zero".to_string(),
+            Failure::Index => out_of_range(a, b as usize),
+            Failure::TooDeep => too_deep(),
+            Failure::Assert => "assertion failed".to_string(),
+        };
+        let _ = done(vm, super::fail::<()>(node.span, msg));
+    }
+
+    pub extern "C" fn assert_compare(vm: &mut Vm, node: &Node, op: &BinOp, a: &Value, b: &Value) {
+        let msg = format!("assertion failed: {} {} {}", vm.repr(a), op.text(), vm.repr(b));
+        let _ = done(vm, super::fail::<()>(node.span, msg));
+    }
+
+    pub extern "C" fn trace(vm: &mut Vm, node: &Node, f: &Func) {
+        add_trace(vm.error.as_mut().expect("set on failure"), f, node.span);
+    }
+
+    pub extern "C" fn compare(op: &BinOp, a: &Value, b: &Value) -> u8 {
+        super::compare(*op, a, b) as u8
+    }
+
+    pub extern "C" fn is_str(v: &Value, s: &String) -> u8 {
+        matches!(v, Value::Str(x) if **x == *s) as u8
+    }
+
+    /// Makes sure that nothing else shares this list or struct.
+    pub extern "C" fn own(v: &mut Value) {
+        match v {
+            Value::List(l) => {
+                Rc::make_mut(l);
+            }
+            Value::Struct(_, fields) => fields.own(),
+            v => unreachable!("can't change {v:?}"),
+        }
+    }
+
+    /// Room for the parts of a struct or a variant, which the caller writes.
+    pub extern "C" fn fields(n: usize) -> *mut u8 {
+        Fields::allocate(n)
+    }
+
+    /// Room for the value inside `some(...)`, which the caller writes.
+    pub extern "C" fn some() -> *const Value {
+        Rc::into_raw(Rc::new(Value::Unit))
+    }
+
+    /// The value of a key, or null.
+    pub extern "C" fn map_find(map: &Value, key: &Value) -> *const Value {
+        let Value::Map(m) = map else { unreachable!("the checker saw a map") };
+        m.get(Key::of(key)).map_or(std::ptr::null(), |v| v)
+    }
+
+    pub extern "C" fn no_key(vm: &mut Vm, node: &Node, key: &Value) {
+        let r = super::no_key::<()>(vm.p, key, node.span);
+        done(vm, r);
+    }
+
+    /// The place of a key in a map that is about to change. With `insert`, a missing key is added.
+    pub extern "C" fn map_place(vm: &mut Vm, node: &Node, map: &mut Value, key: &mut Value, insert: u8) -> *mut Value {
+        let Value::Map(m) = map else { unreachable!("the checker saw a map") };
+        let key = Key(key.take());
+        if insert != 0 {
+            return Rc::make_mut(m).place(key);
+        }
+        match Rc::make_mut(m).get_mut(&key) {
+            Some(v) => v,
+            None => {
+                let r = super::no_key::<()>(vm.p, &key.0, node.span);
+                done(vm, r);
+                std::ptr::null_mut()
+            }
+        }
+    }
+
+    /// Splits a map into a list of keys and a list of values.
+    pub unsafe extern "C" fn map_items(map: *mut Value) {
+        let Value::Map(m) = (*map).take() else { unreachable!("the checker saw a map") };
+        map.write(Value::List(Rc::new(m.keys().map(|k| k.0.clone()).collect())));
+        map.add(1).write(Value::List(Rc::new(m.values().cloned().collect())));
+    }
+
+    /// Gets ready to call a function value whose arguments are at `base`. Returns its machine code,
+    /// or null when `op` has to do the call: for other services, or to report too many calls.
+    pub unsafe extern "C" fn ready(vm: &mut Vm, f: &Value, base: *mut Value) -> *const u8 {
+        let Value::Fn(c) = f else { unreachable!("only functions are called, not {f:?}") };
+        if !Rc::ptr_eq(&vm.env, &c.env) || vm.depth >= MAX_CALLS || base > vm.limit {
+            return std::ptr::null();
+        }
+        vm.depth += 1;
+        for (slot, v) in &c.captured {
+            base.add(*slot).write(v.clone());
+        }
+        c.func.entry.get()
+    }
+
+    pub extern "C" fn trace_value(vm: &mut Vm, node: &Node, f: &Value) {
+        let Value::Fn(c) = f else { unreachable!("only functions are called, not {f:?}") };
+        add_trace(vm.error.as_mut().expect("set on failure"), &c.func, node.span);
+    }
+
+    /// An empty list with room for `n` items.
+    pub unsafe extern "C" fn new_list(to: *mut Value, n: usize) {
+        to.write(Value::List(Rc::new(Vec::with_capacity(n))));
+    }
+
+    pub extern "C" fn push(list: &mut Value, v: &mut Value) {
+        list_mut(list).push(v.take());
+    }
+
+    pub unsafe extern "C" fn pop(list: &mut Value, to: *mut Value) {
+        to.write(list_mut(list).pop().map_or(Value::None, |v| Value::Some(Rc::new(v))));
+    }
+
+    /// The result replaces the key.
+    pub extern "C" fn remove(map: &mut Value, key: &mut Value) {
+        let Value::Map(m) = map else { unreachable!("the checker saw a map") };
+        let k = Key(key.take());
+        *key = Rc::make_mut(m).remove(&k).map_or(Value::None, |v| Value::Some(Rc::new(v)));
+    }
+
+    /// `old += v` and friends for values that aren't plain numbers.
+    pub extern "C" fn update(vm: &mut Vm, node: &Node, old: &mut Value, v: &mut Value) -> u8 {
+        let Kind::Assign(_, Some(op), _) = &node.kind else { unreachable!("only for `+=` and friends") };
+        let v = v.take();
+        match (op, &mut *old, &v) {
+            // Growing in place keeps `text += ...` in a loop fast.
+            (BinOp::Add, Value::Str(a), Value::Str(b)) => Rc::make_mut(a).push_str(b),
+            (BinOp::Add, Value::List(a), Value::List(b)) => Rc::make_mut(a).extend(b.iter().cloned()),
+            (op, a, _) => {
+                let r = arith(*op, a, &v, node.span);
+                match done(vm, r) {
+                    Some(v) => *old = v,
+                    None => return 1,
+                }
+            }
+        }
+        0
+    }
+
+    /// What `?` finds inside `some(...)` or `Ok(...)`, or null for `none` and `Err(...)`.
+    pub extern "C" fn inside(v: &Value) -> *const Value {
+        match v {
+            Value::Some(v) => &**v,
+            // `Ok` is the first variant of `Result`.
+            Value::Variant(0, _, parts) => &parts[0],
+            _ => std::ptr::null(),
+        }
+    }
+
+    pub extern "C" fn fmod(a: f64, b: f64) -> f64 {
+        a % b
+    }
+}
+
+fn no_key<T>(p: &Program, k: &Value, span: Span) -> Run<T> {
+    let mut s = String::new();
+    show(p, k, true, &mut s);
+    fail(span, format!("the map has no key {s}"))
+}
+
+/// An order for all values of one type. Unlike `<`, it also covers NaN.
+pub fn total_order(a: &Value, b: &Value) -> Ordering {
+    use Value::*;
+    let lists = |a: &[Value], b: &[Value]| {
+        let first = a.iter().zip(b).map(|(a, b)| total_order(a, b)).find(|o| o.is_ne());
+        first.unwrap_or(a.len().cmp(&b.len()))
+    };
+    match (a, b) {
+        (Int(a), Int(b)) => a.cmp(b),
+        (Float(a), Float(b)) if a == b => Ordering::Equal, // 0.0 and -0.0
+        (Float(a), Float(b)) => a.total_cmp(b),
+        (Bool(a), Bool(b)) => a.cmp(b),
+        (Str(a), Str(b)) => a.cmp(b),
+        (None, Some(_)) => Ordering::Less,
+        (Some(_), None) => Ordering::Greater,
+        (Some(a), Some(b)) => total_order(a, b),
+        (List(a), List(b)) => lists(a, b),
+        (Struct(_, a), Struct(_, b)) => lists(a, b),
+        (Variant(i, _, a), Variant(j, _, b)) => i.cmp(j).then_with(|| lists(a, b)),
+        (Map(a), Map(b)) => {
+            let pairs = |((k, v), (l, w)): ((&Key, &Value), (&Key, &Value))| k.cmp(l).then_with(|| total_order(v, w));
+            let first = a.iter().zip(b.iter()).map(pairs).find(|o| o.is_ne());
+            first.unwrap_or(a.len().cmp(&b.len()))
+        }
+        (Fn(a), Fn(b)) => Rc::as_ptr(a).cmp(&Rc::as_ptr(b)),
+        _ => Ordering::Equal,
+    }
+}
+
+fn out_of_range(i: i64, len: usize) -> String {
+    let s = if len == 1 { "" } else { "s" };
+    format!("index {i} is out of range: the list has {len} item{s}")
+}
+
+fn list_mut(v: &mut Value) -> &mut Vec<Value> {
+    match v {
+        Value::List(l) => Rc::make_mut(l),
+        v => unreachable!("expected a list, got {v:?}"),
+    }
+}
+
+fn compare(op: BinOp, l: &Value, r: &Value) -> bool {
+    match op {
+        BinOp::Eq => return l == r,
+        BinOp::Ne => return l != r,
+        _ => {}
+    }
+    let ord = match (l, r) {
+        (Value::Int(a), Value::Int(b)) => Some(a.cmp(b)),
+        (Value::Float(a), Value::Float(b)) => a.partial_cmp(b),
+        (Value::Str(a), Value::Str(b)) => Some(a.cmp(b)),
+        _ => unreachable!("can't order {l:?} and {r:?}"),
+    };
+    match op {
+        BinOp::Lt => ord == Some(Ordering::Less),
+        BinOp::Le => matches!(ord, Some(Ordering::Less | Ordering::Equal)),
+        BinOp::Gt => ord == Some(Ordering::Greater),
+        _ => matches!(ord, Some(Ordering::Greater | Ordering::Equal)),
+    }
+}
+
+fn arith(op: BinOp, l: &Value, r: &Value, span: Span) -> Run<Value> {
+    Ok(match (l, r) {
+        (Value::Int(a), Value::Int(b)) => {
+            let v = match op {
+                BinOp::Add => a.checked_add(*b),
+                BinOp::Sub => a.checked_sub(*b),
+                BinOp::Mul => a.checked_mul(*b),
+                _ if *b == 0 => return fail(span, "division by zero"),
+                BinOp::Div => a.checked_div(*b),
+                _ => Some(a.wrapping_rem(*b)),
+            };
+            match v {
+                Some(v) => Value::Int(v),
+                None => return fail(span, "this result is too large for `int`"),
+            }
+        }
+        (Value::Float(a), Value::Float(b)) => Value::Float(match op {
+            BinOp::Add => a + b,
+            BinOp::Sub => a - b,
+            BinOp::Mul => a * b,
+            BinOp::Div => a / b,
+            _ => a % b,
+        }),
+        (Value::Str(a), Value::Str(b)) => Value::Str(Rc::new([a.as_str(), b.as_str()].concat())),
+        (Value::List(a), Value::List(b)) => Value::List(Rc::new(a.iter().chain(b.iter()).cloned().collect())),
+        _ => unreachable!("can't calculate with {l:?} and {r:?}"),
+    })
+}
+
+fn method(m: Method, recv: Value, args: &[Value], span: Span) -> Run<Value> {
+    let text = |s: String| Value::Str(Rc::new(s));
+    let list = |v: Vec<Value>| Value::List(Rc::new(v));
+    let chars = |s: &str| list(s.chars().map(|c| text(c.to_string())).collect());
+    let checked = |v: Option<i64>| match v {
+        Some(v) => Ok(Value::Int(v)),
+        None => fail(span, "this result is too large for `int`"),
+    };
+    Ok(match (m, &recv, args) {
+        (Method::StrLen, Value::Str(s), _) => Value::Int(s.chars().count() as i64),
+        (Method::StrTrim, Value::Str(s), _) => text(s.trim().to_string()),
+        (Method::StrUpper, Value::Str(s), _) => text(s.to_uppercase()),
+        (Method::StrLower, Value::Str(s), _) => text(s.to_lowercase()),
+        (Method::StrContains, Value::Str(s), [Value::Str(a)]) => Value::Bool(s.contains(a.as_str())),
+        (Method::StrStartsWith, Value::Str(s), [Value::Str(a)]) => Value::Bool(s.starts_with(a.as_str())),
+        (Method::StrEndsWith, Value::Str(s), [Value::Str(a)]) => Value::Bool(s.ends_with(a.as_str())),
+        (Method::StrSplit, Value::Str(s), [Value::Str(a)]) if a.is_empty() => chars(s),
+        (Method::StrSplit, Value::Str(s), [Value::Str(a)]) => {
+            list(s.split(a.as_str()).map(|p| text(p.to_string())).collect())
+        }
+        (Method::StrReplace, Value::Str(s), [Value::Str(a), Value::Str(b)]) => text(s.replace(a.as_str(), b)),
+        (Method::StrChars, Value::Str(s), _) => chars(s),
+        (Method::StrSlice, Value::Str(s), [Value::Int(a), Value::Int(b)]) => {
+            let len = s.chars().count();
+            if *a < 0 || a > b || *b > len as i64 {
+                return fail(span, format!("can't take {a} to {b} of a text with length {len}"));
+            }
+            text(s.chars().skip(*a as usize).take((b - a) as usize).collect())
+        }
+        // The position counts characters, like `len` and `slice`.
+        (Method::StrFind, Value::Str(s), [Value::Str(a)]) => s
+            .find(a.as_str())
+            .map_or(Value::None, |i| Value::Some(Rc::new(Value::Int(s[..i].chars().count() as i64)))),
+        (Method::StrRepeat, Value::Str(s), [Value::Int(n)]) => {
+            let size = usize::try_from(*n).ok().and_then(|n| n.checked_mul(s.len()));
+            if size.is_none_or(|size| size > 1 << 30) {
+                return fail(span, format!("can't repeat this text {n} times"));
+            }
+            text(s.repeat(*n as usize))
+        }
+        (Method::StrLines, Value::Str(s), _) => list(s.lines().map(|l| text(l.to_string())).collect()),
+        (Method::ListMin, Value::List(l), _) => l
+            .iter()
+            .min_by(|a, b| total_order(a, b))
+            .map_or(Value::None, |v| Value::Some(Rc::new(v.clone()))),
+        (Method::ListMax, Value::List(l), _) => l
+            .iter()
+            .max_by(|a, b| total_order(a, b))
+            .map_or(Value::None, |v| Value::Some(Rc::new(v.clone()))),
+        (Method::ListLen, Value::List(l), _) => Value::Int(l.len() as i64),
+        (Method::ListContains, Value::List(l), [v]) => Value::Bool(l.contains(v)),
+        (Method::ListJoin, Value::List(l), [Value::Str(sep)]) => {
+            let mut out = String::new();
+            for (i, v) in l.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(sep);
+                }
+                if let Value::Str(s) = v {
+                    out.push_str(s);
+                }
+            }
+            text(out)
+        }
+        (Method::ListReverse, Value::List(l), _) => list(l.iter().rev().cloned().collect()),
+        (Method::ListSort, Value::List(l), _) => {
+            let mut l = (**l).clone();
+            l.sort_by(total_order);
+            list(l)
+        }
+        (Method::ListSlice, Value::List(l), [Value::Int(a), Value::Int(b)]) => {
+            if *a < 0 || a > b || *b > l.len() as i64 {
+                return fail(span, format!("can't take {a} to {b} of a list with length {}", l.len()));
+            }
+            list(l[*a as usize..*b as usize].to_vec())
+        }
+        (Method::IntToFloat, Value::Int(i), _) => Value::Float(*i as f64),
+        (Method::IntAbs, Value::Int(i), _) => return checked(i.checked_abs()),
+        (Method::FloatToInt, Value::Float(f), _) => {
+            // Both limits are exact as floats. NaN fails the test too.
+            let fits = *f >= -9223372036854775808.0 && *f < 9223372036854775808.0;
+            if !fits {
+                return fail(span, format!("{f} doesn't fit in `int`"));
+            }
+            Value::Int(*f as i64)
+        }
+        (Method::FloatSqrt, Value::Float(f), _) => Value::Float(f.sqrt()),
+        (Method::FloatFloor, Value::Float(f), _) => Value::Float(f.floor()),
+        (Method::FloatRound, Value::Float(f), _) => Value::Float(f.round()),
+        (Method::FloatAbs, Value::Float(f), _) => Value::Float(f.abs()),
+        (Method::OptIsSome, v, _) => Value::Bool(matches!(v, Value::Some(_))),
+        (Method::MapLen, Value::Map(m), _) => Value::Int(m.len() as i64),
+        (Method::MapHas, Value::Map(m), [k]) => Value::Bool(m.get(Key::of(k)).is_some()),
+        (Method::MapGet, Value::Map(m), [k]) => {
+            m.get(Key::of(k)).map_or(Value::None, |v| Value::Some(Rc::new(v.clone())))
+        }
+        (Method::MapKeys, Value::Map(m), _) => list(m.keys().map(|k| k.0.clone()).collect()),
+        (Method::MapValues, Value::Map(m), _) => list(m.values().cloned().collect()),
+        (Method::OptIsNone, v, _) => Value::Bool(matches!(v, Value::None)),
+        _ => unreachable!("{m:?} doesn't work on {recv:?}"),
+    })
+}
+
+/// Much faster than the general way, and programs do this a lot.
+fn write_int(out: &mut String, i: i64) {
+    // The smallest one has 19 digits and a sign.
+    let mut text = [0; 20];
+    let (mut at, mut left) = (text.len(), i.unsigned_abs());
+    loop {
+        at -= 1;
+        text[at] = b'0' + (left % 10) as u8;
+        left /= 10;
+        if left == 0 {
+            break;
+        }
+    }
+    if i < 0 {
+        at -= 1;
+        text[at] = b'-';
+    }
+    out.push_str(std::str::from_utf8(&text[at..]).expect("only digits"));
+}
+
+fn write(out: &mut String, text: std::fmt::Arguments) {
+    std::fmt::Write::write_fmt(out, text).expect("text can always grow");
+}
+
+/// Writes a value as text. `quoted` puts quotes around strings; nested strings always get them.
+fn show(p: &Program, v: &Value, quoted: bool, out: &mut String) {
+    let items = |vs: &[Value], out: &mut String| {
+        for (i, v) in vs.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            show(p, v, true, out);
+        }
+    };
+    match v {
+        Value::Int(i) => write_int(out, *i),
+        Value::Float(f) => write(out, format_args!("{f:?}")),
+        Value::Bool(b) => out.push_str(&b.to_string()),
+        Value::Unit => out.push_str("()"),
+        Value::None => out.push_str("none"),
+        Value::Str(s) if quoted => write(out, format_args!("{s:?}")),
+        Value::Str(s) => out.push_str(s),
+        Value::Some(v) => {
+            out.push_str("some(");
+            show(p, v, true, out);
+            out.push(')');
+        }
+        Value::List(l) => {
+            out.push('[');
+            items(l, out);
+            out.push(']');
+        }
+        Value::Map(m) if m.is_empty() => out.push_str("[:]"),
+        Value::Map(m) => {
+            out.push('[');
+            for (i, (k, v)) in m.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                show(p, &k.0, true, out);
+                out.push_str(": ");
+                show(p, v, true, out);
+            }
+            out.push(']');
+        }
+        Value::Fn(_) => out.push_str("<function>"),
+        Value::Struct(id, fields) => {
+            let (name, names) = &p.structs[*id as usize];
+            out.push_str(name);
+            out.push_str(" { ");
+            for (i, (n, v)) in names.iter().zip(fields.iter()).enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(n);
+                out.push_str(": ");
+                show(p, v, true, out);
+            }
+            out.push_str(" }");
+        }
+        Value::Variant(i, id, vs) => {
+            let (name, variants) = &p.enums[*id as usize];
+            write(out, format_args!("{name}.{}", variants[*i as usize]));
+            if !vs.is_empty() {
+                out.push('(');
+                items(vs, out);
+                out.push(')');
+            }
+        }
+    }
+}

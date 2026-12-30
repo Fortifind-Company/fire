@@ -1,0 +1,31 @@
+struct Point { x: float, y: float }
+
+enum Shape {
+    Circle(Point, float)
+    Rect(Point, Point)
+    Empty
+}
+
+fn area(s: Shape) -> float {
+    // Leave a case out and Fire tells you which one before the program runs.
+    match s {
+        .Circle(_, r) => 3.14159 * r * r
+        .Rect(a, b) => ((b.x - a.x) * (b.y - a.y)).abs()
+        .Empty => 0.0
+    }
+}
+
+fn main() {
+    let origin = Point { x: 0.0, y: 0.0 }
+    let shapes = [
+        Shape.Circle(origin, 2.0),
+        Shape.Rect(origin, Point { x: 3.0, y: 4.0 }),
+        Shape.Empty,
+    ]
+    for s in shapes { print("${s} has area ${area(s)}") }
+}
+
+test "area of a rectangle" {
+    let r = Shape.Rect(Point { x: 1.0, y: 1.0 }, Point { x: 3.0, y: 4.0 })
+    assert area(r) == 6.0
+}

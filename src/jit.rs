@@ -1,0 +1,2041 @@
+//! Turns the checked program into machine code in memory, using Cranelift.
+//!
+//! Ints, floats and bools live in registers. Everything else is a `Value` in the frame, which has
+//! a place for each variable followed by temporaries. The rules for temporaries:
+//!
+//! - They are used like a stack. `tmp` is the number in use at this point of the code.
+//! - Evaluating a node leaves either nothing on it, or its result as the one new temporary.
+//! - Every place that isn't in use holds a value without a pointer, so it can be overwritten, and
+//!   a called function can put its frame there. Moving a value out leaves `Value::Unit`.
+//!
+//! When something fails, the helper in `runtime::rt` has stored the error. The code then jumps to
+//! the end of the function, which drops everything in the frame and returns 1.
+
+use crate::ast::BinOp;
+use crate::diag::Diag;
+use crate::runtime::{rt, Failure, Value, MAX_CALLS, MAX_FRAME};
+use crate::ir::*;
+use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
+use cranelift_codegen::ir::types::{F64, I64, I8};
+use cranelift_codegen::ir::{
+    self, AbiParam, BlockArg, InstBuilder, MemFlagsData, SigRef, Signature, TrapCode, Type, Value as V,
+};
+use cranelift_codegen::isa::CallConv;
+use cranelift_codegen::settings::{self, Configurable};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
+use cranelift_jit::{JITBuilder, JITModule};
+use cranelift_module::{default_libcall_names, FuncId, Module};
+use crate::values::Fields;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+const FLAGS: MemFlagsData = MemFlagsData::trusted();
+const SIZE: i64 = 16;
+/// Where a value keeps its number or pointer.
+const PAYLOAD: i32 = 8;
+
+const INT: i64 = 0;
+const FLOAT: i64 = 1;
+const BOOL: i64 = 2;
+const UNIT: i64 = 3;
+const NONE: i64 = 4;
+/// The first tag with a pointer.
+const POINTERS: i64 = 5;
+const SOME: i64 = 6;
+const STRUCT: i64 = 10;
+const VARIANT: i64 = 11;
+
+// The first fields of `Vm`.
+const VM_DEPTH: i32 = 0;
+const VM_TOP: i32 = 8;
+const VM_LIMIT: i32 = 16;
+
+/// Longer literals are built one item at a time instead of in the frame.
+const MAX_LITERAL: usize = 64;
+
+/// Where the parts of a struct or a variant start, from its pointer.
+const PARTS: i32 = Fields::START as i32;
+
+/// Where the parts of a shared vector are, from the pointer inside a `Value`. Rust doesn't
+/// promise an order, so this looks at a real one. The count is at 0.
+#[derive(Clone, Copy)]
+struct Layout {
+    inner: i32,
+    data: i32,
+    len: i32,
+    cap: i32,
+}
+
+impl Layout {
+    fn find() -> Layout {
+        let mut v = Vec::with_capacity(7);
+        v.extend([Value::Int(1), Value::Int(2), Value::Int(3)]);
+        let (data, len, cap) = (v.as_ptr() as usize, v.len(), v.capacity());
+        let rc = Rc::new(v);
+        let list = Value::List(rc.clone());
+        let words = |p: *const u8, i: usize| unsafe { *p.cast::<usize>().add(i) };
+        let start = words((&raw const list).cast(), 1);
+        let inner = Rc::as_ptr(&rc) as usize - start;
+        let find = |what| {
+            let i = (0..3).find(|i| words(Rc::as_ptr(&rc).cast(), *i) == what);
+            (inner + 8 * i.expect("a vector is a pointer, a length and a capacity")) as i32
+        };
+        assert!(words(start as *const u8, 0) == 2 && len != cap, "the reference count comes first");
+        assert!(size_of::<Value>() == SIZE as usize);
+        Layout { inner: inner as i32, data: find(data), len: find(len), cap: find(cap) }
+    }
+}
+
+/// A value while generating code.
+#[derive(Clone, Copy, Debug)]
+enum Val {
+    Int(V),
+    Float(V),
+    Bool(V),
+    /// A value that is only a tag.
+    Tag(i64),
+    /// At this address, and owned by something else. Only good until something can change it.
+    Borrow(V, i32),
+    /// Owned by the frame.
+    Temp(usize),
+    /// The code here is never reached.
+    Never,
+}
+
+#[derive(Clone, Copy)]
+enum Slot {
+    Var(Variable, Repr),
+    Memory,
+    /// Holds unit.
+    Nothing,
+}
+
+/// A step into a place, with its index already worked out.
+enum Stepped<'p> {
+    Field(usize),
+    Index(V, &'p Node),
+    Key(usize, &'p Node),
+}
+
+struct Loop {
+    exit: ir::Block,
+    next: ir::Block,
+    tmp: usize,
+    provides: usize,
+}
+
+struct Jit<'p> {
+    module: JITModule,
+    p: &'p Program,
+    layout: Layout,
+    ids: HashMap<*const Func, FuncId>,
+    todo: Vec<&'p Func>,
+}
+
+/// Compiles these functions and everything they use. The code is never freed.
+pub fn compile<'p>(p: &'p Program, roots: impl Iterator<Item = &'p Func>) -> Result<(), Diag> {
+    let mut flags = settings::builder();
+    let check = if cfg!(debug_assertions) { "true" } else { "false" };
+    for (name, value) in [
+        ("opt_level", "speed"),
+        ("enable_verifier", check),
+        ("probestack_strategy", "inline"),
+        ("enable_probestack", "true"),
+    ] {
+        flags.set(name, value).expect("a known setting");
+    }
+    let isa = cranelift_native::builder().expect("Fire supports this processor");
+    let isa = isa.finish(settings::Flags::new(flags)).expect("the settings go together");
+    let module = JITModule::new(JITBuilder::with_isa(isa, default_libcall_names()));
+    let mut jit = Jit { module, p, layout: Layout::find(), ids: HashMap::new(), todo: vec![] };
+    for f in roots {
+        jit.id(f);
+    }
+    let mut done = Vec::new();
+    let mut ctx = jit.module.make_context();
+    let mut fctx = FunctionBuilderContext::new();
+    while let Some(f) = jit.todo.pop() {
+        let id = jit.id(f);
+        ctx.func.signature = jit.signature(f);
+        Gen::new(FunctionBuilder::new(&mut ctx.func, &mut fctx), &mut jit, f).function()?;
+        jit.module.define_function(id, &mut ctx).expect("the code is valid");
+        jit.module.clear_context(&mut ctx);
+        // Rust calls this one, with everything in the frame.
+        let mut sig = jit.module.make_signature();
+        sig.params = vec![AbiParam::new(I64); 2];
+        sig.returns = vec![AbiParam::new(I8)];
+        let entry = jit.module.declare_anonymous_function(&sig).expect("a valid signature");
+        ctx.func.signature = sig;
+        jit.entry(FunctionBuilder::new(&mut ctx.func, &mut fctx), f, id);
+        jit.module.define_function(entry, &mut ctx).expect("the code is valid");
+        jit.module.clear_context(&mut ctx);
+        done.push((f, entry));
+    }
+    jit.module.finalize_definitions().expect("memory for the code");
+    for (f, entry) in done {
+        f.entry.set(jit.module.get_finalized_function(entry));
+    }
+    Ok(())
+}
+
+fn register(r: Repr) -> Option<Type> {
+    match r {
+        Repr::Int => Some(I64),
+        Repr::Float => Some(F64),
+        Repr::Bool => Some(I8),
+        Repr::Unit | Repr::Boxed => None,
+    }
+}
+
+/// The slots that are filled before the function starts.
+fn filled(f: &Func) -> impl Iterator<Item = (usize, Repr)> + '_ {
+    (0..f.params).chain(f.captured.iter().copied()).map(|i| (i, f.repr(f.slots[i])))
+}
+
+fn load_scalar(b: &mut FunctionBuilder, r: Repr, at: V, offset: i32) -> V {
+    match r {
+        Repr::Bool => b.ins().load(I8, FLAGS, at, offset + 1),
+        r => b.ins().load(register(r).expect("a scalar"), FLAGS, at, offset + PAYLOAD),
+    }
+}
+
+fn store_scalar(b: &mut FunctionBuilder, r: Repr, v: V, at: V, offset: i32) {
+    let head = match r {
+        Repr::Int => b.ins().iconst(I64, INT),
+        Repr::Float => b.ins().iconst(I64, FLOAT),
+        _ => {
+            let v = b.ins().uextend(I64, v);
+            let v = b.ins().ishl_imm_u(v, 8);
+            b.ins().bor_imm_u(v, BOOL)
+        }
+    };
+    // All eight bytes, so that a copy can read them at once.
+    b.ins().store(FLAGS, head, at, offset);
+    if r != Repr::Bool {
+        b.ins().store(FLAGS, v, at, offset + PAYLOAD);
+    }
+}
+
+/// Whether evaluating this can't change any variable. It may fail.
+fn quiet(n: &Node) -> bool {
+    match &n.kind {
+        Kind::Int(_) | Kind::Float(_) | Kind::Bool(_) | Kind::Str(_) | Kind::Unit | Kind::None | Kind::Load(_) => true,
+        Kind::Field(x, _) | Kind::Not(x) | Kind::Neg(x) | Kind::Some(x) => quiet(x),
+        Kind::Index(a, b) | Kind::Key(a, b) | Kind::Binary(_, a, b) => quiet(a) && quiet(b),
+        Kind::Method(m, x, args) => (*m as usize) < Method::ListMap as usize && quiet(x) && args.iter().all(quiet),
+        _ => false,
+    }
+}
+
+impl<'p> Jit<'p> {
+    /// Scalars are passed in registers and the rest in the frame, which starts with the parameters.
+    fn signature(&self, f: &Func) -> Signature {
+        let mut sig = Signature::new(CallConv::Tail);
+        sig.params = vec![AbiParam::new(I64); 3];
+        sig.params.extend(filled(f).filter_map(|(_, r)| register(r)).map(AbiParam::new));
+        sig.returns = vec![AbiParam::new(I8)];
+        sig.returns.extend(register(f.repr(f.ret)).map(AbiParam::new));
+        sig
+    }
+
+    fn id(&mut self, f: &'p Func) -> FuncId {
+        if let Some(id) = self.ids.get(&(f as *const Func)) {
+            return *id;
+        }
+        let sig = self.signature(f);
+        let id = self.module.declare_anonymous_function(&sig).expect("a valid signature");
+        self.ids.insert(f, id);
+        self.todo.push(f);
+        id
+    }
+
+    fn entry(&mut self, mut b: FunctionBuilder, f: &Func, id: FuncId) {
+        let start = b.create_block();
+        b.append_block_params_for_function_params(start);
+        b.switch_to_block(start);
+        let (vm, base) = (b.block_params(start)[0], b.block_params(start)[1]);
+        let depth = b.ins().load(I64, FLAGS, vm, VM_DEPTH);
+        let mut args = vec![vm, base, depth];
+        for (i, r) in filled(f) {
+            if register(r).is_some() {
+                args.push(load_scalar(&mut b, r, base, (i as i64 * SIZE) as i32));
+            }
+        }
+        let callee = self.module.declare_func_in_func(id, b.func);
+        let call = b.ins().call(callee, &args);
+        let results = b.inst_results(call).to_vec();
+        if let Some(v) = results.get(1) {
+            let at = if f.in_memory { f.slots.len() } else { 0 };
+            store_scalar(&mut b, f.repr(f.ret), *v, base, (at as i64 * SIZE) as i32);
+        }
+        b.ins().return_(&[results[0]]);
+        b.seal_all_blocks();
+        b.finalize(self.module.target_config());
+    }
+}
+
+struct Gen<'a, 'p> {
+    b: FunctionBuilder<'a>,
+    jit: &'a mut Jit<'p>,
+    p: &'p Program,
+    f: &'p Func,
+    layout: Layout,
+    vm: V,
+    base: V,
+    depth: V,
+    slots: Vec<Slot>,
+    tmp: usize,
+    max_tmp: usize,
+    loops: Vec<Loop>,
+    /// Where to go when something fails, for each `provide` around this code.
+    fails: Vec<ir::Block>,
+    /// Blocks that leave a `provide` and go on to the second block.
+    leaves: Vec<(ir::Block, ir::Block)>,
+    done: ir::Block,
+    sigs: Vec<(Vec<Type>, Option<Type>, SigRef)>,
+}
+
+impl<'a, 'p> Gen<'a, 'p> {
+    fn new(mut b: FunctionBuilder<'a>, jit: &'a mut Jit<'p>, f: &'p Func) -> Self {
+        let start = b.create_block();
+        b.append_block_params_for_function_params(start);
+        b.switch_to_block(start);
+        let params = b.block_params(start).to_vec();
+        let slots: Vec<Slot> = (f.slots.iter())
+            .map(|t| match f.repr(*t) {
+                _ if f.in_memory => Slot::Memory,
+                Repr::Boxed => Slot::Memory,
+                Repr::Unit => Slot::Nothing,
+                r => Slot::Var(b.declare_var(register(r).expect("a scalar")), r),
+            })
+            .collect();
+        let mut regs = params[3..].iter();
+        for (i, _) in filled(f) {
+            if let Slot::Var(var, _) = slots[i] {
+                b.def_var(var, *regs.next().expect("one for each scalar"));
+            }
+        }
+        let (fail, done) = (b.create_block(), b.create_block());
+        b.set_cold_block(fail);
+        let (p, layout) = (jit.p, jit.layout);
+        Gen {
+            b,
+            jit,
+            p,
+            f,
+            layout,
+            vm: params[0],
+            base: params[1],
+            depth: params[2],
+            slots,
+            tmp: 0,
+            max_tmp: 0,
+            loops: vec![],
+            fails: vec![fail],
+            leaves: vec![],
+            done,
+            sigs: vec![],
+        }
+    }
+
+    fn function(mut self) -> Result<(), Diag> {
+        let f = self.f;
+        let ret = f.repr(f.ret);
+        let results: Vec<V> = match ret {
+            Repr::Unit => vec![],
+            Repr::Boxed => vec![self.b.append_block_param(self.done, I64), self.b.append_block_param(self.done, I64)],
+            r => vec![self.b.append_block_param(self.done, register(r).expect("a scalar"))],
+        };
+        let v = self.eval(&f.body);
+        self.leave(v);
+
+        for (from, to) in std::mem::take(&mut self.leaves) {
+            self.b.switch_to_block(from);
+            self.rt(rt::pop_env as *const u8, &[self.vm], None);
+            self.jump(to, &[]);
+        }
+
+        self.b.switch_to_block(self.done);
+        if !f.in_memory {
+            self.clear_slots();
+        }
+        let status = self.b.ins().iconst(I8, 0);
+        if ret == Repr::Boxed {
+            let at = if f.in_memory { f.slots.len() } else { 0 };
+            self.put(self.base, (at as i64 * SIZE) as i32, (results[0], results[1]));
+            self.b.ins().return_(&[status]);
+        } else {
+            self.b.ins().return_(&[&[status], results.as_slice()].concat());
+        }
+
+        self.b.switch_to_block(self.fails[0]);
+        let frame = f.slots.len() + self.max_tmp;
+        let n = self.int(frame as i64);
+        self.rt(rt::clear as *const u8, &[self.base, n], None);
+        let mut out = vec![self.b.ins().iconst(I8, 1)];
+        if register(ret).is_some() {
+            out.push(self.scalar(Val::Never, ret));
+        }
+        self.b.ins().return_(&out);
+        self.b.seal_all_blocks();
+        let config = self.jit.module.target_config();
+        self.b.finalize(config);
+        if frame > MAX_FRAME {
+            return Err(Diag::new(f.body.span, "this function is too large"));
+        }
+        Ok(())
+    }
+
+    fn clear_slots(&mut self) {
+        let boxed: Vec<usize> = (0..self.slots.len()).filter(|i| matches!(self.slots[*i], Slot::Memory)).collect();
+        if boxed.len() > 6 {
+            let n = self.int(self.slots.len() as i64);
+            self.rt(rt::clear as *const u8, &[self.base, n], None);
+            return;
+        }
+        for i in boxed {
+            self.drop_at(self.base, (i as i64 * SIZE) as i32);
+        }
+    }
+
+    // ---- small helpers ----
+
+    fn int(&mut self, i: i64) -> V {
+        self.b.ins().iconst(I64, i)
+    }
+
+    /// The address of something that outlives the code.
+    fn pin<T>(&mut self, x: &T) -> V {
+        self.int(x as *const T as i64)
+    }
+
+    fn load(&mut self, at: V, offset: i32) -> V {
+        self.b.ins().load(I64, FLAGS, at, offset)
+    }
+
+    fn jump(&mut self, to: ir::Block, args: &[V]) {
+        let args: Vec<BlockArg> = args.iter().map(|v| BlockArg::Value(*v)).collect();
+        self.b.ins().jump(to, &args);
+    }
+
+    fn branch(&mut self, c: V, yes: ir::Block, no: ir::Block) {
+        self.b.ins().brif(c, yes, &[], no, &[]);
+    }
+
+    /// Goes on in a new block. Used after a jump away, so it is never reached.
+    fn never(&mut self) -> Val {
+        let b = self.b.create_block();
+        self.b.switch_to_block(b);
+        Val::Never
+    }
+
+    /// Calls one of the functions in `runtime::rt`.
+    fn rt(&mut self, f: *const u8, args: &[V], ret: Option<Type>) -> Option<V> {
+        let f = self.int(f as i64);
+        self.rt_at(f, args, ret)
+    }
+
+    fn rt_at(&mut self, f: V, args: &[V], ret: Option<Type>) -> Option<V> {
+        let types: Vec<Type> = args.iter().map(|v| self.b.func.dfg.value_type(*v)).collect();
+        let sig = match self.sigs.iter().find(|s| s.0 == types && s.1 == ret) {
+            Some(s) => s.2,
+            None => {
+                let mut sig = self.jit.module.make_signature();
+                sig.params = types.iter().map(|t| AbiParam::new(*t)).collect();
+                sig.returns = ret.iter().map(|t| AbiParam::new(*t)).collect();
+                let sig = self.b.import_signature(sig);
+                self.sigs.push((types, ret, sig));
+                sig
+            }
+        };
+        let call = self.b.ins().call_indirect(sig, f, args);
+        self.b.inst_results(call).first().copied()
+    }
+
+    fn fail_block(&self) -> ir::Block {
+        *self.fails.last().expect("the function has one")
+    }
+
+    /// Goes to the failure block when a helper returned something other than 0.
+    fn check(&mut self, status: Option<V>) {
+        let ok = self.b.create_block();
+        self.branch(status.expect("this helper returns a status"), self.fail_block(), ok);
+        self.b.switch_to_block(ok);
+    }
+
+    fn fail_if(&mut self, c: V, n: &Node, why: Failure, a: Option<V>, b: Option<V>) {
+        let (bad, ok) = (self.b.create_block(), self.b.create_block());
+        self.b.set_cold_block(bad);
+        self.branch(c, bad, ok);
+        self.b.switch_to_block(bad);
+        let zero = self.int(0);
+        let args = [self.vm, self.pin(n), self.int(why as i64), a.unwrap_or(zero), b.unwrap_or(zero)];
+        self.rt(rt::fail as *const u8, &args, None);
+        self.jump(self.fail_block(), &[]);
+        self.b.switch_to_block(ok);
+    }
+
+    // ---- values ----
+
+    fn offset(&self, tmp: usize) -> i32 {
+        ((self.slots.len() + tmp) as i64 * SIZE) as i32
+    }
+
+    fn address(&mut self, at: V, offset: i32) -> V {
+        self.b.ins().iadd_imm_s(at, offset as i64)
+    }
+
+    fn temp_address(&mut self, tmp: usize) -> V {
+        self.address(self.base, self.offset(tmp))
+    }
+
+    /// Sets how many temporaries are in use.
+    fn set_tmp(&mut self, n: usize) {
+        self.tmp = n;
+        self.max_tmp = self.max_tmp.max(n);
+    }
+
+    fn put(&mut self, at: V, offset: i32, (head, payload): (V, V)) {
+        self.b.ins().store(FLAGS, head, at, offset);
+        self.b.ins().store(FLAGS, payload, at, offset + PAYLOAD);
+    }
+
+    fn is_pointer(&mut self, at: V, offset: i32) -> V {
+        let tag = self.b.ins().load(I8, FLAGS, at, offset);
+        self.b.ins().icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, tag, POINTERS)
+    }
+
+    /// Drops a value and leaves one without a pointer.
+    fn drop_at(&mut self, at: V, offset: i32) {
+        let c = self.is_pointer(at, offset);
+        let (yes, last, shared, end) =
+            (self.b.create_block(), self.b.create_block(), self.b.create_block(), self.b.create_block());
+        self.branch(c, yes, end);
+        self.b.switch_to_block(yes);
+        let whole = self.load(at, offset + PAYLOAD);
+        let count = self.load(whole, 0);
+        let c = self.b.ins().icmp_imm_u(IntCC::Equal, count, 1);
+        self.branch(c, last, shared);
+        self.b.switch_to_block(shared);
+        let count = self.b.ins().iadd_imm_s(count, -1);
+        self.b.ins().store(FLAGS, count, whole, 0);
+        let unit = self.int(UNIT);
+        self.b.ins().store(FLAGS, unit, at, offset);
+        self.jump(end, &[]);
+        self.b.switch_to_block(last);
+        let at = self.address(at, offset);
+        self.rt(rt::drop as *const u8, &[at], None);
+        self.jump(end, &[]);
+        self.b.switch_to_block(end);
+    }
+
+    /// An owned copy of the value at an address.
+    fn copy(&mut self, at: V, offset: i32) -> (V, V) {
+        let head = self.load(at, offset);
+        let payload = self.load(at, offset + PAYLOAD);
+        let tag = self.b.ins().ireduce(I8, head);
+        let c = self.b.ins().icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, tag, POINTERS);
+        let (yes, end) = (self.b.create_block(), self.b.create_block());
+        self.branch(c, yes, end);
+        self.b.switch_to_block(yes);
+        let count = self.load(payload, 0);
+        let count = self.b.ins().iadd_imm_s(count, 1);
+        self.b.ins().store(FLAGS, count, payload, 0);
+        self.jump(end, &[]);
+        self.b.switch_to_block(end);
+        (head, payload)
+    }
+
+    /// Moves a value into registers, which own it then.
+    fn take(&mut self, v: Val) -> (V, V) {
+        match v {
+            Val::Int(x) => (self.int(INT), x),
+            Val::Float(x) => (self.int(FLOAT), self.b.ins().bitcast(I64, MemFlagsData::new(), x)),
+            Val::Bool(x) => {
+                let x = self.b.ins().uextend(I64, x);
+                let x = self.b.ins().ishl_imm_u(x, 8);
+                (self.b.ins().bor_imm_u(x, BOOL), self.int(0))
+            }
+            Val::Tag(t) => (self.int(t), self.int(0)),
+            Val::Never => (self.int(UNIT), self.int(0)),
+            Val::Borrow(at, offset) => self.copy(at, offset),
+            Val::Temp(t) => {
+                let offset = self.offset(t);
+                let pair = (self.load(self.base, offset), self.load(self.base, offset + PAYLOAD));
+                let unit = self.int(UNIT);
+                self.b.ins().store(FLAGS, unit, self.base, offset);
+                self.tmp = t;
+                pair
+            }
+        }
+    }
+
+    /// Makes the value a temporary, on top of the ones in use unless it already is one.
+    fn to_temp(&mut self, v: Val) -> usize {
+        if let Val::Temp(t) = v {
+            return t;
+        }
+        let t = self.tmp;
+        if !matches!(v, Val::Never) {
+            let pair = self.take(v);
+            self.put(self.base, self.offset(t), pair);
+        }
+        self.set_tmp(t + 1);
+        t
+    }
+
+    fn free(&mut self, v: Val) {
+        if let Val::Temp(t) = v {
+            self.drop_at(self.base, self.offset(t));
+            self.tmp = t;
+        }
+    }
+
+    /// The value in a register.
+    fn scalar(&mut self, v: Val, r: Repr) -> V {
+        match v {
+            Val::Int(x) | Val::Float(x) | Val::Bool(x) => x,
+            Val::Borrow(at, offset) => load_scalar(&mut self.b, r, at, offset),
+            Val::Temp(t) => {
+                self.tmp = t;
+                let offset = self.offset(t);
+                load_scalar(&mut self.b, r, self.base, offset)
+            }
+            Val::Never | Val::Tag(_) => match r {
+                Repr::Float => self.b.ins().f64const(0.0),
+                Repr::Bool => self.b.ins().iconst(I8, 0),
+                _ => self.int(0),
+            },
+        }
+    }
+
+    fn of_scalar(r: Repr, v: V) -> Val {
+        match r {
+            Repr::Int => Val::Int(v),
+            Repr::Float => Val::Float(v),
+            Repr::Bool => Val::Bool(v),
+            r => unreachable!("{r:?} isn't a scalar"),
+        }
+    }
+
+    /// Puts scalars in registers when the type is known to be one.
+    fn fit(&mut self, v: Val, r: Repr) -> Val {
+        match (r, v) {
+            (_, Val::Never) | (Repr::Boxed, _) => v,
+            (Repr::Unit, _) => {
+                self.free(v);
+                Val::Tag(UNIT)
+            }
+            _ => {
+                let x = self.scalar(v, r);
+                Self::of_scalar(r, x)
+            }
+        }
+    }
+
+    /// The address of a value in memory. The other kinds become a temporary first.
+    fn place_of(&mut self, v: Val) -> (V, i32) {
+        match v {
+            Val::Borrow(at, offset) => (at, offset),
+            v => {
+                let t = self.to_temp(v);
+                (self.base, self.offset(t))
+            }
+        }
+    }
+
+    /// A value inside `whole`, which isn't needed any longer.
+    fn part(&mut self, whole: Val, at: V, offset: i32, r: Repr) -> Val {
+        let Val::Temp(t) = whole else { return self.fit(Val::Borrow(at, offset), r) };
+        if register(r).is_some() {
+            let x = load_scalar(&mut self.b, r, at, offset);
+            self.free(whole);
+            return Self::of_scalar(r, x);
+        }
+        let pair = self.copy(at, offset);
+        self.free(whole);
+        self.put(self.base, self.offset(t), pair);
+        self.set_tmp(t + 1);
+        self.fit(Val::Temp(t), r)
+    }
+
+    fn constant(&mut self, v: Value) -> Val {
+        let at = self.pin(Box::leak(Box::new(v)));
+        Val::Borrow(at, 0)
+    }
+
+    fn read(&mut self, loc: Loc) -> Val {
+        match loc {
+            Loc::State(i) => {
+                let i = self.int(i as i64);
+                let at = self.rt(rt::state as *const u8, &[self.vm, i], Some(I64)).expect("returns an address");
+                Val::Borrow(at, 0)
+            }
+            Loc::Local(i) => match self.slots[i] {
+                Slot::Var(var, r) => {
+                    let x = self.b.use_var(var);
+                    Self::of_scalar(r, x)
+                }
+                Slot::Memory => Val::Borrow(self.base, (i as i64 * SIZE) as i32),
+                Slot::Nothing => Val::Tag(UNIT),
+            },
+        }
+    }
+
+    fn set_slot(&mut self, i: usize, v: Val) {
+        match self.slots[i] {
+            Slot::Var(var, r) => {
+                let x = self.scalar(v, r);
+                self.b.def_var(var, x);
+            }
+            Slot::Memory => {
+                let pair = self.take(v);
+                let offset = (i as i64 * SIZE) as i32;
+                self.drop_at(self.base, offset);
+                self.put(self.base, offset, pair);
+            }
+            Slot::Nothing => self.free(v),
+        }
+    }
+
+    // ---- control flow ----
+
+    /// Ends one of the branches that come together in `join`. `tmp` is what it was before them.
+    fn end_branch(&mut self, v: Val, r: Repr, join: ir::Block, tmp: usize) {
+        match r {
+            Repr::Unit => {
+                self.free(v);
+                self.jump(join, &[]);
+            }
+            Repr::Boxed => {
+                let t = self.to_temp(v);
+                debug_assert_eq!(t, tmp);
+                self.jump(join, &[]);
+            }
+            r => {
+                let x = self.scalar(v, r);
+                self.jump(join, &[x]);
+            }
+        }
+        self.tmp = tmp;
+    }
+
+    fn join_block(&mut self, r: Repr) -> ir::Block {
+        let join = self.b.create_block();
+        if let Some(t) = register(r) {
+            self.b.append_block_param(join, t);
+        }
+        join
+    }
+
+    fn joined(&mut self, r: Repr, join: ir::Block) -> Val {
+        self.b.switch_to_block(join);
+        match r {
+            Repr::Unit => Val::Tag(UNIT),
+            Repr::Boxed => {
+                self.set_tmp(self.tmp + 1);
+                Val::Temp(self.tmp - 1)
+            }
+            r => Self::of_scalar(r, self.b.block_params(join)[0]),
+        }
+    }
+
+    /// Goes to `yes` or `no`.
+    fn cond(&mut self, n: &'p Node, yes: ir::Block, no: ir::Block) {
+        match &n.kind {
+            Kind::Binary(op @ (BinOp::And | BinOp::Or), l, r) => {
+                let more = self.b.create_block();
+                if *op == BinOp::And {
+                    self.cond(l, more, no);
+                } else {
+                    self.cond(l, yes, more);
+                }
+                self.b.switch_to_block(more);
+                self.cond(r, yes, no);
+            }
+            Kind::Not(x) => self.cond(x, no, yes),
+            _ => {
+                let v = self.eval(n);
+                let c = self.scalar(v, Repr::Bool);
+                self.branch(c, yes, no);
+            }
+        }
+    }
+
+    /// Returns from the function.
+    fn leave(&mut self, v: Val) {
+        let args = match self.f.repr(self.f.ret) {
+            Repr::Unit => {
+                self.free(v);
+                vec![]
+            }
+            Repr::Boxed => {
+                let (a, b) = self.take(v);
+                vec![a, b]
+            }
+            r => vec![self.scalar(v, r)],
+        };
+        self.unwind(0, 0);
+        self.jump(self.done, &args);
+    }
+
+    /// Cleans up before jumping out to code with fewer temporaries and `provide`s.
+    fn unwind(&mut self, tmp: usize, provides: usize) {
+        for t in tmp..self.tmp {
+            self.drop_at(self.base, self.offset(t));
+        }
+        for _ in provides..self.fails.len() - 1 {
+            self.rt(rt::pop_env as *const u8, &[self.vm], None);
+        }
+    }
+
+    /// Runs the body of a loop. It continues at `next`.
+    fn body(&mut self, body: &'p Node, next: ir::Block, exit: ir::Block) {
+        self.loops.push(Loop { exit, next, tmp: self.tmp, provides: self.fails.len() - 1 });
+        let v = self.eval(body);
+        self.free(v);
+        self.jump(next, &[]);
+        self.loops.pop();
+    }
+
+    // ---- calls ----
+
+    /// Prepares for a helper that can run Fire code. `n` temporaries stay in use.
+    fn sync(&mut self, n: usize) {
+        self.max_tmp = self.max_tmp.max(n);
+        let top = self.temp_address(n);
+        self.b.ins().store(FLAGS, top, self.vm, VM_TOP);
+        self.b.ins().store(FLAGS, self.depth, self.vm, VM_DEPTH);
+    }
+
+    /// Lets the runtime do the work of `n` with the `count` temporaries from `first` on.
+    fn op(&mut self, n: &'p Node, first: usize, count: usize) -> Val {
+        self.sync(first + count.max(1));
+        let args = [self.vm, self.pin(n), self.temp_address(first), self.int(count as i64)];
+        let status = self.rt(rt::op as *const u8, &args, Some(I8));
+        self.check(status);
+        self.set_tmp(first + 1);
+        Val::Temp(first)
+    }
+
+    fn op_with(&mut self, n: &'p Node, parts: impl IntoIterator<Item = &'p Node>) -> Val {
+        let first = self.tmp;
+        let mut count = 0;
+        for x in parts {
+            let v = self.eval(x);
+            self.to_temp(v);
+            count += 1;
+        }
+        self.op(n, first, count)
+    }
+
+    fn call(&mut self, n: &'p Node, id: usize, args: &'p [Node]) -> Val {
+        let callee: &'p Func = &self.p.fns[id];
+        let first = self.tmp;
+        let mut regs = vec![];
+        for (i, x) in args.iter().enumerate() {
+            let v = self.eval(x);
+            match callee.repr(callee.slots[i]) {
+                Repr::Boxed => {
+                    self.to_temp(v);
+                }
+                Repr::Unit => self.free(v),
+                r => regs.push(self.scalar(v, r)),
+            }
+            self.set_tmp(first + i + 1);
+        }
+        self.check_depth(n, first);
+        self.enter(n, callee, first, &regs)
+    }
+
+    /// Fails when there are too many calls, or no room for a frame after `first` temporaries.
+    fn check_depth(&mut self, n: &Node, first: usize) {
+        let base = self.temp_address(first);
+        let deep = self.b.ins().icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, self.depth, MAX_CALLS as i64);
+        let limit = self.load(self.vm, VM_LIMIT);
+        let full = self.b.ins().icmp(IntCC::UnsignedGreaterThan, base, limit);
+        let c = self.b.ins().bor(deep, full);
+        self.fail_if(c, n, Failure::TooDeep, None, None);
+    }
+
+    /// Calls a function whose frame is at `first` and already has the values that go there.
+    fn enter(&mut self, n: &Node, callee: &'p Func, first: usize, scalars: &[V]) -> Val {
+        self.max_tmp = self.max_tmp.max(first + 1);
+        let depth = self.b.ins().iadd_imm_s(self.depth, 1);
+        let mut regs = vec![self.vm, self.temp_address(first), depth];
+        regs.extend(scalars);
+        let id = self.jit.id(callee);
+        let f = self.jit.module.declare_func_in_func(id, self.b.func);
+        let call = self.b.ins().call(f, &regs);
+        let results = self.b.inst_results(call).to_vec();
+        let (bad, ok) = (self.b.create_block(), self.b.create_block());
+        self.b.set_cold_block(bad);
+        self.branch(results[0], bad, ok);
+        self.b.switch_to_block(bad);
+        let args = [self.vm, self.pin(n), self.pin(callee)];
+        self.rt(rt::trace as *const u8, &args, None);
+        self.jump(self.fail_block(), &[]);
+        self.b.switch_to_block(ok);
+        self.tmp = first;
+        match callee.repr(callee.ret) {
+            Repr::Unit => Val::Tag(UNIT),
+            Repr::Boxed => {
+                self.set_tmp(first + 1);
+                Val::Temp(first)
+            }
+            r => Self::of_scalar(r, results[1]),
+        }
+    }
+
+    fn call_value(&mut self, n: &'p Node, f: &'p Node, args: &'p [Node]) -> Val {
+        let first = self.tmp;
+        for x in std::iter::once(f).chain(args) {
+            let v = self.eval(x);
+            self.to_temp(v);
+        }
+        self.sync(first + 1 + args.len().max(1));
+        let (value, base) = (self.temp_address(first), self.temp_address(first + 1));
+        let code = self.rt(rt::ready as *const u8, &[self.vm, value, base], Some(I64)).expect("returns an address");
+        let (direct, other, end) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+        self.b.set_cold_block(other);
+        self.branch(code, direct, other);
+
+        self.b.switch_to_block(direct);
+        let status = self.rt_at(code, &[self.vm, base], Some(I8)).expect("returns a status");
+        let (bad, ok) = (self.b.create_block(), self.b.create_block());
+        self.b.set_cold_block(bad);
+        self.branch(status, bad, ok);
+        self.b.switch_to_block(bad);
+        let what = [self.vm, self.pin(n), value];
+        self.rt(rt::trace_value as *const u8, &what, None);
+        self.jump(self.fail_block(), &[]);
+        self.b.switch_to_block(ok);
+        self.set_tmp(first + 2);
+        let pair = self.take(Val::Temp(first + 1));
+        self.free(Val::Temp(first));
+        self.put(self.base, self.offset(first), pair);
+        self.jump(end, &[]);
+
+        self.b.switch_to_block(other);
+        self.op(n, first, args.len() + 1);
+        self.jump(end, &[]);
+        self.b.switch_to_block(end);
+        self.set_tmp(first + 1);
+        Val::Temp(first)
+    }
+
+    // ---- operators ----
+
+    /// Evaluates both. The first is copied if the second could change it.
+    fn both(&mut self, l: &'p Node, r: &'p Node) -> (Val, Val) {
+        let mut a = self.eval(l);
+        if matches!(a, Val::Borrow(..)) && !quiet(r) {
+            a = Val::Temp(self.to_temp(a));
+        }
+        (a, self.eval(r))
+    }
+
+    fn compare(&mut self, op: &'p BinOp, a: &mut Val, b: &mut Val) -> V {
+        let tag = |v: &Val| if let Val::Tag(t) = v { Some(*t) } else { None };
+        match (*a, *b) {
+            (Val::Never, _) | (_, Val::Never) => return self.b.ins().iconst(I8, 0),
+            (Val::Int(x), Val::Int(y)) | (Val::Bool(x), Val::Bool(y)) => {
+                let cc = match op {
+                    BinOp::Eq => IntCC::Equal,
+                    BinOp::Ne => IntCC::NotEqual,
+                    BinOp::Lt => IntCC::SignedLessThan,
+                    BinOp::Le => IntCC::SignedLessThanOrEqual,
+                    BinOp::Gt => IntCC::SignedGreaterThan,
+                    _ => IntCC::SignedGreaterThanOrEqual,
+                };
+                return self.b.ins().icmp(cc, x, y);
+            }
+            (Val::Float(x), Val::Float(y)) => {
+                let cc = match op {
+                    BinOp::Eq => FloatCC::Equal,
+                    BinOp::Ne => FloatCC::NotEqual,
+                    BinOp::Lt => FloatCC::LessThan,
+                    BinOp::Le => FloatCC::LessThanOrEqual,
+                    BinOp::Gt => FloatCC::GreaterThan,
+                    _ => FloatCC::GreaterThanOrEqual,
+                };
+                return self.b.ins().fcmp(cc, x, y);
+            }
+            _ => {}
+        }
+        let x = self.place_of(*a);
+        // Remember the ones that became temporaries, for `free` and `assert`.
+        if !matches!(a, Val::Borrow(..) | Val::Temp(_)) {
+            *a = Val::Temp(self.tmp - 1);
+        }
+        // Comparing with `none` only needs the tag.
+        if let (Some(t), BinOp::Eq | BinOp::Ne) = (tag(b), op) {
+            let found = self.b.ins().load(I8, FLAGS, x.0, x.1);
+            let cc = if *op == BinOp::Eq { IntCC::Equal } else { IntCC::NotEqual };
+            return self.b.ins().icmp_imm_u(cc, found, t);
+        }
+        let y = self.place_of(*b);
+        if !matches!(b, Val::Borrow(..) | Val::Temp(_)) {
+            *b = Val::Temp(self.tmp - 1);
+        }
+        let args = [self.pin(op), self.address(x.0, x.1), self.address(y.0, y.1)];
+        self.rt(rt::compare as *const u8, &args, Some(I8)).expect("returns a bool")
+    }
+
+    /// Drops values that aren't on top of the stack in order, back to `tmp` temporaries.
+    fn free_both(&mut self, a: Val, b: Val, tmp: usize) {
+        self.free(a);
+        self.free(b);
+        self.tmp = tmp;
+    }
+
+    fn arith(&mut self, op: BinOp, n: &Node, r: Repr, a: V, b: V, by: Option<i64>) -> V {
+        if r == Repr::Float {
+            return match op {
+                BinOp::Add => self.b.ins().fadd(a, b),
+                BinOp::Sub => self.b.ins().fsub(a, b),
+                BinOp::Mul => self.b.ins().fmul(a, b),
+                BinOp::Div => self.b.ins().fdiv(a, b),
+                _ => self.rt(rt::fmod as *const u8, &[a, b], Some(F64)).expect("returns a float"),
+            };
+        }
+        let (v, too_large) = match op {
+            BinOp::Add => self.b.ins().sadd_overflow(a, b),
+            BinOp::Sub => self.b.ins().ssub_overflow(a, b),
+            BinOp::Mul => self.b.ins().smul_overflow(a, b),
+            _ => {
+                if by.is_none_or(|by| by == 0) {
+                    let c = self.b.ins().icmp_imm_s(IntCC::Equal, b, 0);
+                    self.fail_if(c, n, Failure::DivideByZero, None, None);
+                }
+                if op == BinOp::Rem {
+                    return self.b.ins().srem(a, b);
+                }
+                if by.is_none_or(|by| by == -1) {
+                    let x = self.b.ins().icmp_imm_s(IntCC::Equal, a, i64::MIN);
+                    let y = self.b.ins().icmp_imm_s(IntCC::Equal, b, -1);
+                    let c = self.b.ins().band(x, y);
+                    self.fail_if(c, n, Failure::Overflow, None, None);
+                }
+                return self.b.ins().sdiv(a, b);
+            }
+        };
+        self.fail_if(too_large, n, Failure::Overflow, None, None);
+        v
+    }
+
+    fn binary(&mut self, n: &'p Node, op: &'p BinOp, l: &'p Node, r: &'p Node) -> Val {
+        let tmp = self.tmp;
+        match op {
+            BinOp::And | BinOp::Or => {
+                let (yes, no, join) = (self.b.create_block(), self.b.create_block(), self.join_block(Repr::Bool));
+                self.cond(n, yes, no);
+                for (b, v) in [(yes, 1), (no, 0)] {
+                    self.b.switch_to_block(b);
+                    let v = self.b.ins().iconst(I8, v);
+                    self.jump(join, &[v]);
+                }
+                return self.joined(Repr::Bool, join);
+            }
+            BinOp::Coalesce => {
+                let r_out = self.f.repr(n.ty);
+                if let Kind::Method(Method::MapGet, map, key) = &l.kind {
+                    return self.get_or(map, &key[0], r, r_out);
+                }
+                let v = self.eval(l);
+                let (at, offset) = self.place_of(v);
+                let v = if let Val::Borrow(..) = v { v } else { Val::Temp(tmp) };
+                let c = self.has_tag(at, offset, SOME);
+                let (yes, no, join) = (self.b.create_block(), self.b.create_block(), self.join_block(r_out));
+                self.branch(c, yes, no);
+                let used = self.tmp;
+                self.b.switch_to_block(yes);
+                let inner = self.load(at, offset + PAYLOAD);
+                let x = self.part(v, inner, self.layout.inner, r_out);
+                self.end_branch(x, r_out, join, tmp);
+                self.tmp = used;
+                self.b.switch_to_block(no);
+                self.free(v);
+                let x = self.eval(r);
+                self.end_branch(x, r_out, join, tmp);
+                return self.joined(r_out, join);
+            }
+            _ => {}
+        }
+        if op.is_comparison() {
+            let (mut a, mut b) = self.both(l, r);
+            let c = self.compare(op, &mut a, &mut b);
+            self.free_both(a, b, tmp);
+            return Val::Bool(c);
+        }
+        let (x, y) = (self.f.repr(l.ty), self.f.repr(r.ty));
+        if x == y && matches!(x, Repr::Int | Repr::Float) {
+            let a = self.eval(l);
+            let a = self.scalar(a, x);
+            let b = self.eval(r);
+            let b = self.scalar(b, y);
+            let by = if let Kind::Int(i) = r.kind { Some(i) } else { None };
+            return Self::of_scalar(x, self.arith(*op, n, x, a, b, by));
+        }
+        self.op_with(n, [l, r])
+    }
+
+    /// `map.get(key) ?? other`, without making the optional value.
+    fn get_or(&mut self, map: &'p Node, key: &'p Node, other: &'p Node, r: Repr) -> Val {
+        let tmp = self.tmp;
+        let (whole, i) = self.both(map, key);
+        let map = self.place_of(whole);
+        let (found, key) = self.find(map, i);
+        if !matches!(i, Val::Borrow(..)) {
+            self.drop_at(key.0, key.1);
+        }
+        let used = tmp + matches!(whole, Val::Temp(_)) as usize;
+        let (yes, no, join) = (self.b.create_block(), self.b.create_block(), self.join_block(r));
+        self.branch(found, yes, no);
+        self.tmp = used;
+        self.b.switch_to_block(yes);
+        let x = self.part(whole, found, 0, r);
+        self.end_branch(x, r, join, tmp);
+        self.tmp = used;
+        self.b.switch_to_block(no);
+        self.free(whole);
+        let x = self.eval(other);
+        self.end_branch(x, r, join, tmp);
+        self.joined(r, join)
+    }
+
+    fn has_tag(&mut self, at: V, offset: i32, tag: i64) -> V {
+        let t = self.b.ins().load(I8, FLAGS, at, offset);
+        self.b.ins().icmp_imm_u(IntCC::Equal, t, tag)
+    }
+
+    // ---- lists and places ----
+
+    /// The address of an item, after checking the index.
+    fn item(&mut self, list: V, i: V, n: &Node) -> V {
+        let len = self.load(list, self.layout.len);
+        let c = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, i, len);
+        self.fail_if(c, n, Failure::Index, Some(i), Some(len));
+        let data = self.load(list, self.layout.data);
+        let offset = self.b.ins().ishl_imm_u(i, 4);
+        self.b.ins().iadd(data, offset)
+    }
+
+    /// `whole[index]`, for lists and maps.
+    fn index(&mut self, n: &'p Node, whole: &'p Node, index: &'p Node, is_map: bool) -> Val {
+        let (r, tmp) = (self.f.repr(n.ty), self.tmp);
+        let local = matches!(whole.kind, Kind::Load(Loc::Local(_)));
+        let key = |g: &mut Self| {
+            let v = g.eval(index);
+            if is_map {
+                v
+            } else {
+                Val::Int(g.scalar(v, Repr::Int))
+            }
+        };
+        let (v, i);
+        if local && !quiet(index) {
+            // The index can change the variable, and the changed one is used.
+            i = key(self);
+            v = self.eval(whole);
+        } else {
+            let whole = self.eval(whole);
+            v = if quiet(index) || !matches!(whole, Val::Borrow(..)) { whole } else { Val::Temp(self.to_temp(whole)) };
+            i = key(self);
+        }
+        let (at, offset) = self.place_of(v);
+        let found = if is_map {
+            let (found, key) = self.find((at, offset), i);
+            let (bad, ok) = (self.b.create_block(), self.b.create_block());
+            self.b.set_cold_block(bad);
+            self.branch(found, ok, bad);
+            self.b.switch_to_block(bad);
+            let args = [self.vm, self.pin(n), self.address(key.0, key.1)];
+            self.rt(rt::no_key as *const u8, &args, None);
+            self.jump(self.fail_block(), &[]);
+            self.b.switch_to_block(ok);
+            if !matches!(i, Val::Borrow(..)) {
+                self.drop_at(key.0, key.1);
+            }
+            found
+        } else {
+            let i = self.scalar(i, Repr::Int);
+            let list = self.load(at, offset + PAYLOAD);
+            self.item(list, i, n)
+        };
+        self.tmp = tmp;
+        self.part(v, found, 0, r)
+    }
+
+    /// Looks up a key. Also returns where the key is, for the caller to drop.
+    fn find(&mut self, map: (V, i32), key: Val) -> (V, (V, i32)) {
+        let key = self.place_of(key);
+        let args = [self.address(map.0, map.1), self.address(key.0, key.1)];
+        (self.rt(rt::map_find as *const u8, &args, Some(I64)).expect("returns an address"), key)
+    }
+
+    fn steps(&mut self, place: &'p Place) -> Vec<Stepped<'p>> {
+        (place.steps.iter())
+            .map(|s| match s {
+                Step::Field(i) => Stepped::Field(*i),
+                Step::Index(n) => {
+                    let v = self.eval(n);
+                    Stepped::Index(self.scalar(v, Repr::Int), n)
+                }
+                Step::Key(n) => {
+                    let v = self.eval(n);
+                    Stepped::Key(self.to_temp(v), n)
+                }
+            })
+            .collect()
+    }
+
+    /// The list or struct at an address, after making sure that nothing else shares it.
+    fn own(&mut self, at: V, offset: i32) -> V {
+        let list = self.load(at, offset + PAYLOAD);
+        let count = self.load(list, 0);
+        let shared = self.b.ins().icmp_imm_u(IntCC::NotEqual, count, 1);
+        let (copy, end) = (self.b.create_block(), self.b.create_block());
+        let out = self.b.append_block_param(end, I64);
+        self.b.set_cold_block(copy);
+        self.b.ins().brif(shared, copy, &[], end, &[BlockArg::Value(list)]);
+        self.b.switch_to_block(copy);
+        let v = self.address(at, offset);
+        self.rt(rt::own as *const u8, &[v], None);
+        let list = self.load(at, offset + PAYLOAD);
+        self.jump(end, &[list]);
+        self.b.switch_to_block(end);
+        out
+    }
+
+    /// The address of a place that is about to change. With `insert`, a missing key at the end is added.
+    fn walk(&mut self, place: &'p Place, steps: &[Stepped<'p>], insert: bool) -> (V, i32) {
+        let Val::Borrow(mut at, mut offset) = self.read(place.root) else {
+            unreachable!("variables in registers have no parts")
+        };
+        for (i, s) in steps.iter().enumerate() {
+            (at, offset) = match s {
+                Stepped::Field(i) => {
+                    let fields = self.own(at, offset);
+                    (fields, PARTS + (*i as i64 * SIZE) as i32)
+                }
+                Stepped::Index(i, n) => {
+                    let list = self.own(at, offset);
+                    (self.item(list, *i, n), 0)
+                }
+                Stepped::Key(key, n) => {
+                    let insert = self.b.ins().iconst(I8, (insert && i + 1 == steps.len()) as i64);
+                    let args = [self.vm, self.pin(*n), self.address(at, offset), self.temp_address(*key), insert];
+                    let at = self.rt(rt::map_place as *const u8, &args, Some(I64)).expect("returns an address");
+                    let missing = self.b.ins().icmp_imm_u(IntCC::Equal, at, 0);
+                    self.check(Some(missing));
+                    (at, 0)
+                }
+            };
+        }
+        (at, offset)
+    }
+
+    fn assign(&mut self, n: &'p Node, place: &'p Place, op: Option<BinOp>, x: &'p Node) {
+        let tmp = self.tmp;
+        let r = self.f.repr(place.ty);
+        let by = if let Kind::Int(i) = x.kind { Some(i) } else { None };
+        if let Loc::Local(i) = place.root {
+            if let Slot::Var(var, r) = self.slots[i] {
+                let v = self.eval(x);
+                let mut v = self.scalar(v, r);
+                if let Some(op) = op {
+                    let old = self.b.use_var(var);
+                    v = self.arith(op, n, r, old, v, by);
+                }
+                return self.b.def_var(var, v);
+            }
+            if let Slot::Nothing = self.slots[i] {
+                let v = self.eval(x);
+                return self.free(v);
+            }
+        }
+        // Indexes are worked out before the value, in reading order.
+        let steps = self.steps(place);
+        let v = self.eval(x);
+        // The place can be inside what `v` borrows from.
+        let v = if let Val::Borrow(..) = v { Val::Temp(self.to_temp(v)) } else { v };
+        match op {
+            Some(op) if matches!(r, Repr::Int | Repr::Float) => {
+                let v = self.scalar(v, r);
+                let (at, offset) = self.walk(place, &steps, false);
+                let old = load_scalar(&mut self.b, r, at, offset);
+                let v = self.arith(op, n, r, old, v, by);
+                self.b.ins().store(FLAGS, v, at, offset + PAYLOAD);
+            }
+            Some(_) => {
+                let t = self.to_temp(v);
+                let (at, offset) = self.walk(place, &steps, false);
+                let args = [self.vm, self.pin(n), self.address(at, offset), self.temp_address(t)];
+                let status = self.rt(rt::update as *const u8, &args, Some(I8));
+                self.check(status);
+            }
+            None => {
+                let (at, offset) = self.walk(place, &steps, true);
+                let pair = self.take(v);
+                if r == Repr::Boxed {
+                    self.drop_at(at, offset);
+                }
+                self.put(at, offset, pair);
+            }
+        }
+        self.tmp = tmp;
+    }
+
+    fn push(&mut self, place: &'p Place, x: &'p Node) {
+        let tmp = self.tmp;
+        let v = self.eval(x);
+        let v = if let Val::Borrow(..) = v { Val::Temp(self.to_temp(v)) } else { v };
+        let steps = self.steps(place);
+        let (at, offset) = self.walk(place, &steps, false);
+        self.append(at, offset, v);
+        self.tmp = tmp;
+    }
+
+    /// Adds a value to the end of the list at an address.
+    fn append(&mut self, at: V, offset: i32, v: Val) {
+        let list = self.own(at, offset);
+        let len = self.load(list, self.layout.len);
+        let cap = self.load(list, self.layout.cap);
+        let c = self.b.ins().icmp(IntCC::UnsignedLessThan, len, cap);
+        let (fits, grow, end) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+        self.b.set_cold_block(grow);
+        self.branch(c, fits, grow);
+        let used = self.tmp;
+        self.b.switch_to_block(fits);
+        let data = self.load(list, self.layout.data);
+        let to = self.b.ins().ishl_imm_u(len, 4);
+        let to = self.b.ins().iadd(data, to);
+        let pair = self.take(v);
+        self.put(to, 0, pair);
+        let len = self.b.ins().iadd_imm_s(len, 1);
+        self.b.ins().store(FLAGS, len, list, self.layout.len);
+        self.jump(end, &[]);
+        self.tmp = used;
+        self.b.switch_to_block(grow);
+        let t = self.to_temp(v);
+        let args = [self.address(at, offset), self.temp_address(t)];
+        self.rt(rt::push as *const u8, &args, None);
+        self.jump(end, &[]);
+        self.b.switch_to_block(end);
+        self.tmp = used;
+    }
+
+    // ---- patterns ----
+
+    /// Goes to `no` when the value doesn't match. Binds variables on the way.
+    fn pattern(&mut self, p: &'p Pat, v: Val, no: ir::Block) {
+        let tag = |g: &mut Self, tag| {
+            let Val::Borrow(at, offset) = v else { unreachable!("not a scalar") };
+            let c = g.has_tag(at, offset, tag);
+            g.need(c, no);
+            (at, offset)
+        };
+        match p {
+            _ if matches!(v, Val::Never) => {}
+            Pat::Wild => {}
+            Pat::Bind(slot) => self.set_slot(*slot, v),
+            Pat::Int(i) => {
+                let x = self.scalar(v, Repr::Int);
+                let c = self.b.ins().icmp_imm_s(IntCC::Equal, x, *i);
+                self.need(c, no);
+            }
+            Pat::Bool(want) => {
+                let x = self.scalar(v, Repr::Bool);
+                let c = self.b.ins().icmp_imm_u(IntCC::Equal, x, *want as i64);
+                self.need(c, no);
+            }
+            Pat::Str(s) => {
+                let Val::Borrow(at, offset) = v else { unreachable!("text is in memory") };
+                let args = [self.address(at, offset), self.pin(s)];
+                let c = self.rt(rt::is_str as *const u8, &args, Some(I8)).expect("returns a bool");
+                self.need(c, no);
+            }
+            Pat::None => {
+                tag(self, NONE);
+            }
+            Pat::Some(p) => {
+                let (at, offset) = tag(self, SOME);
+                let inner = self.load(at, offset + PAYLOAD);
+                self.pattern(p, Val::Borrow(inner, self.layout.inner), no);
+            }
+            Pat::Variant(i, ps) => {
+                let (at, offset) = tag(self, VARIANT);
+                let found = self.b.ins().load(ir::types::I16, FLAGS, at, offset + 2);
+                let c = self.b.ins().icmp_imm_u(IntCC::Equal, found, *i as i64);
+                self.need(c, no);
+                if ps.is_empty() {
+                    return;
+                }
+                let parts = self.load(at, offset + PAYLOAD);
+                for (i, p) in ps.iter().enumerate() {
+                    self.pattern(p, Val::Borrow(parts, PARTS + (i as i64 * SIZE) as i32), no);
+                }
+            }
+        }
+    }
+
+    fn need(&mut self, c: V, no: ir::Block) {
+        let ok = self.b.create_block();
+        self.branch(c, ok, no);
+        self.b.switch_to_block(ok);
+    }
+
+    // ---- nodes ----
+
+    fn eval(&mut self, n: &'p Node) -> Val {
+        let tmp = self.tmp;
+        let v = match &n.kind {
+            // Parts of `"..."` have no type of their own.
+            Kind::Str(s) => return self.constant(Value::Str(s.clone())),
+            Kind::None => return Val::Tag(NONE),
+            _ => self.node(n),
+        };
+        let v = self.fit(v, self.f.repr(n.ty));
+        debug_assert!(self.tmp == tmp + matches!(v, Val::Temp(_)) as usize || matches!(v, Val::Never));
+        if let Val::Never = v {
+            self.tmp = tmp;
+        }
+        v
+    }
+
+    fn node(&mut self, n: &'p Node) -> Val {
+        let (tmp, p) = (self.tmp, self.p);
+        let r = self.f.repr(n.ty);
+        match &n.kind {
+            Kind::Int(i) => Val::Int(self.int(*i)),
+            Kind::Float(f) => Val::Float(self.b.ins().f64const(*f)),
+            Kind::Bool(b) => Val::Bool(self.b.ins().iconst(I8, *b as i64)),
+            Kind::Unit => Val::Tag(UNIT),
+            Kind::Str(_) | Kind::None => unreachable!("handled by `eval`"),
+            Kind::Load(loc) => self.read(*loc),
+            Kind::Some(x) => {
+                let v = self.eval(x);
+                let pair = self.take(v);
+                let pair = self.some(pair);
+                self.set_tmp(tmp + 1);
+                self.put(self.base, self.offset(tmp), pair);
+                Val::Temp(tmp)
+            }
+            Kind::List(xs) if xs.len() > MAX_LITERAL => {
+                self.op(n, tmp, 0);
+                for x in xs {
+                    let v = self.eval(x);
+                    let t = self.to_temp(v);
+                    let args = [self.temp_address(tmp), self.temp_address(t)];
+                    self.rt(rt::push as *const u8, &args, None);
+                    self.tmp = t;
+                }
+                Val::Temp(tmp)
+            }
+            Kind::Map(xs) if xs.len() > MAX_LITERAL => {
+                self.op(n, tmp, 0);
+                let insert = self.b.ins().iconst(I8, 1);
+                for (k, v) in xs {
+                    let key = self.eval(k);
+                    let key = self.to_temp(key);
+                    let v = self.eval(v);
+                    let t = self.to_temp(v);
+                    let args =
+                        [self.vm, self.pin(n), self.temp_address(tmp), self.temp_address(key), insert];
+                    let at = self.rt(rt::map_place as *const u8, &args, Some(I64)).expect("returns an address");
+                    let pair = self.take(Val::Temp(t));
+                    self.drop_at(at, 0);
+                    self.put(at, 0, pair);
+                    self.tmp = tmp + 1;
+                }
+                Val::Temp(tmp)
+            }
+            Kind::List(xs) | Kind::Interp(xs) => self.op_with(n, xs),
+            Kind::Map(xs) => self.op_with(n, xs.iter().flat_map(|(k, v)| [k, v])),
+            Kind::Struct(id, fields) => {
+                let head = STRUCT | (*id as i64) << 32;
+                self.make(head, fields.len(), fields.iter().map(|(i, x)| (*i, x)))
+            }
+            Kind::Variant(id, i, xs) if xs.is_empty() => {
+                self.constant(Value::Variant(*i as u16, *id as u32, vec![].into()))
+            }
+            Kind::Variant(id, i, xs) => {
+                let head = VARIANT | (*i as i64) << 16 | (*id as i64) << 32;
+                self.make(head, xs.len(), xs.iter().enumerate())
+            }
+            Kind::Lambda(f, captures) => {
+                self.jit.id(f);
+                for (loc, _) in captures {
+                    let v = self.read(*loc);
+                    self.to_temp(v);
+                }
+                self.op(n, tmp, captures.len())
+            }
+            Kind::FnValue(id) => {
+                self.jit.id(&p.fns[*id]);
+                self.op(n, tmp, 0)
+            }
+            Kind::CallValue(f, args) => self.call_value(n, f, args),
+            Kind::CallService(_, _, args) | Kind::CallBuiltin(_, args) => self.op_with(n, args),
+            Kind::FromJson(x, _) => self.op_with(n, std::iter::once(&**x)),
+            Kind::CallFn(id, args) => self.call(n, *id, args),
+            Kind::Method(m, x, args) => self.method(n, *m, x, args),
+            Kind::Binary(op, a, b) => self.binary(n, op, a, b),
+            Kind::Not(x) => {
+                let v = self.eval(x);
+                let v = self.scalar(v, Repr::Bool);
+                Val::Bool(self.b.ins().bxor_imm_u(v, 1))
+            }
+            Kind::Neg(x) => match self.f.repr(x.ty) {
+                Repr::Int => {
+                    let v = self.eval(x);
+                    let v = self.scalar(v, Repr::Int);
+                    let c = self.b.ins().icmp_imm_s(IntCC::Equal, v, i64::MIN);
+                    self.fail_if(c, n, Failure::Overflow, None, None);
+                    Val::Int(self.b.ins().ineg(v))
+                }
+                Repr::Float => {
+                    let v = self.eval(x);
+                    let v = self.scalar(v, Repr::Float);
+                    Val::Float(self.b.ins().fneg(v))
+                }
+                _ => self.op_with(n, [&**x]),
+            },
+            Kind::Try(x) => {
+                let v = self.eval(x);
+                let (at, offset) = self.place_of(v);
+                let v = if let Val::Borrow(..) = v { v } else { Val::Temp(tmp) };
+                let whole = self.address(at, offset);
+                let inner = self.rt(rt::inside as *const u8, &[whole], Some(I64)).expect("returns an address");
+                let (go, stop) = (self.b.create_block(), self.b.create_block());
+                self.branch(inner, go, stop);
+                let used = self.tmp;
+                self.b.switch_to_block(stop);
+                self.leave(v);
+                self.tmp = used;
+                self.b.switch_to_block(go);
+                self.part(v, inner, 0, r)
+            }
+            Kind::If(c, t, e) => {
+                let (yes, no) = (self.b.create_block(), self.b.create_block());
+                let join = if e.is_some() { self.join_block(r) } else { no };
+                self.cond(c, yes, no);
+                self.b.switch_to_block(yes);
+                let v = self.eval(t);
+                let Some(e) = e else {
+                    self.end_branch(v, Repr::Unit, join, tmp);
+                    return self.joined(Repr::Unit, join);
+                };
+                self.end_branch(v, r, join, tmp);
+                self.b.switch_to_block(no);
+                let v = self.eval(e);
+                self.end_branch(v, r, join, tmp);
+                self.joined(r, join)
+            }
+            Kind::Match(x, arms) => {
+                let join = self.join_block(r);
+                let v = self.eval(x);
+                // What patterns look at. Scalars stay in registers.
+                let (whole, look) = match v {
+                    Val::Int(_) | Val::Float(_) | Val::Bool(_) | Val::Borrow(..) | Val::Never => (v, v),
+                    v => {
+                        let t = self.to_temp(v);
+                        (Val::Temp(t), Val::Borrow(self.base, self.offset(t)))
+                    }
+                };
+                let used = self.tmp;
+                for (pat, body) in arms {
+                    let next = self.b.create_block();
+                    self.pattern(pat, look, next);
+                    self.free(whole);
+                    let v = self.eval(body);
+                    self.end_branch(v, r, join, tmp);
+                    self.tmp = used;
+                    self.b.switch_to_block(next);
+                }
+                // The checker makes sure every case is handled.
+                self.b.ins().trap(TrapCode::unwrap_user(1));
+                self.tmp = tmp;
+                self.joined(r, join)
+            }
+            Kind::Block(xs, has_value) => {
+                let mut last = Val::Tag(UNIT);
+                for (i, x) in xs.iter().enumerate() {
+                    last = self.eval(x);
+                    if i + 1 < xs.len() || !has_value {
+                        self.free(last);
+                        last = Val::Tag(UNIT);
+                    }
+                }
+                last
+            }
+            Kind::Push(place, x) => {
+                self.push(place, x);
+                Val::Tag(UNIT)
+            }
+            Kind::Pop(place) => {
+                let steps = self.steps(place);
+                let (at, offset) = self.walk(place, &steps, false);
+                self.set_tmp(tmp + 1);
+                let args = [self.address(at, offset), self.temp_address(tmp)];
+                self.rt(rt::pop as *const u8, &args, None);
+                Val::Temp(tmp)
+            }
+            Kind::Remove(place, key) => {
+                let v = self.eval(key);
+                let t = self.to_temp(v);
+                let steps = self.steps(place);
+                let (at, offset) = self.walk(place, &steps, false);
+                let args = [self.address(at, offset), self.temp_address(t)];
+                self.rt(rt::remove as *const u8, &args, None);
+                self.tmp = tmp + 1;
+                Val::Temp(t)
+            }
+            Kind::Field(x, i) => {
+                let v = self.eval(x);
+                let (at, offset) = self.place_of(v);
+                let fields = self.load(at, offset + PAYLOAD);
+                self.part(v, fields, PARTS + (*i as i64 * SIZE) as i32, r)
+            }
+            Kind::Index(x, i) => self.index(n, x, i, false),
+            Kind::Key(x, i) => self.index(n, x, i, true),
+            Kind::Provide(layers, body) => {
+                self.rt(rt::push_env as *const u8, &[self.vm], None);
+                let fail = self.b.create_block();
+                self.b.set_cold_block(fail);
+                self.leaves.push((fail, self.fail_block()));
+                self.fails.push(fail);
+                for (id, args) in layers {
+                    let layer = &p.layers[*id];
+                    for f in layer.state.iter().chain(&layer.methods) {
+                        self.jit.id(f);
+                    }
+                    for x in args {
+                        let v = self.eval(x);
+                        self.to_temp(v);
+                    }
+                    self.sync(self.tmp);
+                    let args =
+                        [self.vm, self.int(*id as i64), self.temp_address(tmp), self.int(args.len() as i64)];
+                    let status = self.rt(rt::layer as *const u8, &args, Some(I8));
+                    self.check(status);
+                    self.tmp = tmp;
+                }
+                let v = self.eval(body);
+                self.rt(rt::pop_env as *const u8, &[self.vm], None);
+                self.fails.pop();
+                v
+            }
+            Kind::Return(x) => {
+                let v = x.as_ref().map_or(Val::Tag(UNIT), |x| self.eval(x));
+                self.leave(v);
+                self.never()
+            }
+            Kind::Break | Kind::Continue => {
+                let l = self.loops.last().expect("the checker saw a loop");
+                let (to, tmp, provides) =
+                    (if matches!(n.kind, Kind::Break) { l.exit } else { l.next }, l.tmp, l.provides);
+                self.unwind(tmp, provides);
+                self.jump(to, &[]);
+                self.never()
+            }
+            Kind::Let(slot, x) => {
+                let v = self.eval(x);
+                self.set_slot(*slot, v);
+                Val::Tag(UNIT)
+            }
+            Kind::Assign(place, op, x) => {
+                self.assign(n, place, *op, x);
+                Val::Tag(UNIT)
+            }
+            Kind::While(c, body) => {
+                let (head, inside, exit) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+                self.jump(head, &[]);
+                self.b.switch_to_block(head);
+                self.cond(c, inside, exit);
+                self.b.switch_to_block(inside);
+                self.body(body, head, exit);
+                self.b.switch_to_block(exit);
+                Val::Tag(UNIT)
+            }
+            Kind::ForRange { slot, low, high, inclusive, body } => {
+                let low = self.eval(low);
+                let low = self.scalar(low, Repr::Int);
+                let high = self.eval(high);
+                let high = self.scalar(high, Repr::Int);
+                let i = self.b.declare_var(I64);
+                self.b.def_var(i, low);
+                let (inside, next, exit) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+                let cc = if *inclusive { IntCC::SignedLessThanOrEqual } else { IntCC::SignedLessThan };
+                let c = self.b.ins().icmp(cc, low, high);
+                self.branch(c, inside, exit);
+                self.b.switch_to_block(inside);
+                let x = self.b.use_var(i);
+                self.set_slot(*slot, Val::Int(x));
+                self.body(body, next, exit);
+                self.b.switch_to_block(next);
+                // Testing before the last step means that `i` can't overflow.
+                let x = self.b.use_var(i);
+                let after = self.b.ins().iadd_imm_s(x, 1);
+                self.b.def_var(i, after);
+                let c = if *inclusive { x } else { after };
+                let c = self.b.ins().icmp(IntCC::SignedLessThan, c, high);
+                self.branch(c, inside, exit);
+                self.b.switch_to_block(exit);
+                Val::Tag(UNIT)
+            }
+            Kind::ForList { slot, index, list, body } => {
+                let v = self.eval(list);
+                self.to_temp(v);
+                self.for_list(tmp, *index, &[*slot], body);
+                self.free(Val::Temp(tmp));
+                Val::Tag(UNIT)
+            }
+            Kind::ForMap { key, value, map, body } => {
+                let v = self.eval(map);
+                self.to_temp(v);
+                self.set_tmp(tmp + 2);
+                let map = self.temp_address(tmp);
+                self.rt(rt::map_items as *const u8, &[map], None);
+                self.for_list(tmp, None, &[*key, *value], body);
+                self.free(Val::Temp(tmp + 1));
+                self.free(Val::Temp(tmp));
+                Val::Tag(UNIT)
+            }
+            Kind::Assert(c) => {
+                self.assert(n, c);
+                Val::Tag(UNIT)
+            }
+        }
+    }
+
+    fn some(&mut self, pair: (V, V)) -> (V, V) {
+        let inner = self.rt(rt::some as *const u8, &[], Some(I64)).expect("returns an address");
+        self.put(inner, 0, pair);
+        (self.int(SOME), self.address(inner, -self.layout.inner))
+    }
+
+    /// A struct or a variant. The parts come with their positions, in the order to evaluate them.
+    fn make(&mut self, head: i64, len: usize, parts: impl Iterator<Item = (usize, &'p Node)>) -> Val {
+        let tmp = self.tmp;
+        let mut values = Vec::with_capacity(len);
+        for (i, x) in parts {
+            let mut v = self.eval(x);
+            if let Val::Borrow(..) = v {
+                v = Val::Temp(self.to_temp(v));
+            }
+            values.push((i, v));
+        }
+        let n = self.int(len as i64);
+        let whole = self.rt(rt::fields as *const u8, &[n], Some(I64)).expect("returns an address");
+        for (i, v) in values {
+            let pair = self.take(v);
+            self.put(whole, PARTS + (i as i64 * SIZE) as i32, pair);
+        }
+        self.set_tmp(tmp + 1);
+        let head = self.int(head);
+        self.put(self.base, self.offset(tmp), (head, whole));
+        Val::Temp(tmp)
+    }
+
+    /// Goes over lists of the same length at once. They are temporaries from `first` on, one for
+    /// each slot. Nothing can change them, because changing a shared list copies it.
+    fn for_list(&mut self, first: usize, index: Option<usize>, slots: &[usize], body: &'p Node) {
+        let mut data = Vec::new();
+        let mut len = self.vm;
+        for k in 0..slots.len() {
+            let list = self.load(self.base, self.offset(first + k) + PAYLOAD);
+            len = self.load(list, self.layout.len);
+            data.push(self.load(list, self.layout.data));
+        }
+        let i = self.b.declare_var(I64);
+        let zero = self.int(0);
+        self.b.def_var(i, zero);
+        let (inside, next, exit) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+        self.branch(len, inside, exit);
+        self.b.switch_to_block(inside);
+        let x = self.b.use_var(i);
+        if let Some(index) = index {
+            self.set_slot(index, Val::Int(x));
+        }
+        let offset = self.b.ins().ishl_imm_u(x, 4);
+        for (slot, data) in slots.iter().zip(data) {
+            let at = self.b.ins().iadd(data, offset);
+            self.set_slot(*slot, Val::Borrow(at, 0));
+        }
+        self.body(body, next, exit);
+        self.b.switch_to_block(next);
+        let x = self.b.use_var(i);
+        let x = self.b.ins().iadd_imm_s(x, 1);
+        self.b.def_var(i, x);
+        let c = self.b.ins().icmp(IntCC::UnsignedLessThan, x, len);
+        self.branch(c, inside, exit);
+        self.b.switch_to_block(exit);
+    }
+
+    /// The function when it is known here, with its captures. Then it can be called directly: it
+    /// was made in this place, so it has the services that are available now.
+    fn known(&self, f: &'p Node) -> Option<(&'p Func, &'p [(Loc, usize)])> {
+        match &f.kind {
+            Kind::Lambda(f, captures) => Some((f, captures)),
+            Kind::FnValue(id) => Some((&self.p.fns[*id], &[])),
+            _ => None,
+        }
+    }
+
+    /// `map`, `filter` and so on with a known function, as a loop.
+    fn each(&mut self, n: &'p Node, m: Method, x: &'p Node, args: &'p [Node], f: &'p Func, captures: &[(Loc, usize)]) -> Val {
+        // Temporaries: the list, the result, then copies of captures and the called function's frame.
+        let tmp = self.tmp;
+        let v = self.eval(x);
+        let list = self.to_temp(v);
+        let out = tmp + 1;
+        let param = |i: usize| f.repr(f.slots[i]);
+        // The total of a `fold`, in a register if it fits there.
+        let mut total = None;
+        if m == Method::ListFold {
+            let v = self.eval(&args[0]);
+            match register(param(0)) {
+                Some(t) => {
+                    let var = self.b.declare_var(t);
+                    let x = self.scalar(v, param(0));
+                    self.b.def_var(var, x);
+                    total = Some(var);
+                }
+                None => {
+                    self.to_temp(v);
+                }
+            }
+        }
+        self.set_tmp(out + 1);
+        let captured: Vec<(usize, Val)> = (captures.iter())
+            .map(|(loc, slot)| {
+                let v = self.read(*loc);
+                // The function can change the layer it is in, but keeps what it captured.
+                match (loc, v) {
+                    (Loc::State(_), v) => {
+                        let t = self.to_temp(v);
+                        (*slot, Val::Borrow(self.base, self.offset(t)))
+                    }
+                    _ => (*slot, v),
+                }
+            })
+            .collect();
+        let first = self.tmp;
+        let whole = self.load(self.base, self.offset(list) + PAYLOAD);
+        let len = self.load(whole, self.layout.len);
+        let data = self.load(whole, self.layout.data);
+        let to = self.temp_address(out);
+        match m {
+            Method::ListMap => {
+                self.rt(rt::new_list as *const u8, &[to, len], None);
+            }
+            Method::ListFilter => {
+                let none = self.int(0);
+                self.rt(rt::new_list as *const u8, &[to, none], None);
+            }
+            Method::ListFind => {
+                let none = self.int(NONE);
+                let offset = self.offset(out);
+                self.b.ins().store(FLAGS, none, self.base, offset);
+            }
+            _ => {}
+        }
+        let i = self.b.declare_var(I64);
+        let zero = self.int(0);
+        self.b.def_var(i, zero);
+        let (start, inside, next, exit) =
+            (self.b.create_block(), self.b.create_block(), self.b.create_block(), self.b.create_block());
+        // What `any` and `all` give when they stop early, or when they don't.
+        let answer = self.b.append_block_param(exit, I8);
+        let stop_at = m != Method::ListAll;
+        let end = self.b.ins().iconst(I8, !stop_at as i64);
+        self.b.ins().brif(len, start, &[], exit, &[BlockArg::Value(end)]);
+        self.b.switch_to_block(start);
+        self.check_depth(n, first);
+        self.jump(inside, &[]);
+
+        self.b.switch_to_block(inside);
+        let at = self.b.use_var(i);
+        let offset = self.b.ins().ishl_imm_u(at, 4);
+        let item = self.b.ins().iadd(data, offset);
+        let mut given = Vec::new();
+        if m == Method::ListFold {
+            given.push((0, match total {
+                Some(var) => {
+                    let x = self.b.use_var(var);
+                    Self::of_scalar(param(0), x)
+                }
+                None => Val::Temp(out),
+            }));
+        }
+        given.push((given.len(), Val::Borrow(item, 0)));
+        given.extend(captured);
+        let mut regs = vec![];
+        for (slot, v) in given {
+            match param(slot) {
+                Repr::Unit => {}
+                Repr::Boxed => {
+                    let pair = self.take(v);
+                    self.put(self.base, self.offset(first + slot), pair);
+                    self.max_tmp = self.max_tmp.max(first + slot + 1);
+                }
+                r => regs.push(self.scalar(v, r)),
+            }
+        }
+        self.set_tmp(first);
+        let v = self.enter(n, f, first, &regs);
+        match m {
+            Method::ListMap => {
+                let pair = self.take(v);
+                // There is room for all of them.
+                let result = self.load(self.base, self.offset(out) + PAYLOAD);
+                let to = self.load(result, self.layout.data);
+                let to = self.b.ins().iadd(to, offset);
+                self.put(to, 0, pair);
+                let len = self.b.ins().iadd_imm_s(at, 1);
+                self.b.ins().store(FLAGS, len, result, self.layout.len);
+                self.jump(next, &[]);
+            }
+            Method::ListFold => {
+                match total {
+                    Some(var) => {
+                        let x = self.scalar(v, param(0));
+                        self.b.def_var(var, x);
+                    }
+                    None => {
+                        let pair = self.take(v);
+                        self.put(self.base, self.offset(out), pair);
+                    }
+                }
+                self.jump(next, &[]);
+            }
+            _ => {
+                let c = self.scalar(v, Repr::Bool);
+                let found = self.b.create_block();
+                if stop_at {
+                    self.branch(c, found, next);
+                } else {
+                    self.branch(c, next, found);
+                }
+                self.b.switch_to_block(found);
+                match m {
+                    Method::ListFilter => {
+                        self.append(self.base, self.offset(out), Val::Borrow(item, 0));
+                        self.jump(next, &[]);
+                    }
+                    m => {
+                        if m == Method::ListFind {
+                            let pair = self.copy(item, 0);
+                            let pair = self.some(pair);
+                            self.put(self.base, self.offset(out), pair);
+                        }
+                        let answer = self.b.ins().iconst(I8, stop_at as i64);
+                        self.jump(exit, &[answer]);
+                    }
+                }
+            }
+        }
+        self.tmp = first;
+        self.b.switch_to_block(next);
+        let at = self.b.use_var(i);
+        let at = self.b.ins().iadd_imm_s(at, 1);
+        self.b.def_var(i, at);
+        let c = self.b.ins().icmp(IntCC::UnsignedLessThan, at, len);
+        let end = self.b.ins().iconst(I8, !stop_at as i64);
+        self.b.ins().brif(c, inside, &[], exit, &[BlockArg::Value(end)]);
+
+        self.b.switch_to_block(exit);
+        for t in out + 1..first {
+            self.drop_at(self.base, self.offset(t));
+        }
+        let result = match (m, total) {
+            (Method::ListAny | Method::ListAll, _) => Val::Bool(answer),
+            (_, Some(var)) => {
+                let x = self.b.use_var(var);
+                Self::of_scalar(param(0), x)
+            }
+            _ => Val::Temp(out),
+        };
+        let Val::Temp(_) = result else {
+            self.free(Val::Temp(list));
+            return result;
+        };
+        let pair = self.take(result);
+        self.free(Val::Temp(list));
+        self.put(self.base, self.offset(tmp), pair);
+        self.set_tmp(tmp + 1);
+        Val::Temp(tmp)
+    }
+
+    fn method(&mut self, n: &'p Node, m: Method, x: &'p Node, args: &'p [Node]) -> Val {
+        if let Method::ListMap | Method::ListFilter | Method::ListFold | Method::ListAny | Method::ListAll | Method::ListFind = m {
+            if let Some((f, captures)) = args.last().and_then(|f| self.known(f)) {
+                return self.each(n, m, x, args, f, captures);
+            }
+        }
+        match m {
+            Method::ListLen => {
+                let v = self.eval(x);
+                let (at, offset) = self.place_of(v);
+                let list = self.load(at, offset + PAYLOAD);
+                let len = self.load(list, self.layout.len);
+                self.free(v);
+                Val::Int(len)
+            }
+            Method::OptIsSome | Method::OptIsNone => {
+                let tmp = self.tmp;
+                let v = self.eval(x);
+                let (at, offset) = self.place_of(v);
+                let c = self.has_tag(at, offset, if m == Method::OptIsSome { SOME } else { NONE });
+                self.free(v);
+                self.tmp = tmp;
+                Val::Bool(c)
+            }
+            Method::IntToFloat => {
+                let v = self.eval(x);
+                let v = self.scalar(v, Repr::Int);
+                Val::Float(self.b.ins().fcvt_from_sint(F64, v))
+            }
+            Method::FloatSqrt | Method::FloatAbs => {
+                let v = self.eval(x);
+                let v = self.scalar(v, Repr::Float);
+                Val::Float(if m == Method::FloatSqrt { self.b.ins().sqrt(v) } else { self.b.ins().fabs(v) })
+            }
+            _ => self.op_with(n, std::iter::once(x).chain(args)),
+        }
+    }
+
+    fn assert(&mut self, n: &'p Node, c: &'p Node) {
+        let tmp = self.tmp;
+        if let Kind::Binary(op, l, r) = &c.kind {
+            if op.is_comparison() {
+                let (mut a, mut b) = self.both(l, r);
+                let c = self.compare(op, &mut a, &mut b);
+                let (ok, bad) = (self.b.create_block(), self.b.create_block());
+                self.b.set_cold_block(bad);
+                self.branch(c, ok, bad);
+                let used = self.tmp;
+                self.b.switch_to_block(bad);
+                let x = self.place_of(a);
+                let y = self.place_of(b);
+                let args =
+                    [self.vm, self.pin(n), self.pin(op), self.address(x.0, x.1), self.address(y.0, y.1)];
+                self.rt(rt::assert_compare as *const u8, &args, None);
+                self.jump(self.fail_block(), &[]);
+                self.tmp = used;
+                self.b.switch_to_block(ok);
+                self.free_both(a, b, tmp);
+                return;
+            }
+        }
+        let (ok, bad) = (self.b.create_block(), self.b.create_block());
+        self.cond(c, ok, bad);
+        self.b.switch_to_block(bad);
+        let one = self.b.ins().iconst(I8, 1);
+        self.fail_if(one, n, Failure::Assert, None, None);
+        self.jump(ok, &[]);
+        self.b.switch_to_block(ok);
+    }
+}

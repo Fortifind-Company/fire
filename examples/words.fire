@@ -1,0 +1,31 @@
+import "lib/stats.fire"
+
+struct Entry { word: str, times: int }
+
+fn top(text: str, limit: int) -> Result<[Entry], str> {
+    let words = text.lower().split(" ").filter(w => w != "")
+    if words.len() == 0 { return .Err("there are no words") }
+
+    let mut entries: [Entry] = []
+    for word, times in count(words) { entries.push(Entry { word, times }) }
+    let sorted = entries.sort_by(e => -e.times)
+    .Ok(sorted.slice(0, if limit < sorted.len() { limit } else { sorted.len() }))
+}
+
+fn main() {
+    match top("the fire and the wood and the wind", 2) {
+        .Ok(entries) => {
+            for i, e in entries { print("${i + 1}. ${e.word}: ${e.times}") }
+            print("total: ${sum(entries.map(e => e.times))}")
+        }
+        .Err(why) => print("error: ${why}")
+    }
+}
+
+test "most common words come first" {
+    assert top("b a b", 1) == Result.Ok([Entry { word: "b", times: 2 }])
+}
+
+test "no words is an error" {
+    assert top("  ", 5) == Result.Err("there are no words")
+}

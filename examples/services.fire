@@ -1,0 +1,50 @@
+// `needs` lists the services a function uses, so tests can swap them.
+fn page_size() -> int needs { Fs } {
+    let text = Fs.read_text("page_size.txt") ?? ""
+    parse_int(text) ?? 25
+}
+
+fn main() needs { Fs } {
+    print("page size: ${page_size()}")
+}
+
+test "uses 25 when there is no file" {
+    provide { MemFs } {
+        assert page_size() == 25
+    }
+}
+
+test "reads the size from a file" {
+    provide { MemFs } {
+        Fs.write_text("page_size.txt", "50\n")
+        assert page_size() == 50
+    }
+}
+
+// You can declare your own services too.
+service Mail {
+    fn send(to: str, text: str) -> bool
+}
+
+layer PrintMail: Mail needs { Clock } {
+    let mut sent = 0
+    fn send(to: str, text: str) -> bool {
+        sent += 1
+        print("#${sent} at ${Clock.now_ms()} to ${to}: ${text}")
+        true
+    }
+}
+
+fn welcome(names: [str]) -> int needs { Mail } {
+    let mut count = 0
+    for n in names {
+        if Mail.send(n, "Welcome, ${n}!") { count += 1 }
+    }
+    count
+}
+
+test "sends one mail each" {
+    provide { FixedClock(1000), PrintMail } {
+        assert welcome(["Ada", "Linus"]) == 2
+    }
+}

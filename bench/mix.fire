@@ -1,0 +1,26 @@
+// Everyday work: function values, text, maps, structs, floats and services.
+struct Body { x: float, v: float }
+fn step(b: Body, dt: float) -> Body { Body { x: b.x + b.v * dt, v: b.v - b.x * dt } }
+fn main() needs { Clock } {
+    let a = Clock.now_ms()
+    let mut nums: [int] = []
+    for i in 0..300000 { nums.push(i) }
+    print(nums.map(x => x * 3).filter(x => x % 2 == 0).fold(0, (s, x) => s + x))
+    let b = Clock.now_ms()
+    let mut counts: [str: int] = [:]
+    for i in 0..200000 {
+        let word = "w${i % 1000}"
+        counts[word] = (counts.get(word) ?? 0) + 1
+    }
+    print(counts["w7"])
+    let c = Clock.now_ms()
+    let mut body = Body { x: 1.0, v: 0.0 }
+    for i in 0..1000000 { body = step(body, 0.001) }
+    print(body.x.to_int())
+    let d = Clock.now_ms()
+    let mut sum = 0.0
+    for i in 1..20000000 { sum += 1.0 / i.to_float() }
+    print((sum * 1000.0).to_int())
+    let e = Clock.now_ms()
+    print("lists ${b - a} ms, text and maps ${c - b} ms, structs ${d - c} ms, floats ${e - d} ms")
+}

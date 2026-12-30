@@ -1,0 +1,130 @@
+//! Where the files of a program come from: the disk, or an app made by `fire build`.
+//!
+//! An app is a copy of `fire` with the program's files after it. The end of the file says how long
+//! that part is, followed by `MARK`.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::io::{Error, ErrorKind, Read, Result, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+const MARK: &[u8; 8] = b"FIRE\0APP";
+
+#[derive(Default)]
+pub struct Files {
+    /// Names are relative to this folder.
+    root: PathBuf,
+    /// Name, a number for the file (it can have more than one name) and text.
+    app: Option<HashMap<String, (u64, String)>>,
+    /// What was read so far, for `fire build`.
+    read: RefCell<Vec<(String, PathBuf, String)>>,
+}
+
+impl Files {
+    pub fn in_folder(root: &Path) -> Files {
+        Files { root: root.to_path_buf(), ..Default::default() }
+    }
+
+    /// The text of a file, and a path that is the same for every name of this file.
+    pub fn read(&self, name: &Path) -> Result<(PathBuf, String)> {
+        let key = name.to_string_lossy().into_owned();
+        if let Some(app) = &self.app {
+            let (id, text) = app.get(&key).ok_or(Error::new(ErrorKind::NotFound, "not in this app"))?;
+            return Ok((PathBuf::from(id.to_string()), text.clone()));
+        }
+        let path = self.root.join(name);
+        let text = std::fs::read_to_string(&path)?;
+        let id = path.canonicalize().unwrap_or(path);
+        self.read.borrow_mut().push((key, id.clone(), text.clone()));
+        Ok((id, text))
+    }
+
+    /// Writes `fire` and the files that were read as one program. The first file is the main one.
+    pub fn write_app(&self, to: &Path) -> std::result::Result<(), String> {
+        if to.exists() && !matches!(open(to), Ok(Some(_))) {
+            return Err(format!("{} exists and wasn't made by `fire build`, so it stays as it is", to.display()));
+        }
+        let fail = |e: Error| format!("can't write {}: {e}", to.display());
+        let mut out = std::fs::read(std::env::current_exe().map_err(fail)?).map_err(fail)?;
+        let start = out.len();
+        let read = self.read.borrow();
+        for (name, id, text) in read.iter() {
+            let number = read.iter().position(|(_, i, _)| i == id).expect("it is in the list") as u64;
+            out.extend(number.to_le_bytes());
+            for part in [name, text] {
+                out.extend((part.len() as u64).to_le_bytes());
+                out.extend(part.as_bytes());
+            }
+        }
+        out.extend(((out.len() - start) as u64).to_le_bytes());
+        out.extend(MARK);
+        std::fs::write(to, out).map_err(fail)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o755)).map_err(fail)?;
+        }
+        Ok(())
+    }
+}
+
+/// The name of the main file and all files, if this is an app.
+fn open(path: &Path) -> Result<Option<(String, Files)>> {
+    let mut f = std::fs::File::open(path)?;
+    let size = f.metadata()?.len();
+    let mut end = [0; 16];
+    if size < 16 {
+        return Ok(None);
+    }
+    f.seek(SeekFrom::Start(size - 16))?;
+    f.read_exact(&mut end)?;
+    let len = u64::from_le_bytes(end[..8].try_into().expect("8 bytes"));
+    if end[8..] != *MARK || len > size - 16 {
+        return Ok(None);
+    }
+    f.seek(SeekFrom::Start(size - 16 - len))?;
+    let mut data = vec![0; len as usize];
+    f.read_exact(&mut data)?;
+    Ok(parse(&data))
+}
+
+fn parse(mut data: &[u8]) -> Option<(String, Files)> {
+    let mut main = None;
+    let mut app = HashMap::new();
+    while !data.is_empty() {
+        let mut take = |n: usize| {
+            let part = data.get(..n)?;
+            data = &data[n..];
+            Some(part)
+        };
+        let mut number = || Some(u64::from_le_bytes(take(8)?.try_into().ok()?));
+        let id = number()?;
+        let len = number()?;
+        let name = String::from_utf8(take(len as usize)?.to_vec()).ok()?;
+        let len = u64::from_le_bytes(take(8)?.try_into().ok()?);
+        let text = String::from_utf8(take(len as usize)?.to_vec()).ok()?;
+        main.get_or_insert(name.clone());
+        app.insert(name, (id, text));
+    }
+    Some((main?, Files { app: Some(app), ..Default::default() }))
+}
+
+/// The program inside this `fire`, if it is an app.
+pub fn own_app() -> Option<(String, Files)> {
+    open(&std::env::current_exe().ok()?).ok()?
+}
+
+/// Whether the window closes when this program ends, as after a double click.
+pub fn owns_window() -> bool {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetConsoleProcessList(list: *mut u32, len: u32) -> u32;
+        }
+        let mut list = [0; 2];
+        return unsafe { GetConsoleProcessList(list.as_mut_ptr(), 2) } == 1;
+    }
+    #[cfg(not(windows))]
+    false
+}

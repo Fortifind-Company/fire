@@ -1,0 +1,21 @@
+fn fib(n: int) -> int { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+fn main() needs { Clock } {
+    let a = Clock.now_ms()
+    print(fib(30))
+    let b = Clock.now_ms()
+    let size = 2000000
+    let mut sieve = [true]
+    while sieve.len() < size { sieve += sieve }
+    let mut count = 0
+    for i in 2..size {
+        if sieve[i] {
+            count += 1
+            let mut j = i * i
+            while j < size { sieve[j] = false  
+                j += i }
+        }
+    }
+    print(count)
+    let c = Clock.now_ms()
+    print("fib ${b - a} ms, sieve ${c - b} ms")
+}

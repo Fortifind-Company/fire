@@ -1,0 +1,309 @@
+//! The `fire` command.
+
+mod ast;
+mod check;
+mod diag;
+mod exhaustive;
+mod files;
+mod gen;
+mod ir;
+mod jit;
+mod json;
+mod lexer;
+mod parser;
+mod repl;
+mod runtime;
+mod values;
+mod web;
+
+use ast::Item;
+use diag::{Diag, Sources};
+use files::Files;
+use runtime::{Vm, RunError, Value};
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+/// Programs make many small values, and this is much faster at that than the Windows allocator.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+const HELP: &str = "\
+The Fire programming language
+
+Usage:
+  fire                      start the REPL
+  fire run <file> [args]    check a program and run its `main`
+  fire test <file> [text]   run its tests, or only those with `text` in the name
+  fire check <file>         look for errors without running anything
+  fire build <file> [app]   make a program that runs on computers without Fire
+  fire guide                how to write Fire, for AI models and people in a hurry
+  fire help                 show this message
+  fire version              show the version
+";
+
+/// Deep recursion in Fire code uses this stack. It is reserved, not used up front.
+const STACK_SIZE: usize = 1 << 30;
+
+fn main() -> ExitCode {
+    let thread = std::thread::Builder::new().stack_size(STACK_SIZE).spawn(start);
+    match thread.map(|t| t.join()) {
+        Ok(Ok(code)) => code,
+        Ok(Err(_)) => ExitCode::from(101),
+        Err(e) => {
+            eprintln!("error: can't start: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn start() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    if let Some((main, files)) = files::own_app() {
+        let ok = run(&files, &main, &args);
+        if files::owns_window() {
+            println!("\nPress Enter to close this window.");
+            let _ = std::io::stdin().read_line(&mut String::new());
+        }
+        return if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+    }
+    let disk = Files::default();
+    let ok = match args.as_slice() {
+        [] | ["repl"] => {
+            repl::start();
+            true
+        }
+        ["run", file, args @ ..] => run(&disk, file, args),
+        ["test", file] => test(file, ""),
+        ["test", file, filter] => test(file, filter),
+        ["build", file] => build(file, None),
+        ["build", file, app] => build(file, Some(app)),
+        ["check", file] => load(&disk, file).is_some_and(|_| {
+            println!("{file}: no errors");
+            true
+        }),
+        ["guide"] => {
+            print!("{}", include_str!("../GUIDE.md"));
+            true
+        }
+        ["help" | "--help" | "-h"] => {
+            print!("{HELP}");
+            true
+        }
+        ["version" | "--version" | "-V"] => {
+            println!("fire {}", env!("CARGO_PKG_VERSION"));
+            true
+        }
+        _ => {
+            eprint!("{HELP}");
+            return ExitCode::from(2);
+        }
+    };
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// The items every program starts with.
+fn prelude(sources: &mut Sources) -> Vec<Item> {
+    parse(sources, "<prelude>", include_str!("prelude.fire")).expect("the prelude parses")
+}
+
+fn parse(sources: &mut Sources, name: &str, text: &str) -> Result<Vec<Item>, Diag> {
+    let id = sources.add(name, text);
+    parser::Parser::new(lexer::lex(sources.text(id), id)?).items()
+}
+
+/// Puts the items of imported files in place of the imports. Each file is loaded once,
+/// so files can import each other. `main` and the tests of imported files are left out.
+fn load_imports(
+    files: &Files,
+    sources: &mut Sources,
+    items: Vec<Item>,
+    dir: &Path,
+    seen: &mut HashSet<PathBuf>,
+    out: &mut Vec<Item>,
+) -> Result<(), Diag> {
+    for item in items {
+        let Item::Import { path, span } = item else {
+            out.push(item);
+            continue;
+        };
+        let file = dir.join(&path);
+        let (id, text) =
+            files.read(&file).map_err(|e| Diag::new(span, format!("can't import {}: {e}", file.display())))?;
+        if !seen.insert(id) {
+            continue;
+        }
+        let mut inner = parse(sources, &file.display().to_string(), &text)?;
+        inner.retain(|i| match i {
+            Item::Test { .. } => false,
+            Item::Fn(f) => f.sig.name.text != "main",
+            _ => true,
+        });
+        load_imports(files, sources, inner, file.parent().unwrap_or(dir), seen, out)?;
+    }
+    Ok(())
+}
+
+/// Reads and checks a file, printing any errors.
+fn load(files: &Files, file: &str) -> Option<(ir::Program, Sources)> {
+    let path = Path::new(file);
+    let (id, text) = match files.read(path) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: can't read {file}: {e}");
+            return None;
+        }
+    };
+    let mut sources = Sources::default();
+    let mut items = prelude(&mut sources);
+    let mut seen = HashSet::from([id]);
+    let loaded = parse(&mut sources, file, &text).and_then(|own| {
+        load_imports(files, &mut sources, own, path.parent().unwrap_or(Path::new("")), &mut seen, &mut items)
+    });
+    let errs = match loaded.map_err(|d| vec![d]).and_then(|_| check::check(&items)) {
+        Ok((p, _)) => return Some((p, sources)),
+        Err(errs) => errs,
+    };
+    let errs: Vec<String> = errs.iter().map(|d| sources.render(d)).collect();
+    eprint!("{}", errs.join("\n"));
+    None
+}
+
+fn show_error(sources: &Sources, e: &RunError) -> String {
+    let mut out = sources.render(&e.diag);
+    for (name, span) in &e.trace {
+        out.push_str(&format!("  in `{name}`, called at {}\n", sources.location(*span)));
+    }
+    out
+}
+
+fn compile<'p>(p: &'p ir::Program, sources: &Sources, roots: impl Iterator<Item = &'p ir::Func>) -> bool {
+    jit::compile(p, roots).map_err(|d| eprint!("{}", sources.render(&d))).is_ok()
+}
+
+fn main_of(p: &ir::Program, file: &str) -> Option<usize> {
+    if p.main.is_none() {
+        eprintln!("error: {file} has no `main` function\n  help: add `fn main() {{ ... }}`, or use `fire test`");
+    }
+    p.main
+}
+
+/// Makes a program out of a file and everything it imports.
+fn build(file: &str, app: Option<&str>) -> bool {
+    let path = Path::new(file);
+    let Some(name) = path.file_name() else {
+        eprintln!("error: {file} isn't a file");
+        return false;
+    };
+    // Only names below the folder of the program go into the app, not where it is on this computer.
+    let files = Files::in_folder(path.parent().unwrap_or(Path::new("")));
+    let name = name.to_string_lossy();
+    let Some((p, sources)) = load(&files, &name) else { return false };
+    let Some(main) = main_of(&p, file) else { return false };
+    if !compile(&p, &sources, std::iter::once(&*p.fns[main])) {
+        return false;
+    }
+    let mut to = PathBuf::from(app.map_or(path.with_extension("").file_name().unwrap_or_default(), OsStr::new));
+    if to.extension().is_none() {
+        to.set_extension(std::env::consts::EXE_EXTENSION);
+    }
+    match files.write_app(&to) {
+        Ok(()) => println!("made {}", to.display()),
+        Err(e) => {
+            eprintln!("error: {e}");
+            return false;
+        }
+    }
+    true
+}
+
+fn run(files: &Files, file: &str, args: &[&str]) -> bool {
+    let Some((p, sources)) = load(files, file) else { return false };
+    let Some(main) = main_of(&p, file) else { return false };
+    if !compile(&p, &sources, std::iter::once(&*p.fns[main])) {
+        return false;
+    }
+    let report = |e: &RunError| eprint!("{}", show_error(&sources, e));
+    let mut vm = Vm::new(&p, true);
+    vm.report = Some(&report);
+    vm.args = args.iter().map(|a| a.to_string()).collect();
+    match vm.run(&p.fns[main], &[]) {
+        Ok(_) => true,
+        Err(e) => {
+            eprint!("{}", show_error(&sources, &e));
+            false
+        }
+    }
+}
+
+const RUNS: usize = 100;
+const MAX_SHRINKS: usize = 2000;
+
+/// Runs a test with made-up inputs. On failure it looks for the simplest inputs that still fail.
+/// The inputs are the same every time, so a failure can be repeated.
+fn property(p: &ir::Program, t: &ir::Test) -> Result<String, (String, Box<RunError>)> {
+    let try_with = |args: &[Value]| {
+        let mut vm = Vm::new(p, false);
+        vm.quiet = true;
+        vm.run(&t.func, args)
+    };
+    let mut rng = gen::Rng::new(1);
+    for size in 0..RUNS {
+        let mut args: Vec<Value> = t.params.iter().map(|(_, g)| g.make(&mut rng, size)).collect();
+        let Err(mut error) = try_with(&args) else { continue };
+        let mut tries = 0;
+        'simpler: loop {
+            for next in gen::one_simpler(&mut t.params.iter().map(|(_, g)| g).zip(&args)) {
+                tries += 1;
+                if tries > MAX_SHRINKS {
+                    break 'simpler;
+                }
+                if let Err(e) = try_with(&next) {
+                    (args, error) = (next, e);
+                    continue 'simpler;
+                }
+            }
+            break;
+        }
+        let show = Vm::new(p, false);
+        let inputs = t.params.iter().zip(&args).map(|((n, _), v)| format!("  with {n} = {}\n", show.repr(v)));
+        return Err((inputs.collect(), error));
+    }
+    Ok(format!(" ({RUNS} runs)"))
+}
+
+fn test(file: &str, filter: &str) -> bool {
+    let Some((p, sources)) = load(&Files::default(), file) else { return false };
+    let tests: Vec<&ir::Test> = p.tests.iter().filter(|t| t.func.name.contains(filter)).collect();
+    if !compile(&p, &sources, tests.iter().map(|t| &t.func)) {
+        return false;
+    }
+    let (mut passed, mut failed) = (0, 0);
+    for t in tests {
+        let name = &t.func.name;
+        // A new one each time, so tests can't affect each other.
+        let result = if t.params.is_empty() {
+            Vm::new(&p, false).run(&t.func, &[]).map(|_| String::new()).map_err(|e| (String::new(), e))
+        } else {
+            property(&p, t)
+        };
+        match result {
+            Ok(note) => {
+                println!("ok      {name}{note}");
+                passed += 1;
+            }
+            Err((inputs, e)) => {
+                println!("FAILED  {name}\n{inputs}{}", show_error(&sources, &e));
+                failed += 1;
+            }
+        }
+    }
+    println!("{passed} passed, {failed} failed");
+    failed == 0
+}

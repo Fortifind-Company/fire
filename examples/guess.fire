@@ -1,0 +1,30 @@
+fn play(secret: int) -> int needs { Console } {
+    let mut tries = 0
+    while true {
+        Console.write("Your guess: ")
+        let line = Console.read_line() ?? return tries
+        match parse_int(line) {
+            none => print("That isn't a number.")
+            some(n) => {
+                tries += 1
+                if n == secret {
+                    print("Yes! You needed ${tries} tries.")
+                    break
+                }
+                print(if n < secret { "Higher." } else { "Lower." })
+            }
+        }
+    }
+    tries
+}
+
+fn main() needs { Console, Random } {
+    print("I'm thinking of a number from 1 to 100.")
+    play(Random.int(1, 100))
+}
+
+test "counts only real guesses" {
+    provide { ScriptedConsole(["50", "huh", "75", "60"]) } {
+        assert play(60) == 3
+    }
+}

@@ -1,0 +1,24 @@
+[package]
+name = "fire"
+version = "0.1.0"
+edition = "2021"
+description = "The Fire programming language"
+
+[[bin]]
+name = "fire"
+path = "src/main.rs"
+
+[profile.release]
+lto = false
+codegen-units = 16
+
+[dependencies]
+cranelift-codegen = "0.139.1"
+cranelift-frontend = "0.139.1"
+cranelift-jit = "0.139.1"
+cranelift-module = "0.139.1"
+cranelift-native = "0.139.1"
+foldhash = "0.2.0"
+indexmap = { version = "2.15.0", default-features = false }
+mimalloc = { version = "3.7.3", default-features = false }
+ureq = { version = "3.6.1", default-features = false, features = ["native-tls-no-default", "gzip"] }
