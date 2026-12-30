@@ -1256,9 +1256,10 @@ impl<'a> Cx<'a> {
 
     fn loop_body(&mut self, b: &Block) -> Res<Node> {
         self.f.loops += 1;
-        let r = self.block(b, Some(&Type::Unit));
+        // After an error, `self.f` can be the frame of a function value inside. It isn't used any more then.
+        let (body, _) = self.block(b, Some(&Type::Unit))?;
         self.f.loops -= 1;
-        Ok(r?.0)
+        Ok(body)
     }
 
     fn place(&mut self, e: &Expr) -> Res<(Place, Type)> {
@@ -1646,7 +1647,6 @@ impl<'a> Cx<'a> {
         func.captured = self.f.captures.iter().map(|c| c.1).collect();
         let outer = self.outer.pop().expect("pushed above");
         let f = std::mem::replace(&mut self.f, outer);
-        
         Ok((node(Kind::Lambda(Rc::new(func), f.captures), span), Type::func(hints, ret)))
     }
 
