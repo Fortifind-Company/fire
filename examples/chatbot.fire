@@ -1,0 +1,38 @@
+// A chat with Claude in the terminal. It needs an API key from https://platform.claude.com in the
+// environment variable ANTHROPIC_API_KEY, and every answer costs a little money.
+
+fn talk() needs { Ai, Console } {
+    let mut messages: [Message] = [.System("You are a friendly helper. Answer in a few short sentences.")]
+    while true {
+        Console.write("You: ")
+        let question = match Console.read_line() {
+            some(line) => line.trim()
+            none => return
+        }
+        if question == "" { return }
+        messages.push(.User(question))
+        match Ai.chat(messages) {
+            .Ok(answer) => {
+                print("Claude: ${answer}")
+                messages.push(.Assistant(answer))
+            }
+            .Err(why) => {
+                print("(${why})")
+                // The question stays out of the conversation, so it can be asked again.
+                let failed = messages.pop()
+            }
+        }
+    }
+}
+
+fn main() needs { Console, Http, Env } {
+    print("Ask anything. An empty line ends the chat.")
+    provide { Claude("claude-opus-5-6") } { talk() }
+}
+
+test "talks until an empty line" {
+    provide { FakeAi(["Hello!"]), ScriptedConsole(["hi", "", "never read"]) } {
+        talk()
+        assert Console.read_line() == some("never read")
+    }
+}

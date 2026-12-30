@@ -146,7 +146,8 @@ pub struct Vm<'p> {
     error: Option<Box<RunError>>,
     random: u64,
     out: std::io::BufWriter<std::io::Stdout>,
-    flush_lines: bool,
+    /// Writes each line at once.
+    pub flush_lines: bool,
     /// What `Env.args` returns.
     pub args: Vec<String>,
     /// Drops everything the program writes.
@@ -173,13 +174,14 @@ impl Drop for Vm<'_> {
 }
 
 impl<'p> Vm<'p> {
-    /// `real` connects the built-in services to the computer. Tests leave it off.
+    /// `real` says which built-in services are connected to the computer, with one bit for each.
+    /// Tests have none.
     /// The program must be compiled already.
-    pub fn new(p: &'p Program, real: bool) -> Vm<'p> {
+    pub fn new(p: &'p Program, real: u32) -> Vm<'p> {
         let empty: Env = Rc::new(vec![]);
         let env = (0..p.services)
             .map(|i| {
-                (real && i < REAL_SERVICES)
+                (i < REAL_SERVICES && real & (1 << i) != 0)
                     .then(|| Rc::new(Instance { layer: None, state: UnsafeCell::default(), env: empty.clone() }))
             })
             .collect();

@@ -48,7 +48,7 @@ impl Session {
         let (program, code) = (&*Box::leak(Box::new(program)), &*Box::leak(Box::new(code)));
         jit::compile(program, std::iter::once(code))?;
         let report = |e: &RunError| eprint!("{}", show_error(&self.sources, e));
-        let mut vm = Vm::new(program, true);
+        let mut vm = Vm::new(program, u32::MAX);
         vm.report = Some(&report);
         let mut values = self.values.clone();
         match vm.run_repl(code, &mut values) {

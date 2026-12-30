@@ -1,0 +1,58 @@
+[
+  {
+    "name": "fire_guide",
+    "title": "Learn Fire",
+    "description": "Returns the guide to the Fire programming language: its whole syntax, methods and services, with tested examples. Read it once before writing any Fire code, because Fire is new and differs from other languages.",
+    "inputSchema": {"type": "object", "additionalProperties": false},
+    "annotations": {"readOnlyHint": true, "openWorldHint": false}
+  },
+  {
+    "name": "fire_check",
+    "title": "Check Fire code",
+    "description": "Looks for errors in Fire code without running it. Returns each error with its place and often a suggested fix.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "code": {"type": "string", "description": "The whole program, as one Fire file"},
+        "files": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Other Fire files that the program imports: name to text, for example {\"shapes.fire\": \"fn area() -> int { 3 }\"}"}
+      },
+      "required": ["code"],
+      "additionalProperties": false
+    },
+    "annotations": {"readOnlyHint": true, "openWorldHint": false}
+  },
+  {
+    "name": "fire_run",
+    "title": "Run Fire code",
+    "description": "Checks a Fire program, runs its `main` and returns what it printed. The program can use Console, Clock and Random. Fs (files), Http (websites) and Env (arguments and environment variables) only work if the person allowed them; the error says so if not. It is stopped after `seconds`, 1 GB of memory or 100 KB of output.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "code": {"type": "string", "description": "The whole program, as one Fire file with a `main` function"},
+        "files": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Other Fire files that the program imports: name to text"},
+        "input": {"type": "string", "description": "What `Console.read_line` reads"},
+        "seconds": {"type": "integer", "minimum": 1, "maximum": 60, "description": "Time limit, 10 if left out"}
+      },
+      "required": ["code"],
+      "additionalProperties": false
+    },
+    "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
+  },
+  {
+    "name": "fire_test",
+    "title": "Test Fire code",
+    "description": "Runs the `test` blocks in Fire code and says which passed. Tests never touch real files, websites or the clock.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "code": {"type": "string", "description": "The whole program with its tests, as one Fire file"},
+        "files": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Other Fire files that the program imports: name to text"},
+        "filter": {"type": "string", "description": "Only run tests with this text in their name"},
+        "seconds": {"type": "integer", "minimum": 1, "maximum": 60, "description": "Time limit, 10 if left out"}
+      },
+      "required": ["code"],
+      "additionalProperties": false
+    },
+    "annotations": {"readOnlyHint": true, "openWorldHint": false}
+  }
+]

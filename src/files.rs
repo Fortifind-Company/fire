@@ -16,6 +16,8 @@ pub struct Files {
     root: PathBuf,
     /// Name, a number for the file (it can have more than one name) and text.
     app: Option<HashMap<String, (u64, String)>>,
+    /// Whether `app` came from `Files::given`.
+    given: bool,
     /// What was read so far, for `fire build`.
     read: RefCell<Vec<(String, PathBuf, String)>>,
 }
@@ -25,11 +27,19 @@ impl Files {
         Files { root: root.to_path_buf(), ..Default::default() }
     }
 
+    /// Files that only exist here, by name.
+    pub fn given(files: HashMap<String, String>) -> Files {
+        let files = files.into_iter().enumerate().map(|(i, (name, text))| (tidy(&name), (i as u64, text)));
+        Files { app: Some(files.collect()), given: true, ..Default::default() }
+    }
+
     /// The text of a file, and a path that is the same for every name of this file.
     pub fn read(&self, name: &Path) -> Result<(PathBuf, String)> {
         let key = name.to_string_lossy().into_owned();
         if let Some(app) = &self.app {
-            let (id, text) = app.get(&key).ok_or(Error::new(ErrorKind::NotFound, "not in this app"))?;
+            let key = if self.given { tidy(&key) } else { key };
+            let missing = if self.given { "it isn't one of the given files" } else { "not in this app" };
+            let (id, text) = app.get(&key).ok_or(Error::new(ErrorKind::NotFound, missing))?;
             return Ok((PathBuf::from(id.to_string()), text.clone()));
         }
         let path = self.root.join(name);
@@ -66,6 +76,21 @@ impl Files {
         }
         Ok(())
     }
+}
+
+/// The same name for `a/../b.fire`, `.\b.fire` and `b.fire`.
+fn tidy(name: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for part in name.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." if out.last().is_some_and(|p| *p != "..") => {
+                out.pop();
+            }
+            _ => out.push(part),
+        }
+    }
+    out.join("/")
 }
 
 /// The name of the main file and all files, if this is an app.

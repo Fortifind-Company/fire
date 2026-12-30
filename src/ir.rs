@@ -222,6 +222,8 @@ pub struct Program {
     pub services: usize,
     pub tests: Vec<Test>,
     pub main: Option<usize>,
+    /// The services that `main` needs, and where it says so.
+    pub main_needs: Vec<(usize, Span)>,
     /// Names used to print values.
     pub structs: Vec<(String, Vec<String>)>,
     pub enums: Vec<(String, Vec<String>)>,

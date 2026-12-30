@@ -57,6 +57,13 @@ fn write_str(s: &str, out: &mut String) {
     out.push('"');
 }
 
+/// A text as JSON.
+pub fn quote(s: &str) -> String {
+    let mut out = String::new();
+    write_str(s, &mut out);
+    out
+}
+
 fn write_all<'a, T: 'a>(
     ends: [char; 2],
     items: impl Iterator<Item = T>,
@@ -135,7 +142,8 @@ pub fn write(p: &Program, v: &Value, out: &mut String) -> Result<(), String> {
 
 // ---- reading ----
 
-enum Json {
+/// Any JSON.
+pub enum Json {
     Null,
     Bool(bool),
     Int(i64),
@@ -147,6 +155,37 @@ enum Json {
 }
 
 impl Json {
+    /// A field of an object.
+    pub fn get(&self, name: &str) -> Option<&Json> {
+        match self {
+            Json::Map(fields) => fields.iter().rev().find(|(n, _)| n == name).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    pub fn str(&self) -> Option<&str> {
+        match self {
+            Json::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// The text of this JSON, on one line.
+    pub fn show(&self) -> String {
+        match self {
+            Json::Null => "null".to_string(),
+            Json::Bool(b) => b.to_string(),
+            Json::Int(i) => i.to_string(),
+            Json::Float(f) => format!("{f:?}"),
+            Json::Str(s) => quote(s),
+            Json::List(items) => format!("[{}]", items.iter().map(Json::show).collect::<Vec<_>>().join(",")),
+            Json::Map(fields) => {
+                let fields: Vec<_> = fields.iter().map(|(n, v)| format!("{}:{}", quote(n), v.show())).collect();
+                format!("{{{}}}", fields.join(","))
+            }
+        }
+    }
+
     fn kind(&self) -> &'static str {
         match self {
             Json::Null => "null",
@@ -466,13 +505,17 @@ impl Builder<'_> {
     }
 }
 
-/// Reads a value of the first shape in `shapes`.
-pub fn read(p: &Program, shapes: &[Shape], text: &str) -> Result<Value, String> {
+pub fn parse(text: &str) -> Result<Json, String> {
     let mut r = Reader { text: text.trim_start_matches('\u{feff}'), pos: 0 };
     let j = r.value(0)?;
     r.space();
     if r.pos < r.text.len() {
         return r.fail("the end");
     }
-    Builder { p, shapes, path: String::new() }.build(0, j)
+    Ok(j)
+}
+
+/// Reads a value of the first shape in `shapes`.
+pub fn read(p: &Program, shapes: &[Shape], text: &str) -> Result<Value, String> {
+    Builder { p, shapes, path: String::new() }.build(0, parse(text)?)
 }

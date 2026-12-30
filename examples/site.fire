@@ -1,0 +1,76 @@
+// A small website that keeps notes in notes.json.
+//   fire run examples/site.fire
+// Then open http://localhost:8080 in a browser. Other programs can use http://localhost:8080/api/notes.
+
+struct Note { id: int, text: str }
+
+fn load() -> [Note] needs { Fs } {
+    let notes: Result<[Note], str> = from_json(Fs.read_text("notes.json") ?? "[]")
+    match notes {
+        .Ok(notes) => notes
+        .Err(why) => panic("notes.json is broken: ${why}")
+    }
+}
+
+fn add(text: str) -> bool needs { Fs } {
+    let notes = load()
+    let id = notes.fold(0, (highest, note) => [highest, note.id].max() ?? 0) + 1
+    Fs.write_text("notes.json", to_json(notes + [Note { id: id, text: text }]))
+}
+
+fn page(notes: [Note]) -> str {
+    let items = notes.map(note => "<li>${html_escape(note.text)}</li>").join("")
+    "<!doctype html>
+<meta charset=\"utf-8\">
+<meta name=\"viewport\" content=\"width=device-width\">
+<title>Notes</title>
+<style>
+    body { font: 18px system-ui; max-width: 30rem; margin: 3rem auto; padding: 0 1rem }
+    input, button { font: inherit; padding: .4rem .8rem }
+</style>
+<h1>Notes</h1>
+<form method=\"post\" action=\"/add\">
+    <input name=\"text\" aria-label=\"New note\" required autofocus>
+    <button>Add</button>
+</form>
+<ul>${items}</ul>"
+}
+
+fn handle(request: Request) -> Response needs { Fs } {
+    match "${request.method} ${request.path()}" {
+        "GET /" => html_reply(200, page(load()))
+        "GET /api/notes" => json_reply(200, load())
+        "POST /add" => {
+            let text = (form_values(request.body).get("text") ?? "").trim()
+            if text == "" { return text_reply(400, "the note is empty") }
+            if !add(text) { return text_reply(500, "can't save the note") }
+            Response { status: 303, headers: ["location": "/"], body: "" }
+        }
+        _ => text_reply(404, "not found")
+    }
+}
+
+fn main() needs { Server, Fs } {
+    print("open http://localhost:8080 (Ctrl+C stops it)")
+    match Server.listen("localhost:8080", handle) {
+        .Ok(_) => {}
+        .Err(why) => print(why)
+    }
+}
+
+fn request(method: str, url: str, body: str) -> Request {
+    Request { method: method, url: url, headers: [:], body: body }
+}
+
+test "keeps notes" {
+    provide { MemFs } {
+        assert handle(request("POST", "/add", "text=buy+milk")).status == 303
+        assert handle(request("POST", "/add", "text=%3Cb%3E")).status == 303
+        assert handle(request("GET", "/api/notes", "")).body == "[{\"id\":1,\"text\":\"buy milk\"},{\"id\":2,\"text\":\"<b>\"}]"
+        assert handle(request("GET", "/", "")).body.contains("<li>&lt;b&gt;</li>")
+    }
+}
+
+test "refuses empty notes" {
+    provide { MemFs } { assert handle(request("POST", "/add", "text=+")).status == 400 }
+}

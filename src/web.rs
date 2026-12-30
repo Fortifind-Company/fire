@@ -61,7 +61,7 @@ pub fn agent() -> ureq::Agent {
 pub fn send(agent: &ureq::Agent, r: Request) -> Result<Response, String> {
     // What comes after `?` can be secret, so errors leave it out.
     let place = r.url.split(['?', '#']).next().unwrap_or("").to_string();
-    let fail = |e: &dyn std::fmt::Display| format!("can't get {place}: {e}");
+    let fail = |e: &dyn std::fmt::Display| format!("can't get {place}: {}", e.to_string().trim_end());
     if !r.url.starts_with("http://") && !r.url.starts_with("https://") {
         return Err(fail(&"the address must start with http:// or https://"));
     }
@@ -151,7 +151,7 @@ fn connection(mut stream: TcpStream, jobs: Sender<Job>) -> std::io::Result<()> {
     stream.set_nodelay(true)?;
     let mut input = BufReader::new(stream.try_clone()?);
     loop {
-        let (request, keep) = match read_request(&mut input, &mut stream) {
+        let (mut request, keep) = match read_request(&mut input, &mut stream) {
             Ok(r) => r,
             Err(Bad::Gone) => return Ok(()),
             Err(Bad::Fault(status, why)) => {
@@ -163,7 +163,11 @@ fn connection(mut stream: TcpStream, jobs: Sender<Job>) -> std::io::Result<()> {
                 return Ok(());
             }
         };
+        // `HEAD` asks for the answer to `GET` without its body.
         let head = request.method == "HEAD";
+        if head {
+            request.method = "GET".to_string();
+        }
         let (answer, wait) = std::sync::mpsc::channel();
         if jobs.send((request, answer)).is_err() {
             return Ok(());

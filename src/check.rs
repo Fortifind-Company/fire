@@ -212,6 +212,9 @@ const BUILTIN_TYPES: &[&str] = &["int", "float", "bool", "str"];
 
 /// How many services `fire run` provides, counted from the top of the prelude.
 pub const REAL_SERVICES: usize = 7;
+pub const REAL_NAMES: [&str; REAL_SERVICES] = ["Console", "Fs", "Clock", "Random", "Env", "Http", "Server"];
+/// `Console`, `Clock` and `Random` can do no harm. One bit for each service.
+pub const ALWAYS_SAFE: u32 = 0b1101;
 
 /// `Result` is the first enum of the prelude.
 const RESULT: usize = 0;
@@ -234,6 +237,7 @@ pub fn check(items: &[Item]) -> Result<(Program, Defs), Vec<Diag>> {
                 let sig = &defs.fns[p.fns.len()];
                 if sig.name == "main" {
                     p.main = Some(p.fns.len());
+                    p.main_needs = sig.needs.iter().copied().zip(f.sig.needs.iter().map(|n| n.span)).collect();
                 }
                 let r = check_main(&defs, f, sig).and_then(|_| check_fn(&defs, f, sig, &[], &sig.needs));
                 r.map(|f| p.fns.push(Rc::new(f)))

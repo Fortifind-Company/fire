@@ -10,6 +10,7 @@ mod ir;
 mod jit;
 mod json;
 mod lexer;
+mod mcp;
 mod parser;
 mod repl;
 mod runtime;
@@ -39,6 +40,7 @@ Usage:
   fire check <file>         look for errors without running anything
   fire build <file> [app]   make a program that runs on computers without Fire
   fire guide                how to write Fire, for AI models and people in a hurry
+  fire mcp                  let AI apps such as Claude and Cursor use Fire
   fire help                 show this message
   fire version              show the version
 ";
@@ -62,7 +64,7 @@ fn start() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     if let Some((main, files)) = files::own_app() {
-        let ok = run(&files, &main, &args);
+        let ok = run(&files, &main, &args, u32::MAX);
         if files::owns_window() {
             println!("\nPress Enter to close this window.");
             let _ = std::io::stdin().read_line(&mut String::new());
@@ -75,15 +77,14 @@ fn start() -> ExitCode {
             repl::start();
             true
         }
-        ["run", file, args @ ..] => run(&disk, file, args),
-        ["test", file] => test(file, ""),
-        ["test", file, filter] => test(file, filter),
+        ["run", file, args @ ..] => run(&disk, file, args, u32::MAX),
+        ["test", file] => test(&disk, file, ""),
+        ["test", file, filter] => test(&disk, file, filter),
         ["build", file] => build(file, None),
         ["build", file, app] => build(file, Some(app)),
-        ["check", file] => load(&disk, file).is_some_and(|_| {
-            println!("{file}: no errors");
-            true
-        }),
+        ["check", file] => check(&disk, file),
+        ["mcp", args @ ..] => return mcp::serve(args),
+        ["mcp-job"] => return mcp::job(),
         ["guide"] => {
             print!("{}", include_str!("../GUIDE.md"));
             true
@@ -175,6 +176,14 @@ fn load(files: &Files, file: &str) -> Option<(ir::Program, Sources)> {
     None
 }
 
+fn check(files: &Files, file: &str) -> bool {
+    let ok = load(files, file).is_some();
+    if ok {
+        println!("{file}: no errors");
+    }
+    ok
+}
+
 fn show_error(sources: &Sources, e: &RunError) -> String {
     let mut out = sources.render(&e.diag);
     for (name, span) in &e.trace {
@@ -223,15 +232,26 @@ fn build(file: &str, app: Option<&str>) -> bool {
     true
 }
 
-fn run(files: &Files, file: &str, args: &[&str]) -> bool {
+/// Runs a program with the built-in services in `real`, which has one bit for each.
+fn run(files: &Files, file: &str, args: &[&str], real: u32) -> bool {
     let Some((p, sources)) = load(files, file) else { return false };
     let Some(main) = main_of(&p, file) else { return false };
+    if let Some((service, span)) = p.main_needs.iter().find(|(s, _)| real & (1 << s) == 0) {
+        let name = check::REAL_NAMES[*service];
+        let error = Diag::new(*span, format!("this program isn't allowed to use `{name}`")).help(format!(
+            "try it with a layer in a `test`, or ask the person to connect Fire with `fire mcp --allow {name}`"
+        ));
+        eprint!("{}", sources.render(&error));
+        return false;
+    }
     if !compile(&p, &sources, std::iter::once(&*p.fns[main])) {
         return false;
     }
     let report = |e: &RunError| eprint!("{}", show_error(&sources, e));
-    let mut vm = Vm::new(&p, true);
+    let mut vm = Vm::new(&p, real);
     vm.report = Some(&report);
+    // A program from an AI can be stopped at any time, and what it wrote until then should be there.
+    vm.flush_lines |= real != u32::MAX;
     vm.args = args.iter().map(|a| a.to_string()).collect();
     match vm.run(&p.fns[main], &[]) {
         Ok(_) => true,
@@ -249,7 +269,7 @@ const MAX_SHRINKS: usize = 2000;
 /// The inputs are the same every time, so a failure can be repeated.
 fn property(p: &ir::Program, t: &ir::Test) -> Result<String, (String, Box<RunError>)> {
     let try_with = |args: &[Value]| {
-        let mut vm = Vm::new(p, false);
+        let mut vm = Vm::new(p, 0);
         vm.quiet = true;
         vm.run(&t.func, args)
     };
@@ -271,15 +291,15 @@ fn property(p: &ir::Program, t: &ir::Test) -> Result<String, (String, Box<RunErr
             }
             break;
         }
-        let show = Vm::new(p, false);
+        let show = Vm::new(p, 0);
         let inputs = t.params.iter().zip(&args).map(|((n, _), v)| format!("  with {n} = {}\n", show.repr(v)));
         return Err((inputs.collect(), error));
     }
     Ok(format!(" ({RUNS} runs)"))
 }
 
-fn test(file: &str, filter: &str) -> bool {
-    let Some((p, sources)) = load(&Files::default(), file) else { return false };
+fn test(files: &Files, file: &str, filter: &str) -> bool {
+    let Some((p, sources)) = load(files, file) else { return false };
     let tests: Vec<&ir::Test> = p.tests.iter().filter(|t| t.func.name.contains(filter)).collect();
     if !compile(&p, &sources, tests.iter().map(|t| &t.func)) {
         return false;
@@ -289,7 +309,7 @@ fn test(file: &str, filter: &str) -> bool {
         let name = &t.func.name;
         // A new one each time, so tests can't affect each other.
         let result = if t.params.is_empty() {
-            Vm::new(&p, false).run(&t.func, &[]).map(|_| String::new()).map_err(|e| (String::new(), e))
+            Vm::new(&p, 0).run(&t.func, &[]).map(|_| String::new()).map_err(|e| (String::new(), e))
         } else {
             property(&p, t)
         };

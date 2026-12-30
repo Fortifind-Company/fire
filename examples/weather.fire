@@ -1,0 +1,35 @@
+// Asks a website for the temperature in a few cities. It uses https://open-meteo.com, which needs no key.
+
+struct Now { temperature_2m: float }
+struct Weather { current: Now }
+
+fn temperature(latitude: float, longitude: float) -> Result<float, str> needs { Http } {
+    let place = "latitude=${latitude}&longitude=${longitude}"
+    let text = Http.get("https://api.open-meteo.com/v1/forecast?${place}&current=temperature_2m")?
+    let weather: Weather = from_json(text)?
+    .Ok(weather.current.temperature_2m)
+}
+
+struct City { name: str, latitude: float, longitude: float }
+
+fn main() needs { Http } {
+    let cities = [
+        City { name: "Cairo", latitude: 30.04, longitude: 31.24 },
+        City { name: "London", latitude: 51.51, longitude: -0.13 },
+        City { name: "Tokyo", latitude: 35.69, longitude: 139.69 }
+    ]
+    for city in cities {
+        match temperature(city.latitude, city.longitude) {
+            .Ok(degrees) => print("${city.name}: ${degrees} °C")
+            .Err(why) => print("${city.name}: ${why}")
+        }
+    }
+}
+
+test "reads the temperature" {
+    let url = "https://api.open-meteo.com/v1/forecast?latitude=1.0&longitude=2.5&current=temperature_2m"
+    provide { FakeHttp([url: "{\"current\": {\"temperature_2m\": 28.4, \"wind\": 3}}"]) } {
+        assert temperature(1.0, 2.5) == .Ok(28.4)
+        assert temperature(0.0, 0.0) != .Ok(28.4)
+    }
+}

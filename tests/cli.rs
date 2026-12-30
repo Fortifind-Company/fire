@@ -1,61 +1,8 @@
-//! Runs the real `fire` command on small programs.
+//! The language itself.
 
-use std::io::Write;
-use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+mod common;
 
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-
-fn fire(args: &[&str], input: &str) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_fire"))
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
-    child.wait_with_output().unwrap()
-}
-
-/// Exit success, stdout and stderr of `fire <cmd>` on a program.
-fn on(cmd: &str, code: &str) -> (bool, String, String) {
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!("fire-test-{}-{n}.fire", std::process::id()));
-    std::fs::write(&path, code).unwrap();
-    let o = fire(&[cmd, path.to_str().unwrap()], "");
-    std::fs::remove_file(&path).unwrap();
-    let text = |b: Vec<u8>| String::from_utf8(b).unwrap().replace("\r\n", "\n");
-    (o.status.success(), text(o.stdout), text(o.stderr))
-}
-
-/// The body of `main` prints exactly these lines.
-fn prints(body: &str, want: &str) {
-    program(&format!("fn main() {{\n{body}\n}}"), want);
-}
-
-fn program(code: &str, want: &str) {
-    let (ok, out, err) = on("run", code);
-    assert!(ok, "{code}\n{err}");
-    assert_eq!(out.trim_end(), want, "{code}");
-}
-
-/// Checking fails with this text.
-fn rejects(code: &str, want: &str) {
-    let (ok, out, err) = on("check", code);
-    assert!(!ok && err.contains(want), "{code}\nwanted: {want}\ngot: {out}{err}");
-    assert!(!err.contains("panicked"), "{err}");
-}
-
-/// `main` passes the checker, then stops with this text.
-fn stops(body: &str, want: &str) {
-    let code = format!("fn main() {{\n{body}\n}}");
-    let (ok, _, err) = on("check", &code);
-    assert!(ok, "{code}\n{err}");
-    let (ok, _, err) = on("run", &code);
-    assert!(!ok && err.contains(want), "{code}\nwanted: {want}\ngot: {err}");
-    assert!(!err.contains("panicked"), "{err}");
-}
+use common::*;
 
 #[test]
 fn arithmetic() {
@@ -219,7 +166,9 @@ fn examples_pass() {
         if f.is_dir() {
             continue;
         }
-        for cmd in ["test", "run"] {
+        // One runs until it is stopped and the other needs the internet, so only their tests run here.
+        let alone = f.ends_with("site.fire") || f.ends_with("weather.fire");
+        for cmd in if alone { &["test"][..] } else { &["test", "run"] } {
             let o = fire(&[cmd, f.to_str().unwrap()], "50\n");
             assert!(o.status.success(), "{cmd} {f:?}\n{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
         }
@@ -666,7 +615,7 @@ fn guide_programs() {
     for code in programs {
         let (ok, out, err) = on("test", code);
         assert!(ok, "{out}{err}\n{code}");
-        if !code.contains("Console") {
+        if code.contains("fn main()") && !code.contains("Console") {
             let (ok, _, err) = on("run", code);
             assert!(ok, "{err}\n{code}");
         }

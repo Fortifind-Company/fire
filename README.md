@@ -20,13 +20,28 @@ Calling `page_size()` where no `Fs` is available is an error before the program 
 
 ## Use it
 
+On Windows, run `build.ps1` once. It makes `bin\fire.exe`, which is all you need. (It needs [Rust](https://rustup.rs) with the Visual C++ build tools, and takes a few minutes the first time.)
+
 ```
-cargo build --release
-target/release/fire                               # REPL
-target/release/fire run examples/hello.fire
-target/release/fire test examples/services.fire
-target/release/fire check examples/shapes.fire
+bin\fire                               # REPL: type Fire code and see what it does
+bin\fire run examples/hello.fire
+bin\fire test examples/services.fire
+bin\fire check examples/shapes.fire
+bin\fire build examples/words.fire     # makes words.exe, which runs on Windows computers without Fire
+bin\fire guide                         # the whole language on a few pages
+bin\fire mcp                           # how to connect AI apps
 ```
+
+## What it can do
+
+| | Try |
+|---|---|
+| Websites and APIs | `fire run examples/site.fire`, then open http://localhost:8080. `fire run examples/weather.fire` asks a website |
+| Chats with Claude | `fire run examples/chatbot.fire`. It needs your own API key in `ANTHROPIC_API_KEY` |
+| Apps for others | `fire build <file>` makes one `.exe` with everything in it. The text of the program is inside and can be read, so keep no secrets in it |
+| Let AI models write Fire | `fire mcp` for apps such as Claude, Cursor and VS Code, and [SDKs for Python and JavaScript](sdk/README.md) |
+
+[GUIDE.md](GUIDE.md) explains the language. It is written for AI models, and short enough for people in a hurry.
 
 ## The language
 
@@ -56,7 +71,7 @@ An import adds everything the other file declares, except its `main` and tests. 
 
 Lists, maps and structs are copied when assigned, so changing one never changes another. `match` must cover every case. Whole numbers that get too large stop the program instead of wrapping.
 
-**Functions:** `print` `str` `panic` `parse_int` `parse_float`
+**Functions:** `print` `str` `panic` `parse_int` `parse_float` `to_json` `from_json`, and for the web `text_reply` `html_reply` `json_reply` `html_escape` `path` `query` `form_values` `url_encode` `url_decode`
 
 **Methods**
 - `str`: `len` `trim` `upper` `lower` `contains` `starts_with` `ends_with` `split` `lines` `replace` `chars` `slice` `find` `repeat`
@@ -72,19 +87,24 @@ Lists, maps and structs are copied when assigned, so changing one never changes 
 |---|---|---|
 | `Console` | `write(text)`, `read_line() -> str?` | `ScriptedConsole(lines)` |
 | `Fs` | `read_text(path) -> str?`, `write_text(path, text) -> bool` | `MemFs` |
-| `Clock` | `now_ms() -> int` | `FixedClock(at)` |
+| `Clock` | `now_ms() -> int`, `sleep_ms(ms)` | `FixedClock(at)` |
 | `Env` | `args() -> [str]`, `get(name) -> str?` | `FixedEnv(args, vars)` |
 | `Random` | `int(low, high) -> int`, both ends included | `SeededRandom(seed)` |
+| `Http` | `get(url) -> Result<str, str>`, `send(request) -> Result<Response, str>` | `FakeHttp(pages)` |
+| `Server` | `listen(address, handle) -> Result<(), str>` | call `handle` yourself |
+| `Ai` | `ask(question) -> Result<str, str>`, `chat(messages) -> Result<str, str>` | `FakeAi(answers)` |
 
-`print` always works and is not a service.
+`print` always works and is not a service. `Ai` comes from a layer such as `Claude("claude-opus-5-6")`, or one of your own for another model.
+
+Your program answers one web request at a time, so `handle` never has to think about two at once. The server has no HTTPS of its own: on the internet, put it behind something that has.
 
 ## Not there yet
 
-Your own limits on type parameters, namespaces for imports, tasks that run at the same time, programs as separate `.exe` files, WebAssembly and ownership checking.
+Your own limits on type parameters, namespaces for imports, tasks that run at the same time, streamed answers from AI models, WebAssembly and ownership checking. Only Windows has been tried so far.
 
 ## How it works
 
-`lexer.rs` → `parser.rs` → `check.rs` (types and services, with `exhaustive.rs` for `match`) → `jit.rs` (machine code, made in memory each time a program starts, with [Cranelift](https://cranelift.dev)) → `runtime.rs` (what that code calls for text, maps, services and errors), with the containers for structs and maps in `values.rs`. The built-in services and layers are declared in `prelude.fire`.
+`lexer.rs` → `parser.rs` → `check.rs` (types and services, with `exhaustive.rs` for `match`) → `jit.rs` (machine code, made in memory each time a program starts, with [Cranelift](https://cranelift.dev)) → `runtime.rs` (what that code calls for text, maps, services and errors), with the containers for structs and maps in `values.rs`. The built-in services and layers are declared in `prelude.fire`. JSON is in `json.rs`, the web client and server in `web.rs`, apps made by `fire build` in `files.rs`, and the connection for AI apps in `mcp.rs`.
 
 `cargo test` runs everything.
 
@@ -92,15 +112,15 @@ On Windows, linking fails if this folder's full path is very long. Point the bui
 
 ## Speed
 
-`bench/` runs the same work in Fire and Node. Milliseconds on one Windows PC, the middle of 7 runs:
+`bench/` runs the same work in Fire, Python 3.14 and Node 24. Milliseconds on one Windows PC, the middle of 5 runs:
 
-| | Fire | Node | Node without its JIT |
+| | Fire | Python | Node |
 |---|---|---|---|
-| Function calls (`fib(30)`) | 13 | 18 | 124 |
-| List updates (sieve) | 60 | 46 | 170 |
-| Lists with `map`, `filter`, `fold` | 6 | 26 | 55 |
-| Text and maps | 26 | 21 | 34 |
-| Structs | 26 | 14 | 135 |
-| Float arithmetic | 24 | 35 | 654 |
+| Function calls (`fib(30)`) | 10 | 179 | 17 |
+| List updates (sieve) | 61 | 396 | 46 |
+| Lists with `map`, `filter`, `fold` | 8 | 62 | 26 |
+| Text and maps | 28 | 65 | 21 |
+| Structs | 27 | 283 | 15 |
+| Float arithmetic | 25 | 2084 | 33 |
 
 Ints, floats and bools live in registers. List functions like `map` become plain loops when the function is written in place or given by name. Maps are hash tables that work out their sorted order when a program goes over them, so repeated passes over a very large map are slower than looking things up in it.
