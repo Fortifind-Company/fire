@@ -203,7 +203,7 @@ fn image(url: str, words: str) -> Ui {
 // A picture that the program draws.
 fn drawing(picture: Picture, words: str) -> Ui {
     let height = if picture.width > 0 { picture.points.len() / picture.width } else { 0 }
-    image("data:image/png;base64,${to_png(picture)}", words)
+    image("data:image/png;base64,${to_png(picture).base64()}", words)
         .attr("width", str(picture.width)).attr("height", str(height))
 }
 
@@ -642,10 +642,13 @@ private fn all_text(ui: Ui) -> str {
 
 // ---- websites ----
 
+// How a browser recognizes a script.
+private fn fingerprint(script: str) -> str { "sha256-${native_hash("sha256", script.to_bytes()).base64()}" }
+
 private fn send_page(status: int, page: Page, live: bool) -> Response {
     // Only the scripts that this library wrote may run, even if a page has HTML from somewhere else.
-    let own = if page.scripts.len() > 0 { " '${integrity(inside_tag(own_script(page)))}'" } else { "" }
-    let scripts = "script-src '${integrity(script_text())}'${own}"
+    let own = if page.scripts.len() > 0 { " '${fingerprint(inside_tag(own_script(page)))}'" } else { "" }
+    let scripts = "script-src '${fingerprint(script_text())}'${own}"
     let rest = "style-src 'unsafe-inline' https:; img-src 'self' data: https:; media-src 'self' https:; font-src 'self' data: https:; connect-src 'self'; form-action 'self'; frame-ancestors 'self'"
     let headers = [
         "content-type": "text/html; charset=utf-8",
@@ -674,7 +677,7 @@ fn folder_reply(folder: str, path: str) -> Response needs { Fs } {
     let leaves = name.contains("..") || name.contains("\\") || name.contains(":") || name.contains("\0")
     match kind {
         some(kind) => if leaves { text_reply(404, "not found") } else {
-            match Fs.read_base64("${folder}/${name}") {
+            match Fs.read_bytes("${folder}/${name}") {
                 some(data) => file_reply(kind, data)
                 none => text_reply(404, "not found")
             }

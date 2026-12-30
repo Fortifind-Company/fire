@@ -3,19 +3,19 @@
 
 use crate::ast::BinOp;
 use crate::check::REAL_SERVICES;
+use crate::crypto;
 use crate::diag::{Diag, Span};
 use crate::ir::*;
 use crate::json::{self, Shape};
 use crate::values::{Fields, Key, Map};
 use crate::web::{self, Request, Response};
+use crate::system;
 use crate::window::{self, Window};
 use crate::bytes;
-use sha2::{Digest, Sha256};
 use std::alloc::Layout;
 use std::cell::{OnceCell, UnsafeCell};
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::hash::BuildHasher;
 use std::io::{BufRead, IsTerminal, Write};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -41,6 +41,8 @@ pub enum Value {
     Struct(u32, Fields) = 10,
     /// The variant's index, then the enum.
     Variant(u16, u32, Fields) = 11,
+    Bytes(Rc<Vec<u8>>) = 12,
+    Floats(Rc<Vec<f64>>) = 13,
 }
 
 impl Value {
@@ -95,6 +97,8 @@ impl PartialEq for Value {
             (Variant(i, _, a), Variant(j, _, b)) => i == j && **a == **b,
             (Map(a), Map(b)) => a == b,
             (Fn(a), Fn(b)) => Rc::ptr_eq(a, b),
+            (Bytes(a), Bytes(b)) => a == b,
+            (Floats(a), Floats(b)) => a == b,
             _ => false,
         }
     }
@@ -151,7 +155,8 @@ pub struct Vm<'p> {
     /// Set when a call reports failure.
     error: Option<Box<RunError>>,
     /// A secret from the system and how many numbers were made.
-    random: (std::hash::RandomState, u64),
+    random: crypto::Random,
+    connections: system::Connections,
     /// Shapes of types for functions that read any type from JSON, and their numbers by where
     /// they come from.
     shapes: Vec<Rc<Vec<Shape>>>,
@@ -212,6 +217,7 @@ impl<'p> Vm<'p> {
             current: None,
             error: None,
             random: Default::default(),
+            connections: Default::default(),
             shapes: vec![],
             shape_ids: HashMap::new(),
             out: std::io::BufWriter::new(std::io::stdout()),
@@ -405,9 +411,18 @@ impl<'p> Vm<'p> {
             (1, 1, [Value::Str(path), Value::Str(text)]) => {
                 Value::Bool(std::fs::write(&**path, text.as_bytes()).is_ok())
             }
-            (1, 2, [Value::Str(path)]) => {
-                std::fs::read(&**path).map_or(Value::None, |b| some(bytes::to_base64(&b)))
-            }
+            (1, 2, [Value::Str(path)]) => std::fs::read(&**path).map_or(Value::None, |b| Value::Some(Rc::new(raw(b)))),
+            (1, 3, [Value::Str(path), Value::Bytes(data)]) => Value::Bool(std::fs::write(&**path, &**data).is_ok()),
+            (1, 4, [Value::Str(path), Value::Str(text)]) => Value::Bool(system::append(path, text)),
+            (1, 5, [Value::Str(path)]) => system::list(path).map_or(Value::None, |all| Value::Some(Rc::new(texts(all)))),
+            (1, 6, [Value::Str(path)]) => system::info(path).map_or(Value::None, |i| {
+                let all = [Value::Bool(i.is_folder), Value::Bool(i.is_link), Value::Int(i.size), Value::Int(i.changed_ms)];
+                Value::Some(Rc::new(record(FILE_INFO, all)))
+            }),
+            (1, 7, [Value::Str(path)]) => Value::Bool(std::fs::create_dir_all(&**path).is_ok()),
+            (1, 8, [Value::Str(from), Value::Str(to)]) => Value::Bool(system::rename(from, to)),
+            (1, 9, [Value::Str(from), Value::Str(to)]) => Value::Bool(system::copy(from, to)),
+            (1, 10, [Value::Str(path)]) => Value::Bool(system::remove(path)),
             (2, 0, []) => {
                 let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
                 Value::Int(t.map_or(0, |t| t.as_millis() as i64))
@@ -416,9 +431,7 @@ impl<'p> Vm<'p> {
                 if low > high {
                     return fail(span, "Random.int: low is greater than high");
                 }
-                // Hashing with a secret key can't be predicted, so programs can use this for secrets.
-                self.random.1 += 1;
-                let r = self.random.0.hash_one(self.random.1);
+                let r = self.random.next();
                 let size = (*high as i128 - *low as i128 + 1) as u128;
                 // Scaling uses the high bits, which are the good ones.
                 Value::Int((*low as i128 + ((r as u128 * size) >> 64) as i128) as i64)
@@ -454,8 +467,36 @@ impl<'p> Vm<'p> {
                     Err(e) => result(Err(e)),
                 }
             }
+            (8, 0, [Value::Str(program), args]) => self.run_program("", program, args, ""),
+            (8, 1, [Value::Str(folder), Value::Str(program), args, Value::Str(input)]) => {
+                self.run_program(folder, program, args, input)
+            }
+            (9, 0, [Value::Str(host), Value::Int(port), Value::Int(ms)]) => {
+                self.flush();
+                result(self.connections.connect(host, *port, *ms).map(|id| record(CONNECTION, [Value::Int(id)])))
+            }
+            (9, 1, [Value::Struct(_, c), Value::Bytes(data)]) => {
+                result(self.connections.send(to_int(&c[0]), data).map(|_| Value::Unit))
+            }
+            (9, 2, [Value::Struct(_, c), Value::Int(max), Value::Int(ms)]) => {
+                self.flush();
+                result(self.connections.receive(to_int(&c[0]), *max, *ms).map(raw))
+            }
+            (9, 3, [Value::Struct(_, c)]) => {
+                self.connections.close(to_int(&c[0]));
+                Value::Unit
+            }
+            (9, 4, [Value::Str(name)]) => result(system::lookup(name).map(texts)),
             _ => unreachable!("prelude services have checked signatures"),
         })
+    }
+
+    fn run_program(&mut self, folder: &str, program: &str, args: &Value, input: &str) -> Value {
+        // What this program wrote so far belongs above what the other one does.
+        self.flush();
+        let Value::List(args) = args else { unreachable!("expected a list, got {args:?}") };
+        let args: Vec<String> = args.iter().map(to_text).collect();
+        result(system::run(folder, program, &args, input).map(|o| record(OUTPUT, [Value::Int(o.code), text(o.out), text(o.err)])))
     }
 
     fn fetch(&mut self, r: Request) -> Result<Response, String> {
@@ -577,7 +618,7 @@ impl<'p> Vm<'p> {
                 return self.call_closure(&f, &mut args[1..], n.span);
             }
             Kind::CallService(s, m, _) => return self.call_service(*s, *m, args, n.span),
-            Kind::CallBuiltin(b, _) => return self.builtin(*b, args[0].take(), n.span),
+            Kind::CallBuiltin(b, _) => return self.builtin(*b, args, n.span),
             Kind::FromJson(_, place, _) => {
                 let shapes = self.shape(place, &args[1..]);
                 let Value::Str(text) = &args[0] else { unreachable!("the checker saw a text") };
@@ -595,7 +636,8 @@ impl<'p> Vm<'p> {
         })
     }
 
-    fn builtin(&mut self, b: Builtin, v: Value, span: Span) -> Run<Value> {
+    fn builtin(&mut self, b: Builtin, args: &mut [Value], span: Span) -> Run<Value> {
+        let v = args[0].take();
         let opt = |v: Option<Value>| v.map_or(Value::None, |v| Value::Some(Rc::new(v)));
         Ok(match (b, &v) {
             (Builtin::Print, _) => {
@@ -627,10 +669,14 @@ impl<'p> Vm<'p> {
             }
             (Builtin::UrlEncode, Value::Str(s)) => Value::Str(Rc::new(web::url_encode(s))),
             (Builtin::UrlDecode, Value::Str(s)) => Value::Str(Rc::new(web::url_decode(s))),
-            (Builtin::Base64Encode, Value::Str(s)) => text(bytes::to_base64(s.as_bytes())),
-            (Builtin::Integrity, Value::Str(s)) => text(format!("sha256-{}", bytes::to_base64(&Sha256::digest(s.as_bytes())))),
-            (Builtin::Base64Decode, Value::Str(s)) => {
-                opt(bytes::from_base64(s).and_then(|b| String::from_utf8(b).ok()).map(text))
+            (Builtin::Zeros(p), Value::Int(n)) => {
+                let Some(n) = usize::try_from(*n).ok().filter(|n| *n <= MAX_ZEROS) else {
+                    return fail(span, format!("can't make a list with {n} zeros"));
+                };
+                match p {
+                    Packed::Bytes => raw(vec![0; n]),
+                    Packed::Floats => Value::Floats(Rc::new(vec![0.0; n])),
+                }
             }
             // `Picture`, the third struct of the prelude.
             (Builtin::ToPng, Value::Struct(_, f)) => {
@@ -641,13 +687,16 @@ impl<'p> Vm<'p> {
                     colors.iter().map(|c| if let Value::Str(s) = c { s.as_str() } else { "" }).collect();
                 let points = points.iter().map(|p| if let Value::Int(i) = p { *i } else { -1 });
                 match bytes::png(*width, &colors, points) {
-                    Ok(b) => text(bytes::to_base64(&b)),
+                    Ok(b) => raw(b),
                     Err(why) => return fail(span, why),
                 }
             }
             (Builtin::ParseInt, Value::Str(s)) => opt(s.trim().parse().ok().map(Value::Int)),
             (Builtin::ParseFloat, Value::Str(s)) => opt(s.trim().parse().ok().map(Value::Float)),
-            _ => unreachable!("builtins have checked signatures"),
+            _ => match crypto::call(b, &v, &args[1..]) {
+                Ok(v) => v,
+                Err(why) => return fail(span, why),
+            },
         })
     }
 
@@ -669,11 +718,36 @@ fn result(r: Result<Value, String>) -> Value {
     Value::Variant(i, 0, std::iter::once(v).collect())
 }
 
-// `Request` and `Response` are the first two structs of the prelude.
+// `Request` and `Response` are the first two structs of the prelude. More of them:
+const OUTPUT: u32 = 3;
+const FILE_INFO: u32 = 4;
+const CONNECTION: u32 = 5;
+
+fn record<const N: usize>(id: u32, fields: [Value; N]) -> Value {
+    Value::Struct(id, fields.into_iter().collect())
+}
+
+fn texts(all: Vec<String>) -> Value {
+    Value::List(Rc::new(all.into_iter().map(text).collect()))
+}
+
+fn to_int(v: &Value) -> i64 {
+    match v {
+        Value::Int(i) => *i,
+        v => unreachable!("expected an int, got {v:?}"),
+    }
+}
 
 fn text(s: String) -> Value {
     Value::Str(Rc::new(s))
 }
+
+fn raw(b: Vec<u8>) -> Value {
+    Value::Bytes(Rc::new(b))
+}
+
+/// More than this is a mistake, not a list.
+const MAX_ZEROS: usize = 1 << 34;
 
 fn from_headers(headers: web::Headers) -> Value {
     Value::Map(Rc::new(headers.into_iter().map(|(n, v)| (Key(text(n)), text(v))).collect()))
@@ -730,6 +804,8 @@ pub enum Failure {
     Index,
     TooDeep,
     Assert,
+    Byte,
+    Shift,
 }
 
 fn too_deep() -> String {
@@ -812,6 +888,8 @@ pub mod rt {
             Failure::Index => out_of_range(a, b as usize),
             Failure::TooDeep => too_deep(),
             Failure::Assert => "assertion failed".to_string(),
+            Failure::Byte => format!("a byte is a number from 0 to 255, not {a}"),
+            Failure::Shift => format!("bits can be moved by 0 to 63 places, not {a}"),
         };
         let _ = done(vm, super::fail::<()>(node.span, msg));
     }
@@ -840,6 +918,12 @@ pub mod rt {
                 Rc::make_mut(l);
             }
             Value::Struct(_, fields) => fields.own(),
+            Value::Bytes(b) => {
+                Rc::make_mut(b);
+            }
+            Value::Floats(f) => {
+                Rc::make_mut(f);
+            }
             v => unreachable!("can't change {v:?}"),
         }
     }
@@ -917,6 +1001,17 @@ pub mod rt {
         list_mut(list).push(v.take());
     }
 
+    /// The caller checked that it is a byte.
+    pub extern "C" fn push_byte(list: &mut Value, v: i64) {
+        let Value::Bytes(b) = list else { unreachable!("the checker saw bytes") };
+        Rc::make_mut(b).push(v as u8);
+    }
+
+    pub extern "C" fn push_float(list: &mut Value, v: f64) {
+        let Value::Floats(f) = list else { unreachable!("the checker saw floats") };
+        Rc::make_mut(f).push(v);
+    }
+
     pub unsafe extern "C" fn pop(list: &mut Value, to: *mut Value) {
         to.write(list_mut(list).pop().map_or(Value::None, |v| Value::Some(Rc::new(v))));
     }
@@ -936,6 +1031,8 @@ pub mod rt {
             // Growing in place keeps `text += ...` in a loop fast.
             (BinOp::Add, Value::Str(a), Value::Str(b)) => Rc::make_mut(a).push_str(b),
             (BinOp::Add, Value::List(a), Value::List(b)) => Rc::make_mut(a).extend(b.iter().cloned()),
+            (BinOp::Add, Value::Bytes(a), Value::Bytes(b)) => Rc::make_mut(a).extend_from_slice(b),
+            (BinOp::Add, Value::Floats(a), Value::Floats(b)) => Rc::make_mut(a).extend_from_slice(b),
             (op, a, _) => {
                 let r = arith(*op, a, &v, node.span);
                 match done(vm, r) {
@@ -993,6 +1090,12 @@ pub fn total_order(a: &Value, b: &Value) -> Ordering {
             first.unwrap_or(a.len().cmp(&b.len()))
         }
         (Fn(a), Fn(b)) => Rc::as_ptr(a).cmp(&Rc::as_ptr(b)),
+        (Bytes(a), Bytes(b)) => a.cmp(b),
+        (Floats(a), Floats(b)) => {
+            let pairs = |(a, b): (&f64, &f64)| if a == b { Ordering::Equal } else { a.total_cmp(b) };
+            let first = a.iter().zip(b.iter()).map(pairs).find(|o| o.is_ne());
+            first.unwrap_or(a.len().cmp(&b.len()))
+        }
         _ => Ordering::Equal,
     }
 }
@@ -1038,7 +1141,8 @@ fn arith(op: BinOp, l: &Value, r: &Value, span: Span) -> Run<Value> {
                 BinOp::Mul => a.checked_mul(*b),
                 _ if *b == 0 => return fail(span, "division by zero"),
                 BinOp::Div => a.checked_div(*b),
-                _ => Some(a.wrapping_rem(*b)),
+                BinOp::Rem => Some(a.wrapping_rem(*b)),
+                op => unreachable!("machine code does {op:?} itself"),
             };
             match v {
                 Some(v) => Value::Int(v),
@@ -1054,6 +1158,8 @@ fn arith(op: BinOp, l: &Value, r: &Value, span: Span) -> Run<Value> {
         }),
         (Value::Str(a), Value::Str(b)) => Value::Str(Rc::new([a.as_str(), b.as_str()].concat())),
         (Value::List(a), Value::List(b)) => Value::List(Rc::new(a.iter().chain(b.iter()).cloned().collect())),
+        (Value::Bytes(a), Value::Bytes(b)) => raw([a.as_slice(), b].concat()),
+        (Value::Floats(a), Value::Floats(b)) => Value::Floats(Rc::new([a.as_slice(), b].concat())),
         _ => unreachable!("can't calculate with {l:?} and {r:?}"),
     })
 }
@@ -1062,6 +1168,7 @@ fn method(m: Method, recv: Value, args: &[Value], span: Span) -> Run<Value> {
     let text = |s: String| Value::Str(Rc::new(s));
     let list = |v: Vec<Value>| Value::List(Rc::new(v));
     let chars = |s: &str| list(s.chars().map(|c| text(c.to_string())).collect());
+    let optional = |v: Option<Value>| v.map_or(Value::None, |v| Value::Some(Rc::new(v)));
     let checked = |v: Option<i64>| match v {
         Some(v) => Ok(Value::Int(v)),
         None => fail(span, "this result is too large for `int`"),
@@ -1132,6 +1239,50 @@ fn method(m: Method, recv: Value, args: &[Value], span: Span) -> Run<Value> {
                 return fail(span, format!("can't take {a} to {b} of a list with length {}", l.len()));
             }
             list(l[*a as usize..*b as usize].to_vec())
+        }
+        (Method::IntToHex, Value::Int(i), _) => text(format!("{i:x}")),
+        (Method::StrToBytes, Value::Str(s), _) => raw(s.as_bytes().to_vec()),
+        (Method::StrFromHex, Value::Str(s), _) => optional(bytes::from_hex(s).map(raw)),
+        (Method::StrFromBase64, Value::Str(s), _) => optional(bytes::from_base64(s).map(raw)),
+        (Method::BytesToText, Value::Bytes(b), _) => {
+            optional(std::str::from_utf8(b).ok().map(|s| text(s.to_string())))
+        }
+        (Method::BytesToHex, Value::Bytes(b), _) => text(bytes::to_hex(b)),
+        (Method::BytesToBase64, Value::Bytes(b), _) => text(bytes::to_base64(b)),
+        (Method::BytesFind, Value::Bytes(b), [Value::Bytes(part)]) => {
+            optional(bytes::find(b, part).map(|i| Value::Int(i as i64)))
+        }
+        (Method::ToPacked(Packed::Bytes), Value::List(l), _) => {
+            let mut out = Vec::with_capacity(l.len());
+            for v in l.iter() {
+                match v {
+                    Value::Int(i @ 0..=255) => out.push(*i as u8),
+                    Value::Int(i) => return fail(span, format!("a byte is a number from 0 to 255, not {i}")),
+                    v => unreachable!("expected an int, got {v:?}"),
+                }
+            }
+            raw(out)
+        }
+        (Method::ToPacked(Packed::Floats), Value::List(l), _) => {
+            Value::Floats(Rc::new(l.iter().map(|v| if let Value::Float(f) = v { *f } else { 0.0 }).collect()))
+        }
+        (Method::PackedToList, Value::Bytes(b), _) => list(b.iter().map(|b| Value::Int(*b as i64)).collect()),
+        (Method::PackedToList, Value::Floats(f), _) => list(f.iter().map(|f| Value::Float(*f)).collect()),
+        (Method::PackedSlice, v, [Value::Int(a), Value::Int(b)]) => {
+            let len = match v {
+                Value::Bytes(b) => b.len(),
+                Value::Floats(f) => f.len(),
+                v => unreachable!("expected a packed list, got {v:?}"),
+            };
+            if *a < 0 || a > b || *b > len as i64 {
+                return fail(span, format!("can't take {a} to {b} of a list with length {len}"));
+            }
+            let range = *a as usize..*b as usize;
+            match v {
+                Value::Bytes(b) => raw(b[range].to_vec()),
+                Value::Floats(f) => Value::Floats(Rc::new(f[range].to_vec())),
+                _ => unreachable!("just checked"),
+            }
         }
         (Method::IntToFloat, Value::Int(i), _) => Value::Float(*i as f64),
         (Method::IntAbs, Value::Int(i), _) => return checked(i.checked_abs()),
@@ -1229,6 +1380,8 @@ fn show(p: &Program, v: &Value, quoted: bool, out: &mut String) {
             out.push(']');
         }
         Value::Fn(_) => out.push_str("<function>"),
+        Value::Bytes(b) => write(out, format_args!("bytes({})", bytes::to_hex(b))),
+        Value::Floats(f) => write(out, format_args!("floats({f:?})")),
         Value::Struct(id, fields) => {
             let (name, names) = &p.structs[*id as usize];
             out.push_str(name);

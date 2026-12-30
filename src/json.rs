@@ -21,6 +21,9 @@ pub enum Shape {
     Bool,
     Str,
     Unit,
+    /// Written as Base64.
+    Bytes,
+    Floats,
     List(usize),
     Opt(usize),
     Map(usize, usize),
@@ -168,6 +171,8 @@ pub fn write(p: &Program, v: &Value, out: &mut String) -> Result<(), String> {
             out.push('}');
         }
         Value::Fn(_) => return Err("a function can't be turned into JSON".to_string()),
+        Value::Bytes(b) => write_str(&crate::bytes::to_base64(b), out),
+        Value::Floats(f) => write_all(['[', ']'], f.iter(), out, |f, out| write(p, &Value::Float(*f), out))?,
     }
     Ok(())
 }
@@ -452,6 +457,26 @@ impl Builder<'_> {
             (Shape::Bool, j) => return self.wrong("a bool", &j),
             (Shape::Str, Json::Str(s)) => Value::Str(Rc::new(s)),
             (Shape::Str, j) => return self.wrong("a text", &j),
+            (Shape::Bytes, Json::Str(s)) => match crate::bytes::from_base64(&s) {
+                Some(b) => Value::Bytes(Rc::new(b)),
+                None => return Err(format!("expected Base64{}", self.at())),
+            },
+            (Shape::Bytes, j) => return self.wrong("a text in Base64", &j),
+            (Shape::Floats, Json::List(js)) => {
+                let mut out = Vec::with_capacity(js.len());
+                for (i, j) in js.into_iter().enumerate() {
+                    match j {
+                        Json::Int(n) => out.push(n as f64),
+                        Json::Float(f) => out.push(f),
+                        j => {
+                            write!(self.path, "[{i}]").expect("writing to a string");
+                            return self.wrong("a number", &j);
+                        }
+                    }
+                }
+                Value::Floats(Rc::new(out))
+            }
+            (Shape::Floats, j) => return self.wrong("a list", &j),
             (Shape::Unit, Json::Null) => Value::Unit,
             (Shape::Unit, j) => return self.wrong("null", &j),
             (Shape::Opt(_), Json::Null) => Value::None,

@@ -212,7 +212,7 @@ test "counts lines" {
 | Service | Functions | Layer for tests |
 |---|---|---|
 | `Console` | `write(text)` `read_line() -> str?` | `ScriptedConsole(lines)` |
-| `Fs` | `read_text(path) -> str?` `write_text(path, text) -> bool` `read_base64(path) -> str?` for any file | `MemFs` |
+| `Fs` | `read_text(path) -> str?` `write_text(path, text) -> bool` `read_bytes(path) -> bytes?` for any file | `MemFs` |
 | `Clock` | `now_ms() -> int` `sleep_ms(ms)` | `FixedClock(at)` |
 | `Env` | `args() -> [str]` `get(name) -> str?` | `FixedEnv(args, vars)` |
 | `Random` | `int(low, high) -> int`, both ends included | `SeededRandom(seed)` |

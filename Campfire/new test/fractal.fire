@@ -97,7 +97,7 @@ test "a picture has a color for each point" {
     assert small.points.len() == 48
     assert small.points.all(p => p >= 0 && p < 256)
     assert small.colors.len() == 256
-    assert to_png(small).starts_with("iVBOR")
+    assert to_png(small).hex().starts_with("89504e47")
 }
 
 test "strange addresses give the usual view" {

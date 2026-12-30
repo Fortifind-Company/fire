@@ -71,3 +71,21 @@ pub fn png(width: i64, colors: &[&str], points: impl ExactSizeIterator<Item = i6
     chunk(b"IEND", b"");
     Ok(out)
 }
+
+pub fn to_hex(b: &[u8]) -> String {
+    let digit = |d: u8| char::from_digit(d as u32, 16).expect("below 16");
+    b.iter().flat_map(|b| [digit(b >> 4), digit(b & 15)]).collect()
+}
+
+pub fn from_hex(s: &str) -> Option<Vec<u8>> {
+    let digits = s.chars().map(|c| c.to_digit(16).map(|d| d as u8)).collect::<Option<Vec<u8>>>()?;
+    (digits.len() % 2 == 0).then(|| digits.chunks(2).map(|d| d[0] << 4 | d[1]).collect())
+}
+
+/// Where `part` starts in `all`.
+pub fn find(all: &[u8], part: &[u8]) -> Option<usize> {
+    if part.is_empty() {
+        return Some(0);
+    }
+    all.windows(part.len()).position(|w| w == part)
+}

@@ -440,7 +440,16 @@ impl Parser {
             Tok::Sym("*=") => Some(BinOp::Mul),
             Tok::Sym("/=") => Some(BinOp::Div),
             Tok::Sym("%=") => Some(BinOp::Rem),
-            _ => return Ok(Stmt::Expr(target)),
+            Tok::Sym("&=") => Some(BinOp::BitAnd),
+            Tok::Sym("|=") => Some(BinOp::BitOr),
+            Tok::Sym("^=") => Some(BinOp::BitXor),
+            _ => match self.shift() {
+                Some((op, n, true)) => {
+                    (1..n).for_each(|_| drop(self.next()));
+                    Some(op)
+                }
+                _ => return Ok(Stmt::Expr(target)),
+            },
         };
         self.next();
         let value = self.expr()?;
@@ -453,11 +462,38 @@ impl Parser {
         self.deeper(|p| p.binary(0))
     }
 
+    /// A shift like `<<` or `>>=`: the operator, its number of tokens and whether it assigns. Its
+    /// signs are separate tokens, because types can end with `>>`.
+    fn shift(&self) -> Option<(BinOp, usize, bool)> {
+        let sign = |i: usize| match self.toks.get(self.pos + i) {
+            // Only signs without a space between them belong together.
+            Some(t) if i == 0 || t.span.start == self.toks[self.pos + i - 1].span.end => match t.tok {
+                Tok::Sym(s) => s,
+                _ => "",
+            },
+            _ => "",
+        };
+        Some(match [sign(0), sign(1), sign(2)] {
+            ["<", "<=", _] => (BinOp::Shl, 2, true),
+            ["<", "<", _] => (BinOp::Shl, 2, false),
+            [">", ">", ">="] => (BinOp::ShrZero, 3, true),
+            [">", ">", ">"] => (BinOp::ShrZero, 3, false),
+            [">", ">=", _] => (BinOp::Shr, 2, true),
+            [">", ">", _] => (BinOp::Shr, 2, false),
+            _ => return None,
+        })
+    }
+
     fn binop(&self) -> Option<(BinOp, u8)> {
         let Tok::Sym(s) = self.tok().tok else { return None };
         // A `-` on a new line starts a new statement.
         if s == "-" && self.tok().nl {
             return None;
+        }
+        match self.shift() {
+            Some((_, _, true)) => return None,
+            Some((op, _, false)) => return Some((op, 8)),
+            None => {}
         }
         Some(match s {
             "??" => (BinOp::Coalesce, 1),
@@ -469,11 +505,14 @@ impl Parser {
             "<=" => (BinOp::Le, 4),
             ">" => (BinOp::Gt, 4),
             ">=" => (BinOp::Ge, 4),
-            "+" => (BinOp::Add, 5),
-            "-" => (BinOp::Sub, 5),
-            "*" => (BinOp::Mul, 6),
-            "/" => (BinOp::Div, 6),
-            "%" => (BinOp::Rem, 6),
+            "|" => (BinOp::BitOr, 5),
+            "^" => (BinOp::BitXor, 6),
+            "&" => (BinOp::BitAnd, 7),
+            "+" => (BinOp::Add, 9),
+            "-" => (BinOp::Sub, 9),
+            "*" => (BinOp::Mul, 10),
+            "/" => (BinOp::Div, 10),
+            "%" => (BinOp::Rem, 10),
             _ => return None,
         })
     }
@@ -481,7 +520,9 @@ impl Parser {
     fn binary(&mut self, min: u8) -> Res<Expr> {
         let mut left = self.unary()?;
         while let Some((op, prec)) = self.binop().filter(|(_, p)| *p >= min) {
+            let more = self.shift().map_or(1, |(_, n, _)| n);
             let op_span = self.next().span;
+            (1..more).for_each(|_| drop(self.next()));
             // `??` groups to the right, everything else to the left.
             let right =
                 self.deeper(|p| p.binary(if op == BinOp::Coalesce { prec } else { prec + 1 }))?;
@@ -501,6 +542,11 @@ impl Parser {
             ExprKind::Not
         } else if self.eat("-") {
             ExprKind::Neg
+        } else if self.eat("~") {
+            |x| {
+                let ones = Expr { span: x.span, kind: ExprKind::Int(-1) };
+                ExprKind::Binary(BinOp::BitXor, x, Box::new(ones))
+            }
         } else {
             return self.postfix();
         };

@@ -125,6 +125,14 @@ pub enum BinOp {
     Mul,
     Div,
     Rem,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    /// Keeps the sign.
+    Shr,
+    /// Fills up with zeros.
+    ShrZero,
     Eq,
     Ne,
     Lt,
@@ -144,6 +152,12 @@ impl BinOp {
             BinOp::Mul => "*",
             BinOp::Div => "/",
             BinOp::Rem => "%",
+            BinOp::BitAnd => "&",
+            BinOp::BitOr => "|",
+            BinOp::BitXor => "^",
+            BinOp::Shl => "<<",
+            BinOp::Shr => ">>",
+            BinOp::ShrZero => ">>>",
             BinOp::Eq => "==",
             BinOp::Ne => "!=",
             BinOp::Lt => "<",
@@ -155,6 +169,12 @@ impl BinOp {
             BinOp::Coalesce => "??",
         }
     }
+    /// Works on the bits of whole numbers.
+    pub fn is_bits(self) -> bool {
+        use BinOp::*;
+        matches!(self, BitAnd | BitOr | BitXor | Shl | Shr | ShrZero)
+    }
+
     pub fn is_comparison(self) -> bool {
         matches!(self, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
     }

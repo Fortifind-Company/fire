@@ -82,6 +82,14 @@ impl Layout {
         };
         assert!(words(start as *const u8, 0) == 2 && len != cap, "the reference count comes first");
         assert!(size_of::<Value>() == SIZE as usize);
+        // Packed lists look the same from outside.
+        let mut b: Vec<u8> = Vec::with_capacity(7);
+        b.extend([1, 2, 3]);
+        let words_of = |v: &Vec<u8>| [0, 1, 2].map(|i| words((&raw const *v).cast(), i));
+        let of_list = [0, 1, 2].map(|i| words(Rc::as_ptr(&rc).cast(), i));
+        let place = |all: [usize; 3], x: usize| all.iter().position(|w| *w == x);
+        assert!(place(words_of(&b), b.as_ptr() as usize) == place(of_list, data), "all vectors have one layout");
+        assert!(place(words_of(&b), b.len()) == place(of_list, len), "all vectors have one layout");
         Layout { inner: inner as i32, data: find(data), len: find(len), cap: find(cap) }
     }
 }
@@ -114,7 +122,16 @@ enum Slot {
 enum Stepped<'p> {
     Field(usize),
     Index(V, &'p Node),
+    Item(Packed, V, &'p Node),
     Key(usize, &'p Node),
+}
+
+/// What `whole[index]` looks into.
+#[derive(Clone, Copy, PartialEq)]
+enum Whole {
+    List,
+    Map,
+    Packed(Packed),
 }
 
 struct Loop {
@@ -221,7 +238,7 @@ fn quiet(n: &Node) -> bool {
     match &n.kind {
         Kind::Int(_) | Kind::Float(_) | Kind::Bool(_) | Kind::Str(_) | Kind::Unit | Kind::None | Kind::Load(_) => true,
         Kind::Field(x, _) | Kind::Not(x) | Kind::Neg(x) | Kind::Some(x) => quiet(x),
-        Kind::Index(a, b) | Kind::Key(a, b) | Kind::Binary(_, a, b) => quiet(a) && quiet(b),
+        Kind::Index(a, b) | Kind::Key(a, b) | Kind::Item(_, a, b) | Kind::Binary(_, a, b) => quiet(a) && quiet(b),
         Kind::Method(m, x, args) => !m.calls() && quiet(x) && args.iter().all(quiet),
         _ => false,
     }
@@ -999,6 +1016,20 @@ impl<'a, 'p> Gen<'a, 'p> {
                 _ => self.rt(rt::fmod as *const u8, &[a, b], Some(F64)).expect("returns a float"),
             };
         }
+        if op.is_bits() {
+            if matches!(op, BinOp::Shl | BinOp::Shr | BinOp::ShrZero) && !by.is_some_and(|by| (0..64).contains(&by)) {
+                let c = self.b.ins().icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, b, 64);
+                self.fail_if(c, n, Failure::Shift, Some(b), None);
+            }
+            return match op {
+                BinOp::BitAnd => self.b.ins().band(a, b),
+                BinOp::BitOr => self.b.ins().bor(a, b),
+                BinOp::BitXor => self.b.ins().bxor(a, b),
+                BinOp::Shl => self.b.ins().ishl(a, b),
+                BinOp::Shr => self.b.ins().sshr(a, b),
+                _ => self.b.ins().ushr(a, b),
+            };
+        }
         let (v, too_large) = match op {
             BinOp::Add => self.b.ins().sadd_overflow(a, b),
             BinOp::Sub => self.b.ins().ssub_overflow(a, b),
@@ -1121,8 +1152,44 @@ impl<'a, 'p> Gen<'a, 'p> {
         self.b.ins().iadd(data, offset)
     }
 
-    /// `whole[index]`, for lists and maps.
-    fn index(&mut self, n: &'p Node, whole: &'p Node, index: &'p Node, is_map: bool) -> Val {
+    /// The address of a number in a packed list, after checking the index.
+    fn packed_item(&mut self, list: V, i: V, n: &Node, p: Packed) -> V {
+        let len = self.load(list, self.layout.len);
+        let c = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, i, len);
+        self.fail_if(c, n, Failure::Index, Some(i), Some(len));
+        let data = self.load(list, self.layout.data);
+        self.packed_at(data, i, p)
+    }
+
+    fn packed_at(&mut self, data: V, i: V, p: Packed) -> V {
+        let offset = if p == Packed::Floats { self.b.ins().ishl_imm_u(i, 3) } else { i };
+        self.b.ins().iadd(data, offset)
+    }
+
+    fn load_packed(&mut self, at: V, p: Packed) -> Val {
+        match p {
+            Packed::Bytes => Val::Int(self.b.ins().uload8(I64, FLAGS, at, 0)),
+            Packed::Floats => Val::Float(self.b.ins().load(F64, FLAGS, at, 0)),
+        }
+    }
+
+    fn store_packed(&mut self, at: V, p: Packed, v: V, n: &Node) {
+        if p == Packed::Bytes {
+            self.check_byte(v, n);
+            self.b.ins().istore8(FLAGS, v, at, 0);
+        } else {
+            self.b.ins().store(FLAGS, v, at, 0);
+        }
+    }
+
+    fn check_byte(&mut self, v: V, n: &Node) {
+        let c = self.b.ins().icmp_imm_u(IntCC::UnsignedGreaterThan, v, 255);
+        self.fail_if(c, n, Failure::Byte, Some(v), None);
+    }
+
+    /// `whole[index]`, for lists, maps and packed lists.
+    fn index(&mut self, n: &'p Node, whole: &'p Node, index: &'p Node, kind: Whole) -> Val {
+        let is_map = kind == Whole::Map;
         let (r, tmp) = (self.f.repr(n.ty), self.tmp);
         let local = matches!(whole.kind, Kind::Load(Loc::Local(_)));
         let key = |g: &mut Self| {
@@ -1161,6 +1228,13 @@ impl<'a, 'p> Gen<'a, 'p> {
         } else {
             let i = self.scalar(i, Repr::Int);
             let list = self.load(at, offset + PAYLOAD);
+            if let Whole::Packed(p) = kind {
+                let at = self.packed_item(list, i, n, p);
+                let x = self.load_packed(at, p);
+                self.free(v);
+                self.tmp = tmp;
+                return x;
+            }
             self.item(list, i, n)
         };
         self.tmp = tmp;
@@ -1181,6 +1255,10 @@ impl<'a, 'p> Gen<'a, 'p> {
                 Step::Index(n) => {
                     let v = self.eval(n);
                     Stepped::Index(self.scalar(v, Repr::Int), n)
+                }
+                Step::Item(p, n) => {
+                    let v = self.eval(n);
+                    Stepped::Item(*p, self.scalar(v, Repr::Int), n)
                 }
                 Step::Key(n) => {
                     let v = self.eval(n);
@@ -1223,6 +1301,10 @@ impl<'a, 'p> Gen<'a, 'p> {
                     let list = self.own(at, offset);
                     (self.item(list, *i, n), 0)
                 }
+                Stepped::Item(p, i, n) => {
+                    let list = self.own(at, offset);
+                    (self.packed_item(list, *i, n, *p), 0)
+                }
                 Stepped::Key(key, n) => {
                     let insert = self.b.ins().iconst(I8, (insert && i + 1 == steps.len()) as i64);
                     let args = [self.vm, self.pin(*n), self.address(at, offset), self.temp_address(*key), insert];
@@ -1260,6 +1342,18 @@ impl<'a, 'p> Gen<'a, 'p> {
         let v = self.eval(x);
         // The place can be inside what `v` borrows from.
         let v = if let Val::Borrow(..) = v { Val::Temp(self.to_temp(v)) } else { v };
+        if let Some(Stepped::Item(p, ..)) = steps.last() {
+            let mut v = self.scalar(v, r);
+            let (at, _) = self.walk(place, &steps, false);
+            if let Some(op) = op {
+                let old = self.load_packed(at, *p);
+                let old = self.scalar(old, r);
+                v = self.arith(op, n, r, old, v, by);
+            }
+            self.store_packed(at, *p, v, n);
+            self.tmp = tmp;
+            return;
+        }
         match op {
             Some(op) if matches!(r, Repr::Int | Repr::Float) => {
                 let v = self.scalar(v, r);
@@ -1599,8 +1693,24 @@ impl<'a, 'p> Gen<'a, 'p> {
                 let fields = self.load(at, offset + PAYLOAD);
                 self.part(v, fields, PARTS + (*i as i64 * SIZE) as i32, r)
             }
-            Kind::Index(x, i) => self.index(n, x, i, false),
-            Kind::Key(x, i) => self.index(n, x, i, true),
+            Kind::Index(x, i) => self.index(n, x, i, Whole::List),
+            Kind::Key(x, i) => self.index(n, x, i, Whole::Map),
+            Kind::Item(p, x, i) => self.index(n, x, i, Whole::Packed(*p)),
+            Kind::PushItem(p, place, x) => {
+                let r = if *p == Packed::Bytes { Repr::Int } else { Repr::Float };
+                let v = self.eval(x);
+                let v = self.scalar(v, r);
+                if *p == Packed::Bytes {
+                    self.check_byte(v, n);
+                }
+                let steps = self.steps(place);
+                let (at, offset) = self.walk(place, &steps, false);
+                let list = self.address(at, offset);
+                let f = if *p == Packed::Bytes { rt::push_byte as *const u8 } else { rt::push_float as *const u8 };
+                self.rt(f, &[list, v], None);
+                self.tmp = tmp;
+                Val::Tag(UNIT)
+            }
             Kind::Provide(layers, body) => {
                 self.rt(rt::push_env as *const u8, &[self.vm], None);
                 let fail = self.b.create_block();
@@ -1686,10 +1796,10 @@ impl<'a, 'p> Gen<'a, 'p> {
                 self.b.switch_to_block(exit);
                 Val::Tag(UNIT)
             }
-            Kind::ForList { slot, index, list, body } => {
+            Kind::ForList { slot, index, list, packed, body } => {
                 let v = self.eval(list);
                 self.to_temp(v);
-                self.for_list(tmp, *index, &[*slot], body);
+                self.for_list(tmp, *index, &[*slot], *packed, body);
                 self.free(Val::Temp(tmp));
                 Val::Tag(UNIT)
             }
@@ -1699,7 +1809,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 self.set_tmp(tmp + 2);
                 let map = self.temp_address(tmp);
                 self.rt(rt::map_items as *const u8, &[map], None);
-                self.for_list(tmp, None, &[*key, *value], body);
+                self.for_list(tmp, None, &[*key, *value], None, body);
                 self.free(Val::Temp(tmp + 1));
                 self.free(Val::Temp(tmp));
                 Val::Tag(UNIT)
@@ -1742,7 +1852,7 @@ impl<'a, 'p> Gen<'a, 'p> {
 
     /// Goes over lists of the same length at once. They are temporaries from `first` on, one for
     /// each slot. Nothing can change them, because changing a shared list copies it.
-    fn for_list(&mut self, first: usize, index: Option<usize>, slots: &[usize], body: &'p Node) {
+    fn for_list(&mut self, first: usize, index: Option<usize>, slots: &[usize], packed: Option<Packed>, body: &'p Node) {
         let mut data = Vec::new();
         let mut len = self.vm;
         for k in 0..slots.len() {
@@ -1760,10 +1870,18 @@ impl<'a, 'p> Gen<'a, 'p> {
         if let Some(index) = index {
             self.set_slot(index, Val::Int(x));
         }
-        let offset = self.b.ins().ishl_imm_u(x, 4);
         for (slot, data) in slots.iter().zip(data) {
-            let at = self.b.ins().iadd(data, offset);
-            self.set_slot(*slot, Val::Borrow(at, 0));
+            let item = match packed {
+                Some(p) => {
+                    let at = self.packed_at(data, x, p);
+                    self.load_packed(at, p)
+                }
+                None => {
+                    let offset = self.b.ins().ishl_imm_u(x, 4);
+                    Val::Borrow(self.b.ins().iadd(data, offset), 0)
+                }
+            };
+            self.set_slot(*slot, item);
         }
         self.body(body, next, exit);
         self.b.switch_to_block(next);
@@ -1998,6 +2116,22 @@ impl<'a, 'p> Gen<'a, 'p> {
                 let v = self.eval(x);
                 let v = self.scalar(v, Repr::Int);
                 Val::Float(self.b.ins().fcvt_from_sint(F64, v))
+            }
+            Method::IntWrapAdd | Method::IntWrapSub | Method::IntWrapMul => {
+                let a = self.eval(x);
+                let a = self.scalar(a, Repr::Int);
+                let b = self.eval(&args[0]);
+                let b = self.scalar(b, Repr::Int);
+                Val::Int(match m {
+                    Method::IntWrapAdd => self.b.ins().iadd(a, b),
+                    Method::IntWrapSub => self.b.ins().isub(a, b),
+                    _ => self.b.ins().imul(a, b),
+                })
+            }
+            Method::IntCountOnes => {
+                let v = self.eval(x);
+                let v = self.scalar(v, Repr::Int);
+                Val::Int(self.b.ins().popcnt(v))
             }
             Method::FloatSqrt | Method::FloatAbs => {
                 let v = self.eval(x);

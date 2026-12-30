@@ -167,7 +167,7 @@ fn examples_pass() {
             continue;
         }
         // These run until they are stopped or need the internet, so only their tests run here.
-        let alone = ["site.fire", "cafe.fire", "tasks.fire", "weather.fire"].iter().any(|n| f.ends_with(n));
+        let alone = ["site.fire", "cafe.fire", "tasks.fire", "weather.fire", "guard.fire"].iter().any(|n| f.ends_with(n));
         for cmd in if alone { &["test"][..] } else { &["test", "run"] } {
             let o = fire(&[cmd, f.to_str().unwrap()], "50\n");
             assert!(o.status.success(), "{cmd} {f:?}\n{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));

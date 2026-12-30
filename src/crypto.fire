@@ -1,0 +1,82 @@
+// The library `crypto`: fingerprints, passwords, encryption and signatures.
+// Everything works on `bytes`; `text.to_bytes()` and `data.to_str()` go back and forth.
+
+// ---- fingerprints ----
+
+// The same data always gives the same fingerprint, and any change gives another one.
+fn sha256(data: bytes) -> bytes { native_hash("sha256", data) }
+fn sha512(data: bytes) -> bytes { native_hash("sha512", data) }
+
+// Broken: someone can make two files with the same fingerprint. Only for comparing with old lists.
+fn sha1(data: bytes) -> bytes { native_hash("sha1", data) }
+fn md5(data: bytes) -> bytes { native_hash("md5", data) }
+
+// A fingerprint that only someone with the key can make, such as for a message between two programs.
+fn hmac_sha256(key: bytes, data: bytes) -> bytes { native_hmac(key, data) }
+
+// Compares secrets without giving away through the time it takes how much of them is right.
+fn same(a: bytes, b: bytes) -> bool { native_same(a, b) }
+
+// ---- secrets ----
+
+fn random_bytes(count: int) -> bytes needs { Random } {
+    let mut out = new_bytes(count)
+    for i in 0..count { out[i] = Random.int(0, 255) }
+    out
+}
+
+// For `encrypt`. Whoever has the key can read everything that was encrypted with it.
+fn new_key() -> bytes needs { Random } { random_bytes(32) }
+
+// A text that nobody can guess, such as for a link that signs someone in.
+fn new_token() -> str needs { Random } { random_bytes(24).hex() }
+
+// ---- passwords ----
+
+// What to store in place of a password. It is slow on purpose, so guessing takes a very long time.
+fn hash_password(password: str) -> str needs { Random } {
+    let salt = random_bytes(16)
+    let plain = (b: bytes) => b.base64().replace("=", "")
+    "\$argon2id\$v=19\$m=19456,t=2,p=1\$${plain(salt)}\$${plain(native_argon2(password, salt))}"
+}
+
+fn check_password(password: str, hash: str) -> bool { native_check_argon2(password, hash) }
+
+// A key made from a password. The same password and salt give the same key; the salt is no secret,
+// but every password needs its own, such as `random_bytes(16)`.
+fn key_from_password(password: str, salt: bytes) -> bytes {
+    if salt.len() < 8 { panic("key_from_password: the salt needs at least 8 bytes") }
+    native_argon2(password, salt)
+}
+
+// ---- encryption ----
+
+// Nobody can read or change the result without the key.
+fn encrypt(data: bytes, key: bytes) -> bytes needs { Random } {
+    let nonce = random_bytes(24)
+    nonce + native_seal(key, nonce, data)
+}
+
+// `none` if the key is wrong or something was changed.
+fn decrypt(data: bytes, key: bytes) -> bytes? {
+    if data.len() < 24 { return none }
+    native_open(key, data.slice(0, 24), data.slice(24, data.len()))
+}
+
+// The same with a password in place of a key.
+fn lock(data: bytes, password: str) -> bytes needs { Random } {
+    let salt = random_bytes(16)
+    salt + encrypt(data, native_argon2(password, salt))
+}
+
+fn unlock(data: bytes, password: str) -> bytes? {
+    if data.len() < 16 { return none }
+    decrypt(data.slice(16, data.len()), native_argon2(password, data.slice(0, 16)))
+}
+
+// ---- signatures ----
+
+// Shows who made something. Sign with a secret key from `new_key()`, and give everyone the public key.
+fn public_key(key: bytes) -> bytes { native_public_key(key) }
+fn sign(data: bytes, key: bytes) -> bytes { native_sign(key, data) }
+fn is_signed(data: bytes, signature: bytes, public: bytes) -> bool { native_verify(public, data, signature) }

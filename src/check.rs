@@ -5,7 +5,7 @@ use crate::diag::{habit, method_habit, type_habit, Diag, Res, Span, BUILT_IN};
 use crate::exhaustive;
 use crate::gen::Gen;
 use crate::json::{Shape, JSON};
-use crate::ir::{self, Builtin, Kind, Loc, Math, Method, Node, Pat, Place, Program, Repr, Step, TypeId};
+use crate::ir::{self, Builtin, Kind, Loc, Math, Method, Node, Packed, Pat, Place, Program, Repr, Step, TypeId};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -17,6 +17,8 @@ pub enum Type {
     Bool,
     Str,
     Unit,
+    /// `bytes` or `floats`.
+    Packed(Packed),
     /// The type of code that never finishes, like `return`.
     Never,
     /// Not known yet, as in the element type of `[]`. `Cx::subst` holds what is found out later.
@@ -212,13 +214,17 @@ pub struct Var {
 
 const BUILTIN_FNS: &[&str] = &[
     "print", "panic", "str", "parse_int", "parse_float", "some", "to_json", "from_json", "url_encode", "url_decode",
-    "base64_encode", "base64_decode", "to_png", "integrity",
+    "to_png", "new_bytes", "new_floats",
 ];
-const BUILTIN_TYPES: &[&str] = &["int", "float", "bool", "str"];
+const BUILTIN_TYPES: &[&str] = &["int", "float", "bool", "str", "bytes", "floats"];
+
+const BYTES: Type = Type::Packed(Packed::Bytes);
+const FLOATS: Type = Type::Packed(Packed::Floats);
 
 /// How many services `fire run` provides, counted from the top of the prelude.
-pub const REAL_SERVICES: usize = 8;
-pub const REAL_NAMES: [&str; REAL_SERVICES] = ["Console", "Fs", "Clock", "Random", "Env", "Http", "Server", "Window"];
+pub const REAL_SERVICES: usize = 10;
+pub const REAL_NAMES: [&str; REAL_SERVICES] =
+    ["Console", "Fs", "Clock", "Random", "Env", "Http", "Server", "Window", "Process", "Net"];
 /// `Console`, `Clock` and `Random` can do no harm. One bit for each service.
 pub const ALWAYS_SAFE: u32 = 0b1101;
 
@@ -301,6 +307,8 @@ fn generator(defs: &Defs, ty: &Type, path: &mut Vec<Type>) -> Result<Option<Gen>
         Type::Float => Gen::Float,
         Type::Bool => Gen::Bool,
         Type::Str => Gen::Str,
+        Type::Packed(Packed::Bytes) => Gen::Bytes,
+        Type::Packed(Packed::Floats) => Gen::Floats,
         Type::Unit => Gen::Unit,
         Type::List(t) => Gen::List(boxed(generator(defs, t, path)?)),
         Type::Opt(t) => Gen::Opt(boxed(generator(defs, t, path)?)),
@@ -373,6 +381,8 @@ impl Shapes {
             Type::Float => Shape::Float,
             Type::Bool => Shape::Bool,
             Type::Str => Shape::Str,
+            Type::Packed(Packed::Bytes) => Shape::Bytes,
+            Type::Packed(Packed::Floats) => Shape::Floats,
             Type::Unit | Type::Never => Shape::Unit,
             Type::List(t) => Shape::List(self.add(defs, t, writing)?),
             Type::Opt(t) => Shape::Opt(self.add(defs, t, writing)?),
@@ -564,10 +574,12 @@ fn closest<'a>(name: &str, options: impl Iterator<Item = &'a str>) -> Option<Str
 /// For error messages.
 fn methods_of(t: &Type) -> &'static str {
     match t {
-        Type::Str => "len trim upper lower contains starts_with ends_with split lines replace chars slice find repeat",
-        Type::List(_) => "len push pop contains join reverse sort slice min max map filter fold any all find sort_by",
+        Type::Str => "len trim upper lower contains starts_with ends_with split lines replace chars slice find repeat to_bytes from_hex from_base64",
+        Type::List(_) => "len push pop contains join reverse sort slice min max map filter fold any all find sort_by to_bytes to_floats",
+        Type::Packed(Packed::Bytes) => "len push slice find to_str hex base64 to_list",
+        Type::Packed(Packed::Floats) => "len push slice to_list",
         Type::Map(..) => "len has get remove keys values",
-        Type::Int => "to_float abs",
+        Type::Int => "to_float abs wrap_add wrap_sub wrap_mul count_ones hex",
         Type::Float => "to_int sqrt pow exp ln sin cos tan asin acos atan atan2 tanh floor ceil round abs",
         _ => "",
     }
@@ -777,6 +789,8 @@ impl Defs {
             "float" => Some(Type::Float),
             "bool" => Some(Type::Bool),
             "str" => Some(Type::Str),
+            "bytes" => Some(BYTES),
+            "floats" => Some(FLOATS),
             _ => tparams.iter().find(|p| ***p == **n).map(|p| Type::Param(p.clone())),
         };
         let want = if builtin.is_some() { 0 } else { self.arity.get(n, t.span).copied().unwrap_or(0) };
@@ -802,6 +816,8 @@ impl Defs {
             Type::Float => "float".into(),
             Type::Bool => "bool".into(),
             Type::Str => "str".into(),
+            Type::Packed(Packed::Bytes) => "bytes".into(),
+            Type::Packed(Packed::Floats) => "floats".into(),
             Type::Unit => "()".into(),
             Type::Never => "never".into(),
             Type::Var(_) => "_".into(),
@@ -876,6 +892,30 @@ type Typed = (Node, Type);
 /// The variable with the shape of a type parameter. Programs can't have a name like this.
 fn shape_var(name: &str) -> String {
     format!("shape of {name}")
+}
+
+fn item_of(p: Packed) -> Type {
+    match p {
+        Packed::Bytes => Type::Int,
+        Packed::Floats => Type::Float,
+    }
+}
+
+/// Functions that only built-in files can call: the types of their parameters and result.
+fn native(name: &str) -> Option<(Builtin, Vec<Type>, Type)> {
+    Some(match name {
+        "native_hash" => (Builtin::Hash, vec![Type::Str, BYTES], BYTES),
+        "native_hmac" => (Builtin::Hmac, vec![BYTES, BYTES], BYTES),
+        "native_same" => (Builtin::Same, vec![BYTES, BYTES], Type::Bool),
+        "native_argon2" => (Builtin::Argon2, vec![Type::Str, BYTES], BYTES),
+        "native_check_argon2" => (Builtin::CheckArgon2, vec![Type::Str, Type::Str], Type::Bool),
+        "native_seal" => (Builtin::Seal, vec![BYTES, BYTES, BYTES], BYTES),
+        "native_open" => (Builtin::Open, vec![BYTES, BYTES, BYTES], Type::opt(BYTES)),
+        "native_public_key" => (Builtin::PublicKey, vec![BYTES], BYTES),
+        "native_sign" => (Builtin::Sign, vec![BYTES, BYTES], BYTES),
+        "native_verify" => (Builtin::Verify, vec![BYTES, BYTES, BYTES], Type::Bool),
+        _ => return None,
+    })
 }
 
 fn node(kind: Kind, span: Span) -> Node {
@@ -1135,6 +1175,11 @@ impl<'a> Cx<'a> {
             (Type::Float, Type::Int) => "write `2.0` instead of `2`, or call `.to_float()`",
             (Type::Int, Type::Float) => "call `.to_int()` to drop the fraction",
             (Type::Str, Type::Unit) => return None,
+            (&BYTES, Type::Str) => "write `text.to_bytes()`",
+            (Type::Str, &BYTES) => "write `data.to_str()` if it is text, or `data.hex()` to show it",
+            (&FLOATS, Type::List(_)) => "write `list.to_floats()`",
+            (&BYTES, Type::List(_)) => "write `list.to_bytes()`",
+            (Type::List(_), Type::Packed(_)) => "write `.to_list()`",
             (Type::Str, _) => "turn it into text with `str(...)` or \"${...}\"",
             _ => return None,
         })
@@ -1245,7 +1290,14 @@ impl<'a> Cx<'a> {
                                 let name = second.as_ref().unwrap_or(var);
                                 let slot = self.declare(&name.text, (*item).clone(), false);
                                 let body = Box::new(self.loop_body(body)?);
-                                Kind::ForList { slot, index, list: Box::new(list), body }
+                                Kind::ForList { slot, index, list: Box::new(list), packed: None, body }
+                            }
+                            (Type::Packed(p), _) => {
+                                let index = second.as_ref().map(|_| self.declare(&var.text, Type::Int, false));
+                                let name = second.as_ref().unwrap_or(var);
+                                let slot = self.declare(&name.text, item_of(p), false);
+                                let body = Box::new(self.loop_body(body)?);
+                                Kind::ForList { slot, index, list: Box::new(list), packed: Some(p), body }
                             }
                             (Type::Map(k, v), Some(second)) => {
                                 let key = self.declare(&var.text, (*k).clone(), false);
@@ -1333,7 +1385,11 @@ impl<'a> Cx<'a> {
                 let (mut place, ty) = self.place(inner)?;
                 let (i, item) = self.index(inner.span, &ty, i)?;
                 place.ty = self.type_id(&item);
-                place.steps.push(if matches!(self.resolve(&ty), Type::Map(..)) { Step::Key(i) } else { Step::Index(i) });
+                place.steps.push(match self.resolve(&ty) {
+                    Type::Map(..) => Step::Key(i),
+                    Type::Packed(p) => Step::Item(p, i),
+                    _ => Step::Index(i),
+                });
                 place.span = e.span;
                 Ok((place, item))
             }
@@ -1346,6 +1402,7 @@ impl<'a> Cx<'a> {
         match self.resolve(ty) {
             Type::List(item) => Ok((self.check(i, &Type::Int)?, (*item).clone())),
             Type::Map(k, v) => Ok((self.check(i, &k)?, (*v).clone())),
+            Type::Packed(p) => Ok((self.check(i, &Type::Int)?, item_of(p))),
             Type::Var(_) => Err(self.unknown_type(at)),
             t => {
                 let d = Diag::new(at, format!("can't index `{}`", self.show(&t)));
@@ -1479,7 +1536,12 @@ impl<'a> Cx<'a> {
                 let (n, t) = self.infer(inner, None)?;
                 let (i, item) = self.index(inner.span, &t, i)?;
                 let (n, i) = (Box::new(n), Box::new(i));
-                (if matches!(self.resolve(&t), Type::Map(..)) { Kind::Key(n, i) } else { Kind::Index(n, i) }, item)
+                let kind = match self.resolve(&t) {
+                    Type::Map(..) => Kind::Key(n, i),
+                    Type::Packed(p) => Kind::Item(p, n, i),
+                    _ => Kind::Index(n, i),
+                };
+                (kind, item)
             }
             ExprKind::Call(callee, args) => return self.call(callee, args, span, want),
             ExprKind::Not(x) => (Kind::Not(Box::new(self.check(x, &Type::Bool)?)), Type::Bool),
@@ -1584,6 +1646,7 @@ impl<'a> Cx<'a> {
                 (_, Type::Int, Type::Float) | (_, Type::Float, Type::Int) => {
                     d.help("convert one side with `.to_float()` or `.to_int()`")
                 }
+                (_, &BYTES, Type::Str) | (_, Type::Str, &BYTES) => d.help("turn the text into bytes with `.to_bytes()`"),
                 (BinOp::Add, Type::Str, _) | (BinOp::Add, _, Type::Str) => {
                     d.help("build text with \"${...}\" or convert with `str(...)`")
                 }
@@ -1595,8 +1658,9 @@ impl<'a> Cx<'a> {
             return Err(self.unknown_type(span));
         }
         let ok = match op {
-            BinOp::Add => self.allows(&t, Limit::Num) || matches!(t, Type::Str | Type::List(_)),
+            BinOp::Add => self.allows(&t, Limit::Num) || matches!(t, Type::Str | Type::List(_) | Type::Packed(_)),
             BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => self.allows(&t, Limit::Num),
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr | BinOp::ShrZero => t == Type::Int,
             BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => self.allows(&t, Limit::Ord),
             BinOp::And | BinOp::Or => self.unify(&t, &Type::Bool),
             BinOp::Eq | BinOp::Ne | BinOp::Coalesce => true,
@@ -1605,6 +1669,8 @@ impl<'a> Cx<'a> {
             let d = Diag::new(span, format!("can't use `{}` on `{}`", op.text(), show(&t)));
             let limit = if op.is_comparison() { "Ord" } else { "Num" };
             return Err(match &t {
+                Type::Bool if op.is_bits() => d.help("for `bool` write `&&`, `||` and `!=`"),
+                _ if op.is_bits() => d.help("bits are only in `int`"),
                 Type::Param(n) => d.help(format!("give the type parameter a limit: `<{n}: {limit}>`")),
                 _ => d,
             });
@@ -1827,6 +1893,7 @@ impl<'a> Cx<'a> {
             return Ok((node(kind, span), Type::Enum(RESULT, Rc::new(vec![ty, Type::Str]))));
         }
         let any = [("value".to_string(), self.fresh())];
+        let count = [("count".to_string(), Type::Int)];
         let picture = [("picture".to_string(), Type::Struct(PICTURE, Rc::default()))];
         let builtin = match n {
             "print" => Some((Builtin::Print, &any, Type::Unit)),
@@ -1840,14 +1907,17 @@ impl<'a> Cx<'a> {
             }
             "url_encode" => Some((Builtin::UrlEncode, &text, Type::Str)),
             "url_decode" => Some((Builtin::UrlDecode, &text, Type::Str)),
-            "base64_encode" => Some((Builtin::Base64Encode, &text, Type::Str)),
-            "base64_decode" => Some((Builtin::Base64Decode, &text, Type::opt(Type::Str))),
-            "integrity" => Some((Builtin::Integrity, &text, Type::Str)),
-            "to_png" => Some((Builtin::ToPng, &picture, Type::Str)),
+            "to_png" => Some((Builtin::ToPng, &picture, BYTES)),
+            "new_bytes" => Some((Builtin::Zeros(Packed::Bytes), &count, BYTES)),
+            "new_floats" => Some((Builtin::Zeros(Packed::Floats), &count, FLOATS)),
             _ => None,
         };
         if let Some((b, params, ret)) = builtin {
             return Ok((node(Kind::CallBuiltin(b, self.args(n, params, args, span)?), span), ret));
+        }
+        if let (true, Some((b, params, ret))) = (at.src < BUILT_IN, native(n)) {
+            let params: Vec<_> = params.into_iter().map(|t| ("value".to_string(), t)).collect();
+            return Ok((node(Kind::CallBuiltin(b, self.args(n, &params, args, span)?), span), ret));
         }
         let Some(&id) = self.defs.fn_names.get(n, at) else {
             if self.defs.type_names.has(n, at) {
@@ -1911,6 +1981,11 @@ impl<'a> Cx<'a> {
                 let mut args = self.args("push", &[("item".into(), (**item).clone())], args, span)?;
                 return Ok((node(Kind::Push(place, Box::new(args.remove(0))), span), Type::Unit));
             }
+            (Type::Packed(p), "push") => {
+                let place = self.place(recv)?.0;
+                let mut args = self.args("push", &[("item".into(), item_of(*p))], args, span)?;
+                return Ok((node(Kind::PushItem(*p, place, Box::new(args.remove(0))), span), Type::Unit));
+            }
             (Type::Map(k, v), "remove") => {
                 let place = self.place(recv)?.0;
                 let mut args = self.args("remove", &[("key".into(), (**k).clone())], args, span)?;
@@ -1944,6 +2019,19 @@ impl<'a> Cx<'a> {
             (Type::Str, "find") => (Method::StrFind, vec![Type::Str], Type::opt(Type::Int)),
             (Type::Str, "repeat") => (Method::StrRepeat, vec![Type::Int], Type::Str),
             (Type::Str, "lines") => (Method::StrLines, vec![], strs),
+            (Type::Str, "to_bytes") => (Method::StrToBytes, vec![], BYTES),
+            (Type::Str, "from_hex") => (Method::StrFromHex, vec![], Type::opt(BYTES)),
+            (Type::Str, "from_base64") => (Method::StrFromBase64, vec![], Type::opt(BYTES)),
+            (Type::List(i), "to_bytes") if self.unify(i, &Type::Int) => (Method::ToPacked(Packed::Bytes), vec![], BYTES),
+            (Type::List(i), "to_floats") if self.unify(i, &Type::Float) => (Method::ToPacked(Packed::Floats), vec![], FLOATS),
+            // The length is at the same place as that of a list.
+            (Type::Packed(_), "len") => (Method::ListLen, vec![], Type::Int),
+            (Type::Packed(_), "slice") => (Method::PackedSlice, vec![Type::Int, Type::Int], t.clone()),
+            (Type::Packed(p), "to_list") => (Method::PackedToList, vec![], Type::list(item_of(*p))),
+            (&BYTES, "to_str") => (Method::BytesToText, vec![], Type::opt(Type::Str)),
+            (&BYTES, "hex") => (Method::BytesToHex, vec![], Type::Str),
+            (&BYTES, "base64") => (Method::BytesToBase64, vec![], Type::Str),
+            (&BYTES, "find") => (Method::BytesFind, vec![BYTES], Type::opt(Type::Int)),
             (Type::List(i), "min") if self.allows(i, Limit::Ord) => (Method::ListMin, vec![], Type::Opt(i.clone())),
             (Type::List(i), "max") if self.allows(i, Limit::Ord) => (Method::ListMax, vec![], Type::Opt(i.clone())),
             (Type::List(_), "len") => (Method::ListLen, vec![], Type::Int),
@@ -1969,6 +2057,11 @@ impl<'a> Cx<'a> {
             (Type::Map(_, v), "values") => (Method::MapValues, vec![], Type::List(v.clone())),
             (Type::Int, "to_float") => (Method::IntToFloat, vec![], Type::Float),
             (Type::Int, "abs") => (Method::IntAbs, vec![], Type::Int),
+            (Type::Int, "wrap_add") => (Method::IntWrapAdd, vec![Type::Int], Type::Int),
+            (Type::Int, "wrap_sub") => (Method::IntWrapSub, vec![Type::Int], Type::Int),
+            (Type::Int, "wrap_mul") => (Method::IntWrapMul, vec![Type::Int], Type::Int),
+            (Type::Int, "count_ones") => (Method::IntCountOnes, vec![], Type::Int),
+            (Type::Int, "hex") => (Method::IntToHex, vec![], Type::Str),
             (Type::Float, "to_int") => (Method::FloatToInt, vec![], Type::Int),
             (Type::Float, "sqrt") => (Method::FloatSqrt, vec![], Type::Float),
             (Type::Float, "floor") => (Method::FloatFloor, vec![], Type::Float),
@@ -1997,6 +2090,8 @@ impl<'a> Cx<'a> {
                         if known.split(' ').any(|k| k == m.text) {
                             return Err(d.help(match m.text.as_str() {
                                 "join" => "it joins text; turn the items into text first: `xs.map(x => str(x)).join(\", \")`",
+                                "to_bytes" => "the items must be `int`, from 0 to 255",
+                                "to_floats" => "the items must be `float`; turn them into one first: `xs.map(x => x.to_float())`",
                                 _ => "the items must be `int`, `float` or `str`; for others, `sort_by(x => ...)` can sort by a part",
                             }));
                         }

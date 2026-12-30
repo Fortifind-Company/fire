@@ -3,6 +3,7 @@
 mod ast;
 mod bytes;
 mod check;
+mod crypto;
 mod diag;
 mod exhaustive;
 mod files;
@@ -15,6 +16,7 @@ mod mcp;
 mod parser;
 mod repl;
 mod runtime;
+mod system;
 mod values;
 mod web;
 mod window;
@@ -114,14 +116,16 @@ fn start() -> ExitCode {
 /// The items every program starts with. The files here are the `diag::BUILT_IN` first ones.
 fn prelude(sources: &mut Sources) -> Vec<Item> {
     let items = parse(sources, "<prelude>", include_str!("prelude.fire")).expect("the prelude parses");
-    sources.add(UI, &ui_library());
+    for (name, text) in LIBRARIES {
+        sources.add(name, &text());
+    }
     items
 }
 
-/// `import "ui"` adds this library, which is written in Fire. Its style and script are texts in it.
-const UI: &str = "ui";
-const UI_FILE: u32 = 1;
+/// `import "ui"` adds a library that is part of Fire and written in it.
+const LIBRARIES: [(&str, fn() -> String); 2] = [("ui", ui_library), ("crypto", || include_str!("crypto.fire").to_string())];
 
+/// The style and script of its pages are texts in it.
 fn ui_library() -> String {
     let text = |t: &str| {
         // Every page has these in it, so notes and spaces at the start of lines stay out.
@@ -154,9 +158,10 @@ fn load_imports(
             out.push(item);
             continue;
         };
-        if path == UI {
-            if seen.insert(PathBuf::from(UI)) {
-                out.extend(parser::Parser::new(lexer::lex(sources.text(UI_FILE), UI_FILE)?).items()?);
+        if let Some(i) = LIBRARIES.iter().position(|(name, _)| *name == path) {
+            if seen.insert(PathBuf::from(&path)) {
+                let id = i as u32 + 1;
+                out.extend(parser::Parser::new(lexer::lex(sources.text(id), id)?).items()?);
             }
             continue;
         }

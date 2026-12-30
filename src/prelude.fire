@@ -1,5 +1,5 @@
 // Services and test layers that every Fire program can use.
-// The first eight services must stay in this order: `fire run` provides real versions of them.
+// The first ten services must stay in this order: `fire run` provides real versions of them.
 // Programs can use all names here for something else, except `Result`.
 
 // A value, or the reason there is none. It must stay the first enum, because `?` looks for it.
@@ -18,8 +18,8 @@ enum Json {
     Map([str: Json])
 }
 
-// `Request`, `Response` and `Picture` must stay the first three structs. Names of headers are in
-// lower case in what a program receives.
+// The structs down to `Connection` must stay in this order. Names of headers are in lower case in
+// what a program receives.
 struct Request {
     method: str
     url: str
@@ -41,6 +41,22 @@ struct Picture {
     points: [int]
 }
 
+// What a program that ran has written. The code is 0 if all went well.
+struct Output {
+    code: int
+    out: str
+    err: str
+}
+
+struct FileInfo {
+    is_folder: bool
+    is_link: bool
+    size: int
+    changed_ms: int
+}
+
+struct Connection { id: int }
+
 service Console {
     fn write(text: str)
     fn read_line() -> str?
@@ -49,8 +65,20 @@ service Console {
 service Fs {
     fn read_text(path: str) -> str?
     fn write_text(path: str, text: str) -> bool
-    // Any file, such as a photo, as Base64.
-    fn read_base64(path: str) -> str?
+    // Any file, such as a photo.
+    fn read_bytes(path: str) -> bytes?
+    fn write_bytes(path: str, data: bytes) -> bool
+    fn append_text(path: str, text: str) -> bool
+    // The names in a folder, in order.
+    fn list(folder: str) -> [str]?
+    fn info(path: str) -> FileInfo?
+    // Also makes the folders above it.
+    fn make_folder(path: str) -> bool
+    // These two never replace a file.
+    fn move(from: str, to: str) -> bool
+    fn copy(from: str, to: str) -> bool
+    // A file or an empty folder.
+    fn remove(path: str) -> bool
 }
 
 service Clock {
@@ -84,6 +112,24 @@ service Window {
     fn show(width: int, height: int, handle: fn(Request) -> Response) -> Result<(), str>
 }
 
+service Process {
+    // Runs another program and waits for its end.
+    fn run(program: str, args: [str]) -> Result<Output, str>
+    // In a folder, and with a text that the program can read.
+    fn run_in(folder: str, program: str, args: [str], input: str) -> Result<Output, str>
+}
+
+// Connections that carry plain bytes, below websites and mail.
+service Net {
+    fn connect(host: str, port: int, timeout_ms: int) -> Result<Connection, str>
+    fn send(to: Connection, data: bytes) -> Result<(), str>
+    // What has arrived, up to `max` bytes. Empty when the other side is done.
+    fn receive(from: Connection, max: int, timeout_ms: int) -> Result<bytes, str>
+    fn close(connection: Connection)
+    // The addresses of a name.
+    fn lookup(name: str) -> Result<[str], str>
+}
+
 // What is said in a conversation with an AI model.
 enum Message {
     System(str)
@@ -109,32 +155,157 @@ layer ScriptedConsole(lines: [str]): Console {
     }
 }
 
-// An in-memory file system.
+// An in-memory file system. Writing a file also makes its folders.
 layer MemFs: Fs {
-    let mut paths: [str] = []
-    let mut texts: [str] = []
+    let mut files: [str: bytes] = [:]
+    let mut folders: [str: bool] = [:]
     fn read_text(path: str) -> str? {
-        for i in 0..paths.len() {
-            if paths[i] == path { return some(texts[i]) }
+        match files.get(path) {
+            some(data) => data.to_str()
+            none => none
         }
-        none
     }
     fn write_text(path: str, text: str) -> bool {
-        for i in 0..paths.len() {
-            if paths[i] == path {
-                texts[i] = text
-                return true
-            }
-        }
-        paths.push(path)
-        texts.push(text)
+        if folders.has(path) { return false }
+        for folder in folders_above(path) { folders[folder] = true }
+        files[path] = text.to_bytes()
         true
     }
-    fn read_base64(path: str) -> str? {
-        for i in 0..paths.len() {
-            if paths[i] == path { return some(base64_encode(texts[i])) }
+    fn read_bytes(path: str) -> bytes? { files.get(path) }
+    fn write_bytes(path: str, data: bytes) -> bool {
+        if folders.has(path) { return false }
+        for folder in folders_above(path) { folders[folder] = true }
+        files[path] = data
+        true
+    }
+    fn append_text(path: str, text: str) -> bool {
+        if folders.has(path) { return false }
+        for folder in folders_above(path) { folders[folder] = true }
+        files[path] = (files.get(path) ?? new_bytes(0)) + text.to_bytes()
+        true
+    }
+    fn list(folder: str) -> [str]? {
+        if folder != "" && folder != "." && !folders.has(folder) { return none }
+        some(names_in(files.keys() + folders.keys(), folder))
+    }
+    fn info(path: str) -> FileInfo? {
+        match files.get(path) {
+            some(data) => some(FileInfo { is_folder: false, is_link: false, size: data.len(), changed_ms: 0 })
+            none => if folders.has(path) {
+                some(FileInfo { is_folder: true, is_link: false, size: 0, changed_ms: 0 })
+            } else { none }
         }
-        none
+    }
+    fn make_folder(path: str) -> bool {
+        if files.has(path) { return false }
+        for folder in folders_above(path) + [path] { folders[folder] = true }
+        true
+    }
+    fn move(from: str, to: str) -> bool {
+        if files.has(to) || folders.has(to) { return false }
+        for name in files.keys() {
+            if name == from || name.starts_with("${from}/") {
+                files[to + name.slice(from.len(), name.len())] = files[name]
+                files.remove(name)
+            }
+        }
+        for name in folders.keys() {
+            if name == from || name.starts_with("${from}/") {
+                folders[to + name.slice(from.len(), name.len())] = true
+                folders.remove(name)
+            }
+        }
+        files.has(to) || folders.has(to)
+    }
+    fn copy(from: str, to: str) -> bool {
+        if files.has(to) || folders.has(to) { return false }
+        match files.get(from) {
+            some(data) => {
+                files[to] = data
+                true
+            }
+            none => false
+        }
+    }
+    fn remove(path: str) -> bool {
+        if files.remove(path).is_some() { return true }
+        names_in(files.keys() + folders.keys(), path).len() == 0 && folders.remove(path).is_some()
+    }
+}
+
+private fn folders_above(path: str) -> [str] {
+    let parts = path.split("/")
+    let mut out: [str] = []
+    for i in 1..parts.len() {
+        let folder = parts.slice(0, i).join("/")
+        if folder != "" { out.push(folder) }
+    }
+    out
+}
+
+// The names right below a folder, from all paths.
+private fn names_in(paths: [str], folder: str) -> [str] {
+    let start = if folder == "" || folder == "." { "" } else { "${folder}/" }
+    let mut found: [str: bool] = [:]
+    for path in paths {
+        if path.starts_with(start) && path.len() > start.len() {
+            found[path.slice(start.len(), path.len()).split("/")[0]] = true
+        }
+    }
+    found.keys()
+}
+
+// All files in a folder and the folders below it. It doesn't follow links.
+fn all_files(folder: str) -> [str] needs { Fs } {
+    let mut out: [str] = []
+    for name in Fs.list(folder) ?? [] {
+        let path = if folder == "" { name } else { "${folder}/${name}" }
+        match Fs.info(path) {
+            some(info) => if !info.is_folder { out.push(path) } else if !info.is_link { out += all_files(path) }
+            none => {}
+        }
+    }
+    out
+}
+
+// Programs with fixed answers, by what would be typed, such as `"git status"`.
+layer FakeProcess(answers: [str: str]): Process {
+    fn run(program: str, args: [str]) -> Result<Output, str> {
+        match answers.get(([program] + args).join(" ")) {
+            some(text) => .Ok(Output { code: 0, out: text, err: "" })
+            none => .Err("can't run ${program}: there's no such program")
+        }
+    }
+    fn run_in(folder: str, program: str, args: [str], input: str) -> Result<Output, str> {
+        match answers.get(([program] + args).join(" ")) {
+            some(text) => .Ok(Output { code: 0, out: text, err: "" })
+            none => .Err("can't run ${program}: there's no such program")
+        }
+    }
+}
+
+// Computers that listen on some ports, like `["home:22": "SSH-2.0"]`, and what each sends first.
+layer FakeNet(answers: [str: str]): Net {
+    let mut waiting: [bytes] = []
+    fn connect(host: str, port: int, timeout_ms: int) -> Result<Connection, str> {
+        match answers.get("${host}:${port}") {
+            some(text) => {
+                waiting.push(text.to_bytes())
+                .Ok(Connection { id: waiting.len() })
+            }
+            none => .Err("can't connect to ${host}:${port}: nothing listens there")
+        }
+    }
+    fn send(to: Connection, data: bytes) -> Result<(), str> { .Ok(()) }
+    fn receive(from: Connection, max: int, timeout_ms: int) -> Result<bytes, str> {
+        let all = waiting[from.id - 1]
+        let count = if max < all.len() { max } else { all.len() }
+        waiting[from.id - 1] = all.slice(count, all.len())
+        .Ok(all.slice(0, count))
+    }
+    fn close(connection: Connection) {}
+    fn lookup(name: str) -> Result<[str], str> {
+        if answers.keys().any(a => a.starts_with("${name}:")) { .Ok(["127.0.0.1"]) } else { .Err("can't find ${name}") }
     }
 }
 
@@ -206,10 +377,10 @@ fn json_reply<T>(status: int, value: T) -> Response {
     Response { status: status, headers: ["content-type": "application/json"], body: to_json(value) }
 }
 
-// A file from Base64, such as `file_reply("image/png", to_png(picture))`.
-fn file_reply(kind: str, base64: str) -> Response {
+// Any file, such as `file_reply("image/png", to_png(picture))`.
+fn file_reply(kind: str, data: bytes) -> Response {
     let headers = ["content-type": kind, "content-transfer-encoding": "base64"]
-    Response { status: 200, headers: headers, body: base64 }
+    Response { status: 200, headers: headers, body: data.base64() }
 }
 
 // Text that shows up in a web page as it is, even if it contains tags.

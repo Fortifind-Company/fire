@@ -11,6 +11,8 @@ pub enum Gen {
     Float,
     Bool,
     Str,
+    Bytes,
+    Floats,
     Unit,
     /// `None` when items would nest too deeply, so the list stays empty.
     List(Option<Box<Gen>>),
@@ -58,6 +60,15 @@ impl Gen {
             Gen::Str => {
                 let n = many(rng);
                 Value::Str(Rc::new((0..n).map(|_| CHARS[rng.below(CHARS.len())]).collect()))
+            }
+            Gen::Bytes => {
+                let n = many(rng);
+                Value::Bytes(Rc::new((0..n).map(|_| rng.below(256) as u8).collect()))
+            }
+            Gen::Floats => {
+                let n = many(rng);
+                let float = |rng: &mut Rng| if let Value::Float(f) = Gen::Float.make(rng, size) { f } else { 0.0 };
+                Value::Floats(Rc::new((0..n).map(|_| float(rng)).collect()))
             }
             Gen::List(None) => Value::List(Rc::default()),
             Gen::List(Some(g)) => {
@@ -118,6 +129,16 @@ impl Gen {
                 }
                 out.into_iter().map(|c| Value::Str(Rc::new(c.into_iter().collect()))).collect()
             }
+            (_, Value::Bytes(b)) => {
+                let mut out = shorter(b);
+                for i in (0..b.len()).filter(|i| b[*i] != 0) {
+                    let mut plain = (**b).clone();
+                    plain[i] = 0;
+                    out.push(plain);
+                }
+                out.into_iter().map(|b| Value::Bytes(Rc::new(b))).collect()
+            }
+            (_, Value::Floats(f)) => shorter(f).into_iter().map(|f| Value::Floats(Rc::new(f))).collect(),
             (Gen::List(Some(g)), Value::List(l)) => {
                 let mut out = shorter(l);
                 out.extend(one_simpler(&mut l.iter().map(|v| (&**g, v))));

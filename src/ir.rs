@@ -35,9 +35,18 @@ pub enum Loc {
     State(usize),
 }
 
+/// Lists whose items lie next to each other in memory, without a tag for each.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Packed {
+    Bytes,
+    Floats,
+}
+
 pub enum Step {
     Field(usize),
     Index(Node),
+    /// The number at a place in `bytes` or `floats`. It is always the last step.
+    Item(Packed, Node),
     /// Into a map.
     Key(Node),
 }
@@ -60,10 +69,20 @@ pub enum Builtin {
     ToJson,
     UrlEncode,
     UrlDecode,
-    Base64Encode,
-    Base64Decode,
     ToPng,
-    Integrity,
+    /// As many zeros as the argument says.
+    Zeros(Packed),
+    // The library `crypto` calls these.
+    Hash,
+    Hmac,
+    Same,
+    Argon2,
+    CheckArgon2,
+    Seal,
+    Open,
+    PublicKey,
+    Sign,
+    Verify,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -92,6 +111,21 @@ pub enum Method {
     ListMax,
     IntToFloat,
     IntAbs,
+    IntWrapAdd,
+    IntWrapSub,
+    IntWrapMul,
+    IntCountOnes,
+    IntToHex,
+    StrToBytes,
+    StrFromHex,
+    StrFromBase64,
+    BytesToText,
+    BytesToHex,
+    BytesToBase64,
+    BytesFind,
+    ToPacked(Packed),
+    PackedToList,
+    PackedSlice,
     FloatToInt,
     FloatSqrt,
     FloatFloor,
@@ -217,6 +251,9 @@ pub enum Kind {
     /// The number of a shape in the VM, for a function with a type parameter that is read from JSON.
     Shape(Rc<OnceCell<Vec<Shape>>>, Vec<Node>),
     Method(Method, Box<Node>, Vec<Node>),
+    /// An item of `bytes` or `floats`.
+    Item(Packed, Box<Node>, Box<Node>),
+    PushItem(Packed, Place, Box<Node>),
     Push(Place, Box<Node>),
     Pop(Place),
     Remove(Place, Box<Node>),
@@ -233,7 +270,7 @@ pub enum Kind {
     Assign(Place, Option<BinOp>, Box<Node>),
     While(Box<Node>, Box<Node>),
     ForRange { slot: usize, low: Box<Node>, high: Box<Node>, inclusive: bool, body: Box<Node> },
-    ForList { slot: usize, index: Option<usize>, list: Box<Node>, body: Box<Node> },
+    ForList { slot: usize, index: Option<usize>, list: Box<Node>, packed: Option<Packed>, body: Box<Node> },
     ForMap { key: usize, value: usize, map: Box<Node>, body: Box<Node> },
     Assert(Box<Node>),
 }

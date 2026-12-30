@@ -167,6 +167,8 @@ impl Hash for Key {
             // Maps with the same number of items are compared when it matters.
             Value::Map(m) => m.len().hash(h),
             Value::Fn(f) => std::rc::Rc::as_ptr(f).hash(h),
+            Value::Bytes(b) => b.hash(h),
+            Value::Floats(f) => f.iter().for_each(|f| if *f == 0.0 { 0.hash(h) } else { f.to_bits().hash(h) }),
         }
     }
 }

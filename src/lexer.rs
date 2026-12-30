@@ -36,8 +36,8 @@ pub const KEYWORDS: &[&str] = &[
 
 // Longer symbols come first.
 const SYMBOLS: &[&str] = &[
-    "..=", "->", "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "..", "+=", "-=", "*=", "/=", "%=", "+", "-",
-    "*", "/", "%", "=", "<", ">", "!", "?", ".", ",", ":", ";", "(", ")", "[", "]", "{", "}",
+    "..=", "->", "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "..", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "+", "-",
+    "*", "/", "%", "=", "<", ">", "!", "&", "|", "^", "~", "?", ".", ",", ":", ";", "(", ")", "[", "]", "{", "}",
 ];
 
 const MAX_NESTING: u32 = 32;
@@ -130,6 +130,18 @@ impl Lexer<'_> {
 
     fn number(&mut self) -> Res<Tok> {
         let start = self.pos;
+        for (prefix, base) in [("0x", 16), ("0b", 2)] {
+            if self.text[start..].starts_with(prefix) {
+                self.pos += 2;
+                self.eat_while(|c| c.is_alphanumeric() || c == '_');
+                let digits = self.text[start + 2..self.pos].replace('_', "");
+                // All 64 bits can be written, so the highest one makes the number negative.
+                return u64::from_str_radix(&digits, base).map(|n| Tok::Int(n as i64)).map_err(|_| {
+                    Diag::new(self.span(start), "this isn't a number of up to 64 bits")
+                        .help("write bytes like `0xff` and bits like `0b1010`")
+                });
+            }
+        }
         let digit = |c: char| c.is_ascii_digit() || c == '_';
         self.eat_while(digit);
         let mut float = false;

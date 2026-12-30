@@ -188,7 +188,7 @@ fn windows() {
 
 #[test]
 fn pictures() {
-    let picture = |fields: &str| format!("print(to_png(Picture {{ {fields} }}))");
+    let picture = |fields: &str| format!("print(to_png(Picture {{ {fields} }}).base64())");
     prints(&picture("width: 2, colors: [\"#f00\", \"#00ff00\"], points: [0, 1, 1, 0]"),
         "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAMAAABFaP0WAAAABlBMVEX/AAAA/wDSh+9xAAAADklEQVR4AWNgYGRgZAAAAAwAA2v567wAAAAASUVORK5CYII=");
     stops(&picture("width: 2, colors: [\"#000\"], points: [0, 0, 0]"), "3 points don't make a picture with a width of 2");
@@ -197,5 +197,4 @@ fn pictures() {
     stops(&picture("width: 1, colors: [\"red\"], points: [0]"), "\"red\" isn't a color");
     stops(&picture("width: 1, colors: [], points: [0]"), "1 to 256 colors");
     stops(&picture("width: 0, colors: [\"#000\"], points: []"), "0 points don't make a picture");
-    prints("print(base64_decode(base64_encode(\"é\\0火\")) == some(\"é\\0火\"))\nprint(base64_decode(\"!\"))\nprint(base64_decode(\"/w==\"))", "true\nnone\nnone");
 }
