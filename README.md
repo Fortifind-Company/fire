@@ -150,4 +150,4 @@ On Windows, linking fails if this folder's full path is very long. Point the bui
 
 These are small tests that measure one thing each, so a whole program can turn out differently. With floats, the processor itself is the limit.
 
-Ints, floats, bools and structs of up to 8 of them live in registers. Lists of them keep the bare numbers next to each other. List functions like `map` become plain loops when the function is written in place or given by name. Maps are hash tables that work out their sorted order when a program goes over them, so repeated passes over a very large map are slower than looking things up in it.
+Ints, floats, bools and structs of up to 7 of them live in registers. Lists of them keep the bare numbers next to each other. List functions like `map` become plain loops when the function is written in place or given by name. Maps are hash tables that work out their sorted order when a program goes over them, so repeated passes over a very large map are slower than looking things up in it.
