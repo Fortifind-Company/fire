@@ -61,7 +61,7 @@ test "adds prices" {
 
 ## Types
 
-`int` `float` `bool` `str` `()`, `[int]` (list), `[str: int]` (map), `int?` (may be missing), `fn(int, str) -> bool`, `Result<int, str>`, and your own.
+`int` `float` `bool` `str` `bytes` `floats` `()`, `[int]` (list), `[str: int]` (map), `int?` (may be missing), `fn(int, str) -> bool`, `Result<int, str>`, and your own.
 
 ```fire
 struct Stack<T> { items: [T] }
@@ -123,19 +123,60 @@ fn main() {
 }
 ```
 
-`xs[i]` and `map[key]` stop the program when there is nothing there. Check `xs.len()`, or use `map.get(key)`, which gives an optional value. Indexes can't be negative. Ranges only work in `for`.
+`xs[i]` and `map[key]` stop the program when there is nothing there. Check `xs.len()`, or use `map.get(key)`, which gives an optional value. Indexes can't be negative. Ranges like `0..3` only work in `for`; `range(0, 3)` is the list `[0, 1, 2]`.
 
 ## All methods
 
-- `str`: `len()` `trim()` `upper()` `lower()` `contains(s)` `starts_with(s)` `ends_with(s)` `split(s)` `lines()` `replace(from, to)` `chars() -> [str]` `slice(from, to)` `find(s) -> int?` `repeat(n)`
-- list: `len()` `push(x)` `pop() -> T?` `contains(x)` `reverse()` `sort()` `sort_by(x => key)` `slice(from, to)` `min() -> T?` `max() -> T?` `map(f)` `filter(f)` `fold(start, (total, x) => ...)` `any(f)` `all(f)` `find(f) -> T?`, and `join(s)` for lists of text
+- `str`: `len()` `trim()` `upper()` `lower()` `contains(s)` `starts_with(s)` `ends_with(s)` `split(s)` `lines()` `replace(from, to)` `chars() -> [str]` `slice(from, to)` `find(s) -> int?` `repeat(n)` `to_bytes()` `from_hex() -> bytes?` `from_base64() -> bytes?`
+- list: `len()` `push(x)` `pop() -> T?` `contains(x)` `reverse()` `sort()` `sort_by(x => key)` `slice(from, to)` `min() -> T?` `max() -> T?` `map(f)` `parallel_map(f)` `filter(f)` `fold(start, (total, x) => ...)` `any(f)` `all(f)` `find(f) -> T?`, `join(s)` for lists of text, `to_bytes()` for lists of `int` and `to_floats()` for lists of `float`
 - map: `len()` `has(key)` `get(key) -> V?` `remove(key) -> V?` `keys()` `values()`
-- `int`: `to_float()` `abs()`. `float`: `to_int()` `sqrt()` `floor()` `round()` `abs()` (the last three give a `float`), `pow(y)` `exp()` `ln()` `sin()` `cos()` `tan()` `asin()` `acos()` `atan()` `atan2(x)` `tanh()` `ceil()`
+- `bytes`: `len()` `push(n)` `slice(from, to)` `find(b) -> int?` `to_str() -> str?` `hex()` `base64()` `to_list()`. `floats`: `len()` `push(x)` `slice(from, to)` `to_list()`
+- `int`: `to_float()` `abs()` `hex()` `count_ones()` `wrap_add(n)` `wrap_sub(n)` `wrap_mul(n)`. `float`: `to_int()` `sqrt()` `floor()` `round()` `abs()` (the last three give a `float`), `pow(y)` `exp()` `ln()` `sin()` `cos()` `tan()` `asin()` `acos()` `atan()` `atan2(x)` `tanh()` `ceil()`
 - optional: `is_some()` `is_none()` `map(f)`
 
-Only `push`, `pop` and `remove` change something. `reverse` and `sort` give a new list. `slice(from, to)` leaves out `to`, and both must be inside the text or list. A character is a `str` of length 1. There are no character codes: to turn letters into numbers, use `find` on a text such as `"abcdefghijklmnopqrstuvwxyz"`. `keys()` is sorted, and `sort_by` keeps the order of equal items. The larger of two numbers is `[a, b].max() ?? a`.
+Only `push`, `pop` and `remove` change something. `reverse` and `sort` give a new list. `slice(from, to)` leaves out `to`, and both must be inside the text or list. A character is a `str` of length 1. For character codes use bytes: `"a".to_bytes()[0]` is `97`, and `[97].to_bytes().to_str()` is `some("a")`. `keys()` is sorted, and `sort_by` keeps the order of equal items. The larger of two numbers is `[a, b].max() ?? a`.
 
-Functions: `print(x)` `str(x)` `panic(text)` `parse_int(text) -> int?` `parse_float(text) -> float?` `to_json(x) -> str` `from_json(text)`
+Functions: `print(x)` `str(x)` `panic(text)` `parse_int(text) -> int?` `parse_float(text) -> float?` `to_json(x) -> str` `from_json(text)` `range(from, to) -> [int]` `new_bytes(n)` `new_floats(n)`
+
+## Bits, bytes and many numbers
+
+```fire
+// A checksum: every byte changes all the bits of the result.
+fn checksum(data: bytes) -> int {
+    let mut hash = 0xcbf29ce484222325
+    for b in data { hash = (hash ^ b).wrap_mul(0x100000001b3) }
+    hash
+}
+
+fn main() {
+    print(6 & 3 | 1 << 4)             // 18. Also ^ ~ >> and >>> (fills with zeros), and &= |= ^= <<= >>= >>>=
+    print(checksum("fire".to_bytes()).hex())
+
+    let mut data = new_bytes(2)       // two zeros
+    data[0] = 0xff                    // a byte is an `int` from 0 to 255
+    data += "hi".to_bytes()
+    print(data.hex())                 // ff006869
+    for i, b in data { print("${i}: ${b}") }
+
+    let mut xs = new_floats(1000)     // much smaller and faster than [float]
+    for i in 0..xs.len() { xs[i] = i.to_float().sqrt() }
+    print(xs[9])
+}
+```
+
+`+`, `-` and `*` stop the program when a number gets too large; the `wrap_` methods go around instead. Shifts bind tighter than `&`, then `^`, then `|`, and all of them tighter than comparisons.
+
+## All processor cores
+
+`xs.parallel_map(f)` gives the same list as `xs.map(f)`, but shares the work between all processor cores. Text that `f` prints comes in order, and the first item that fails stops the program. Use it when each item takes a while, such as the rows of a picture.
+
+```fire
+fn primes_below(n: int) -> int { range(2, n).filter(x => range(2, x).all(d => d * d > x || x % d != 0)).len() }
+
+fn main() { print([100, 200, 300].parallel_map(primes_below)) }
+```
+
+`f` can't use services from outside, because the other cores don't have them. Read files or draw random numbers before, and only work things out in `f`. It can provide its own layers: `x => provide { SeededRandom(x) } { ... }`.
 
 ## Missing values and errors
 
@@ -212,14 +253,18 @@ test "counts lines" {
 | Service | Functions | Layer for tests |
 |---|---|---|
 | `Console` | `write(text)` `read_line() -> str?` | `ScriptedConsole(lines)` |
-| `Fs` | `read_text(path) -> str?` `write_text(path, text) -> bool` `read_bytes(path) -> bytes?` for any file | `MemFs` |
+| `Fs` | `read_text(path) -> str?` `write_text(path, text) -> bool` `append_text(path, text) -> bool` `read_bytes(path) -> bytes?` `write_bytes(path, data) -> bool` `list(folder) -> [str]?` `info(path) -> FileInfo?` `make_folder(path) -> bool` `move(from, to) -> bool` `copy(from, to) -> bool` `remove(path) -> bool` | `MemFs` |
 | `Clock` | `now_ms() -> int` `sleep_ms(ms)` | `FixedClock(at)` |
 | `Env` | `args() -> [str]` `get(name) -> str?` | `FixedEnv(args, vars)` |
 | `Random` | `int(low, high) -> int`, both ends included | `SeededRandom(seed)` |
 | `Http` | `get(url) -> Result<str, str>` `send(request) -> Result<Response, str>` | `FakeHttp(["https://a.com": "text"])` |
 | `Server` | `listen(address, handle) -> Result<(), str>` | call `handle` yourself |
 | `Window` | `show(width, height, handle) -> Result<(), str>` | call `handle` yourself |
+| `Process` | `run(program, args) -> Result<Output, str>` `run_in(folder, program, args, input) -> Result<Output, str>` | `FakeProcess(["git status": "clean"])` |
+| `Net` | `connect(host, port, timeout_ms) -> Result<Connection, str>` `send(connection, data) -> Result<(), str>` `receive(connection, max, timeout_ms) -> Result<bytes, str>` `close(connection)` `lookup(name) -> Result<[str], str>` | `FakeNet(["localhost:80": "hello"])` |
 | `Ai` | `ask(question) -> Result<str, str>` `chat(messages) -> Result<str, str>` | `FakeAi(answers)` |
+
+`FileInfo { is_folder: bool, is_link: bool, size: int, changed_ms: int }`. `move` and `copy` never replace a file, and `remove` takes a file or an empty folder. `all_files(folder)` lists the files in all folders below. `Output { code: int, out: str, err: str }`; a program that ran but failed has a `code` other than 0. The arguments of `Process.run` go to the program as they are, without a shell.
 
 `print` needs no service. A layer that uses other services says so: `layer FileLog: Log needs { Fs } { ... }`.
 
@@ -357,7 +402,7 @@ test "adds" {
 }
 ```
 
-Call `start()` from `fn main() needs { Server }`. `handle` can need services too, and its layers keep their variables between requests. Also there: `page_reply(200, page)` from `import "ui"`, `folder_reply("photos", "cat.jpg")` (also from there) for files in a folder, `file_reply("image/png", to_png(picture))` for a file from Base64, `base64_encode(text)` and `base64_decode(text) -> str?`, `form_values(request.body)` for forms, `url_encode(text)` and `url_decode(text)`. Use `html_escape` for every text that a visitor can change.
+Call `start()` from `fn main() needs { Server }`. `handle` can need services too, and its layers keep their variables between requests. Also there: `page_reply(200, page)` from `import "ui"`, `folder_reply("photos", "cat.jpg")` (also from there) for files in a folder, `file_reply("image/png", to_png(picture))` for any file from `bytes`, `form_values(request.body)` for forms, `url_encode(text)` and `url_decode(text)`. Use `html_escape` for every text that a visitor can change.
 
 ## AI models
 
@@ -381,6 +426,76 @@ test "summarizes" {
 ```
 
 `Claude(model)` reads the API key from the environment variable `ANTHROPIC_API_KEY`; never write a key in a program. For a conversation use `Ai.chat([.System("Be brief."), .User("Hi"), .Assistant("Hello!"), .User("Bye")])`. For another AI model, write your own layer: `layer Other(url: str): Ai needs { Http, Env } { ... }` with both functions.
+
+## Security
+
+`import "crypto"` has well-known methods, so never write your own for real use. Everything works on `bytes`.
+
+```fire
+import "crypto"
+
+fn main() needs { Random } {
+    print(sha256("hello".to_bytes()).hex())        // a fingerprint; also sha512, hmac_sha256(key, data)
+
+    let stored = hash_password("open sesame")      // store this, never the password
+    print(check_password("open sesame", stored))   // true
+
+    let key = new_key()
+    let secret = encrypt("meet at 9".to_bytes(), key)
+    match decrypt(secret, key) {                   // none if the key is wrong or something was changed
+        some(data) => print(data.to_str() ?? "")
+        none => print("can't be opened")
+    }
+
+    let signature = sign("I agree".to_bytes(), key)
+    print(is_signed("I agree".to_bytes(), signature, public_key(key)))
+}
+```
+
+Also there: `lock(data, password)` and `unlock(data, password) -> bytes?` encrypt with a password, `new_token()` makes a text nobody can guess, `random_bytes(n)`, `same(a, b)` compares secrets safely, and `key_from_password(password, salt)`. Only check computers and connections that are yours or that you were asked to check.
+
+## Models that learn
+
+`import "learn"` trains models on this computer, on its processor. For numbers in, numbers out, a `Network` is enough:
+
+```fire
+import "learn"
+
+fn main() needs { Random } {
+    let inputs = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]]
+    let answers = [[0.0], [1.0], [1.0], [0.0]]
+    // 2 numbers go in, 8 in the middle, 1 comes out. Then 500 steps, each going 0.05 far.
+    let net = network([2, 8, 1]).train(inputs, answers, 500, 0.05)
+    for out in net.predict(inputs) { print(out[0].round()) }
+}
+```
+
+For your own models, weights are a map of tables, and a function works out the loss: how wrong the model is.
+
+```fire
+import "learn"
+
+fn main() {
+    provide { SeededRandom(1), Recorder } {
+        let points = random_table(20, 3, 1.0)
+        // The right answer is the column with the largest number.
+        let right = range(0, 20).map(i => {
+            let row = points.row_of(i)
+            if row[0] > row[1] && row[0] > row[2] { 0 } else if row[1] > row[2] { 1 } else { 2 }
+        })
+        let mut l = learner(["w": random_table(3, 3, 0.1), "b": zeros(1, 3)], 0.1)
+        for i in 0..100 {
+            l = l.learn(w => given(points).matmul(w["w"]).plus(w["b"]).surprise(right))
+        }
+        print(l.loss < 0.2)
+    }
+}
+```
+
+- Tables: `Tensor { rows: int, cols: int, data: floats }` `table([[1.0]])` `zeros(rows, cols)` `random_table(rows, cols, size)` `t.row_of(i) -> [float]` `product(a, b)` `dot(a, b)`.
+- In a loss (needs `Tape`, from the layer `Recorder`): `given(tensor)` `plus` `minus` `times` (each with a table of the same size or a single row) `scaled(x)` `matmul` `relu()` `tanh()` `sigmoid()` `silu()` `normalize()` `pick_rows([int])` `reshape(rows, cols)` `asks.attention(offers, gives, length, heads)`, and at the end `mean_square(tensor)` or `surprise([int])`, where the answer -1 doesn't count. `Tape.value(v)` is the table of a step.
+- Learning: `learner(weights, rate)` `l.learn(loss)`, or `gradients(weights, loss)` on several cores with `parallel_map`, then `l.improve(average(parts))`. Choosing: `chances(scores, heat)` `choose(chances)`.
+- `to_json(l.weights)` saves a model. `examples/names.fire` is a whole small language model.
 
 ## Tests, files and apps
 

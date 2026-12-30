@@ -114,5 +114,6 @@ Each program runs on its own and is stopped after 10 seconds (the model can ask 
 environment variables, and it can't start other programs.
 
 If you want to allow some of that, say so when you connect: `fire mcp --allow Fs,Http,Env`, or `Fire(allow="Fs")` in
-Python and `Fire.start({ allow: 'Fs' })` in JavaScript. `Fs` means every file that you can open yourself, so only
-allow it for a model and a task you trust.
+Python and `Fire.start({ allow: 'Fs' })` in JavaScript. `Fs` means every file that you can open yourself, and
+`Process` every program that you can start, so only allow them for a model and a task you trust. `Net` is for
+connections to other computers.

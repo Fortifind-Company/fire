@@ -40,6 +40,10 @@ bin\fire mcp                           # how to connect AI apps
 | Desktop apps | `fire run examples/tasks.fire` opens a window, and `fire build examples/tasks.fire` makes an `.exe` of it |
 | APIs and handmade pages | `fire run examples/site.fire`. `fire run examples/weather.fire` asks a website |
 | All of it on one page | [Campfire](Campfire/new%20test/main.fire), a live website with a zoomable fractal, a race against JavaScript, the weather and saved messages. Double-click `Campfire/new test/start.cmd` |
+| Models that learn | `fire run examples/names.fire` trains a small language model in a few seconds, and it makes up names of its own. Everything in it, from attention to training, is written in Fire |
+| Security tools | `fire run examples/guard.fire` notices changed files, reads logs for attacks, checks the open ports of this computer, and locks files with a password |
+| Automation | `fire run examples/tidy.fire` sorts a messy folder, and can undo it |
+| Low-level work | `fire run examples/sha256.fire`: bits and bytes, as fast as the same code in JavaScript |
 | Chats with Claude | `fire run examples/chatbot.fire`. It needs your own API key in `ANTHROPIC_API_KEY` |
 | Apps for others | `fire build <file>` makes one `.exe` with everything in it. The text of the program is inside and can be read, so keep no secrets in it |
 | Let AI models write Fire | `fire mcp` for apps such as Claude, Cursor and VS Code, and [SDKs for Python and JavaScript](sdk/README.md) |
@@ -50,9 +54,11 @@ bin\fire mcp                           # how to connect AI apps
 
 | | |
 |---|---|
-| Types | `int` `float` `bool` `str` `()`, lists `[int]`, maps `[str: int]`, optional values `int?` |
+| Types | `int` `float` `bool` `str` `bytes` `floats` `()`, lists `[int]`, maps `[str: int]`, optional values `int?` |
 | Variables | `let x = 1`, `let mut n: int = 0`, then `n += 1` |
 | Functions | `fn add(a: int, b: int) -> int { a + b }` (the last expression is the result). `x.f(y)` also calls `f(x, y)` |
+| Bits | `&` `\|` `^` `~` `<<` `>>` `>>>`, `0xff`, `0b101`, and `wrap_add`, `wrap_sub`, `wrap_mul` for numbers that go around |
+| All cores | `xs.parallel_map(f)` gives the same as `xs.map(f)`, sooner |
 | Function values | `x => x * 2`, `(a: int, b: int) => a + b`, or a function's name. Their type is written `fn(int) -> int` |
 | Maps | `["a": 1]`, empty `[:]`, `m["a"] = 2`. `m["b"]` stops the program if the key is missing; `m.get("b")` gives `none` |
 | Text | `"total: ${a + b}"` |
@@ -74,15 +80,21 @@ An import adds everything the other file declares, except its `main` and tests. 
 
 Lists, maps and structs are copied when assigned, so changing one never changes another. `match` must cover every case. Whole numbers that get too large stop the program instead of wrapping.
 
-**Functions:** `print` `str` `panic` `parse_int` `parse_float` `to_json` `from_json`, and for the web `text_reply` `html_reply` `json_reply` `html_escape` `path` `query` `form_values` `url_encode` `url_decode` `file_reply` `base64_encode` `base64_decode` `to_png`
+**Functions:** `print` `str` `panic` `parse_int` `parse_float` `to_json` `from_json`, and for the web `text_reply` `html_reply` `json_reply` `html_escape` `path` `query` `form_values` `url_encode` `url_decode` `file_reply` `to_png`. Also `range` `new_bytes` `new_floats` `all_files`
 
 **Pages and apps:** `import "ui"` adds blocks such as `hero`, `card`, `form` and `button`, six themes, animations, and `app` for pages that change. [GUIDE.md](GUIDE.md) lists them all.
 
+**Security:** `import "crypto"` adds fingerprints, password storage, encryption and signatures, built on the RustCrypto and dalek projects.
+
+**Learning:** `import "learn"` adds tables of numbers, gradients, attention and training on the processor.
+
 **Methods**
-- `str`: `len` `trim` `upper` `lower` `contains` `starts_with` `ends_with` `split` `lines` `replace` `chars` `slice` `find` `repeat`
-- lists: `len` `push` `pop` `contains` `join` `reverse` `sort` `slice` `min` `max` `map` `filter` `fold` `any` `all` `find` `sort_by`
+- `str`: `len` `trim` `upper` `lower` `contains` `starts_with` `ends_with` `split` `lines` `replace` `chars` `slice` `find` `repeat` `to_bytes` `from_hex` `from_base64`
+- lists: `len` `push` `pop` `contains` `join` `reverse` `sort` `slice` `min` `max` `map` `parallel_map` `filter` `fold` `any` `all` `find` `sort_by` `to_bytes` `to_floats`
+- `bytes`: `len` `push` `slice` `find` `to_str` `hex` `base64` `to_list`
+- `floats`: `len` `push` `slice` `to_list`
 - maps: `len` `has` `get` `remove` `keys` `values`
-- `int`: `to_float` `abs`
+- `int`: `to_float` `abs` `hex` `count_ones` `wrap_add` `wrap_sub` `wrap_mul`
 - `float`: `to_int` `sqrt` `pow` `exp` `ln` `sin` `cos` `tan` `asin` `acos` `atan` `atan2` `tanh` `floor` `ceil` `round` `abs`
 - optional values: `is_some` `is_none` `map`
 
@@ -91,7 +103,9 @@ Lists, maps and structs are copied when assigned, so changing one never changes 
 | Service | Functions | Layer for tests |
 |---|---|---|
 | `Console` | `write(text)`, `read_line() -> str?` | `ScriptedConsole(lines)` |
-| `Fs` | `read_text(path) -> str?`, `write_text(path, text) -> bool`, `read_bytes(path) -> bytes?` | `MemFs` |
+| `Fs` | `read_text` `write_text` `append_text` `read_bytes` `write_bytes` `list` `info` `make_folder` `move` `copy` `remove` | `MemFs` |
+| `Process` | `run(program, args) -> Result<Output, str>`, `run_in(folder, program, args, input)` | `FakeProcess(answers)` |
+| `Net` | `connect(host, port, timeout_ms)`, `send`, `receive`, `close`, `lookup(name)` | `FakeNet(answers)` |
 | `Clock` | `now_ms() -> int`, `sleep_ms(ms)` | `FixedClock(at)` |
 | `Env` | `args() -> [str]`, `get(name) -> str?` | `FixedEnv(args, vars)` |
 | `Random` | `int(low, high) -> int`, both ends included | `SeededRandom(seed)` |
@@ -106,11 +120,16 @@ Your program answers one web request at a time, so `handle` never has to think a
 
 ## Not there yet
 
-Your own limits on type parameters, namespaces for imports, tasks that run at the same time, streamed answers from AI models, WebAssembly and ownership checking. Only Windows has been tried so far.
+- **Packages:** there is no store of ready-made libraries like npm or PyPI, only what comes with Fire and your own files.
+- **Editors:** no colors, hints or debugger in editors such as VS Code yet.
+- **Models:** they train on the processor. Large ones need graphics cards, which Fire can't use.
+- **Waiting for several things at once:** `parallel_map` shares calculations, but services such as `Http` do one thing at a time. Answers from AI models come in one piece.
+- **Other places:** only Windows has been tried. Pages are made on the server, not in the browser, because there is no WebAssembly yet. Phones can open the websites, but there are no phone apps.
+- **The language:** no limits of your own on type parameters, no namespaces for imports, no ownership checking.
 
 ## How it works
 
-`lexer.rs` → `parser.rs` → `check.rs` (types and services, with `exhaustive.rs` for `match`) → `jit.rs` (machine code, made in memory each time a program starts, with [Cranelift](https://cranelift.dev)) → `runtime.rs` (what that code calls for text, maps, services and errors), with the containers for structs and maps in `values.rs`. The built-in services and layers are declared in `prelude.fire`. JSON is in `json.rs`, the web client and server in `web.rs`, app windows in `window.rs`, pages and apps in `ui/` (most of it is Fire), apps made by `fire build` in `files.rs`, and the connection for AI apps in `mcp.rs`.
+`lexer.rs` → `parser.rs` → `check.rs` (types and services, with `exhaustive.rs` for `match`) → `jit.rs` (machine code, made in memory each time a program starts, with [Cranelift](https://cranelift.dev)) → `runtime.rs` (what that code calls for text, maps, services and errors), with the containers for structs and maps in `values.rs`. Small functions that only use numbers become part of the code that calls them. `parallel.rs` gives every processor core the whole program for itself, so nothing is shared while they work. The built-in services and layers are declared in `prelude.fire`. JSON is in `json.rs`, bytes in `bytes.rs`, files, programs and connections in `system.rs`, the library `crypto` in `crypto.fire` and `crypto.rs`, the library `learn` in `learn.fire` and `matrix.rs`, the web client and server in `web.rs`, app windows in `window.rs`, pages and apps in `ui/` (most of it is Fire), apps made by `fire build` in `files.rs`, and the connection for AI apps in `mcp.rs`.
 
 `cargo test` runs everything.
 

@@ -24,7 +24,7 @@
   {
     "name": "fire_run",
     "title": "Run Fire code",
-    "description": "Checks a Fire program, runs its `main` and returns what it printed. The program can use Console, Clock and Random. Fs (files), Http (websites) and Env (arguments and environment variables) only work if the person allowed them; the error says so if not. It is stopped after `seconds`, 1 GB of memory or 100 KB of output.",
+    "description": "Checks a Fire program, runs its `main` and returns what it printed. The program can use Console, Clock and Random. Fs (files), Http (websites), Env (arguments and environment variables), Process (other programs) and Net (connections) only work if the person allowed them; the error says so if not. It is stopped after `seconds`, 1 GB of memory or 100 KB of output.",
     "inputSchema": {
       "type": "object",
       "properties": {
