@@ -619,10 +619,10 @@ fn main() needs { C } {
 
 Your own library, in C++ and in Rust (`cl /O2 /LD fast.cpp`, `rustc --crate-type cdylib -O fast.rs`), and there is more in `examples/native`:
 
-```
+```cpp
 extern "C" __declspec(dllexport) int twice(int n) { return n * 2; }
 ```
-```
+```rust
 #[unsafe(no_mangle)] pub extern "C" fn twice(n: i32) -> i32 { n * 2 }
 ```
 
@@ -713,7 +713,7 @@ test "adds a task" {
 - A page without buttons that change something needs no app: `page_reply(200, page(...))` in any `handle`. `page_html(page)` gives the whole page as one HTML file.
 - `update` and `view` may need services, for example to ask an AI model or read a file.
 
-**Page:** `page(title, theme, blocks)`, then `.with_nav("Name", [link("Prices", "/prices")])` `.with_footer(blocks)` `.with_backdrop(.Glow)` (`.Embers` `.Stars` `.Waves` `.Plain`) `.with_icon("🔥")` `.with_about(text)` `.with_css(text)` `.with_script(text)`. In apps also `.every(1000, Msg.Tick)` and `.on_key("ArrowLeft", Msg.Left)`.
+**Page:** `page(title, theme, blocks)`, then `.with_nav("Name", [link("Prices", "/prices")])` `.with_footer(blocks)` `.with_backdrop(.Glow)` (`.Embers` `.Stars` `.Waves` `.Plain`) `.with_icon("🔥")` `.with_about(text)` `.with_dark(theme(.Dusk))` (a second theme for computers that are set to dark, and `look_button("Dark")` in the bar switches) `.with_css(text)` `.with_script(text)`. In apps also `.every(1000, Msg.Tick)` and `.on_key("ArrowLeft", Msg.Left)`.
 
 **Themes:** `theme(.Dusk)` (dark blue and orange) `.Paper` (light, serif, green) `.Bloom` (pink, round) `.Signal` (white, sharp, blue) `.Plum` (dark violet and yellow) `.Meadow` (dark green and lime). Your own: `Theme { ..theme(.Paper), accent: "#b3261e", round: 12, motion: .Lively }`. The fields are `ground` `raised` `ink` `soft` `accent` `title_font` `text_font` `round` `motion` (`.Off` `.Calm` `.Lively`).
 
@@ -721,12 +721,12 @@ test "adds a task" {
 - Text: `heading(s)` `small_heading(s)` `text(s)` `lead(s)` `quiet(s)` `code(s)` `bullets([s])` `steps([s])` `quote(words, who)` `badge(s)` `ticker([s])`, and `line([Ui.Text("See "), link("this", url), bold("now")])`
 - Layout: `section(title, blocks)` `row(blocks)` `stack(blocks)` `grid(blocks)` `split(left, right)` `band(blocks)` (a colored stripe) `panel(blocks)` `card(title, words)` `item(blocks)` (one line of a list)
 - Larger: `hero(title, words, buttons)` `stat("98%", words)` `question(ask, answer)` `table(columns, rows)` `bars(names, values)` `progress(0.5, words)` `image(url, words)` `drawing(picture, words)` `icon(.Star)`
-- Actions: `button(words, msg)` `icon_button(icon, words, msg)` `go(words, url)` (a link like a button) `submit(words)`. Add `.primary()` to the most important one, and `.off(condition)` to one that can't be used now.
+- Actions: `button(words, msg)` `icon_button(icon, words, msg)` `go(words, url)` (a link like a button) `submit(words)` `copy_button("Copy the code", text)` (puts the text on the clipboard). Add `.primary()` to the most important one, and `.off(condition)` to one that can't be used now.
 - Fields: `field(label, name)` `long_field(label, name)` `choice(label, name, options)` `slider(label, name, low, high)` `check(label, name, on)`, with `.value(s)` `.kind("email")` `.optional()` `.limit(80)` `.example(s)`. In a `form`, or with `.sends(msg)`, which sends the message at every change with the new value as its last part.
 
 **For any block:** `.reveal(.Up)` (`.Left` `.Right` `.Fade` `.Grow` `.Still`) says how it comes in when it is scrolled to, `.hover(.Lift)` (`.Glow` `.Tilt` `.Grow`) what it does under the mouse, and `.drift(0.3)` moves it slower than the page, for depth. `.key(name)` lets the items of a list glide when their order changes. `.id("prices")` is for links to `/#prices`, and `.announced()` reads changes to people who can't see them. `.css("max-width: 30rem")` `.class(name)` `.attr(name, value)` and `tag(name, blocks)` are for everything else.
 
-Icons: `Arrow` `Back` `Check` `Cross` `Plus` `Minus` `Search` `Star` `Heart` `Bolt` `Flame` `Shield` `Lock` `Clock` `Calendar` `Mail` `Person` `Home` `Gear` `Chart` `Code` `Globe` `Play` `Pause` `Trash` `Pencil` `Download` `Sun` `Moon` `Cloud` `Warning` `Eye`.
+Icons: `Arrow` `Back` `Check` `Cross` `Plus` `Minus` `Search` `Star` `Heart` `Bolt` `Flame` `Shield` `Lock` `Clock` `Calendar` `Mail` `Person` `Home` `Gear` `Chart` `Code` `Globe` `Play` `Pause` `Trash` `Pencil` `Download` `Sun` `Moon` `Cloud` `Warning` `Eye` `Copy`.
 
 Text in blocks is always shown as it is, so it is safe with words from visitors; don't use `html_escape` with it. Animations stop by themselves for people who asked their computer for less motion. Buttons, fields and links work with the keyboard.
 
