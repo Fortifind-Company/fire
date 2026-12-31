@@ -8,6 +8,8 @@ mod crypto;
 mod database;
 mod diag;
 mod dll;
+#[cfg(unix)]
+mod elf;
 mod exhaustive;
 mod files;
 mod foreign;

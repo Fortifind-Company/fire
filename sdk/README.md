@@ -39,7 +39,7 @@ The ChatGPT website can't start programs on your computer, so it can't connect t
 ## 2. Build it into your own app
 
 The SDKs start `fire mcp` themselves and have nothing to install. They look for Fire in `FIRE` (an environment
-variable with the path of `fire.exe`), then in the `bin` folder of this project, then in the `PATH`.
+variable with the path of `fire.exe`, or `fire` on Linux), then in the `bin` folder of this project, then in the `PATH`.
 
 - Python: [python/fire_lang.py](python/fire_lang.py)
 - JavaScript: [javascript/fire-lang.mjs](javascript/fire-lang.mjs)

@@ -258,6 +258,16 @@ impl Small {
     }
 }
 
+/// Makes a function out of finished machine code.
+#[cfg(all(unix, target_arch = "x86_64"))]
+pub fn raw(code: &[u8]) -> *const u8 {
+    let mut module = new_module();
+    let id = module.declare_anonymous_function(&module.make_signature()).expect("a valid signature");
+    module.define_function_bytes(id, 16, code, &[]).expect("the code is valid");
+    module.finalize_definitions().expect("memory for the code");
+    module.get_finalized_function(id)
+}
+
 /// Compiles these functions and everything they use. The code is never freed.
 pub fn compile<'p>(p: &'p Program, roots: impl Iterator<Item = &'p Func>) -> Result<(), Diag> {
     let module = new_module();
@@ -1253,6 +1263,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                     good = self.b.ins().select(same, good, zero);
                     small
                 }
+                (_, Word::Parts(..) | Word::Copied(_)) => unreachable!("a struct isn't simple"),
             };
             words.push(small);
         }

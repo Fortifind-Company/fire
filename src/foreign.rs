@@ -4,6 +4,10 @@
 //! come here. Every argument becomes one word of 64 bits, with texts, lists and structs copied to
 //! where C can read them until the call is over. A small wrapper, made for each kind of function,
 //! then puts the words where C expects them.
+//!
+//! A struct without an address travels differently on each system. Windows passes it in a register
+//! if it fits, and otherwise its address. Linux cuts structs of up to 16 bytes into two registers
+//! and copies larger ones to the stack; there, the word of a struct is always its address.
 
 use crate::diag::{Diag, Span};
 use crate::dll;
@@ -13,7 +17,7 @@ use crate::runtime::{fail, Closure, Run, RunError, Value, Vm};
 use crate::text::Text;
 use crate::values::Fields;
 use cranelift_codegen::ir::types::{F32, F64, I16, I32, I64, I8};
-use cranelift_codegen::ir::{AbiParam, InstBuilder, MemFlagsData, Signature, StackSlotData, StackSlotKind, Type, Value as V};
+use cranelift_codegen::ir::{AbiParam, ArgumentPurpose, InstBuilder, MemFlagsData, Signature, StackSlotData, StackSlotKind, Type, Value as V};
 use cranelift_frontend::FunctionBuilder;
 use cranelift_module::Module;
 use std::cell::{Cell, RefCell};
@@ -51,6 +55,7 @@ impl Running {
 }
 
 /// Writes what the program on this thread has printed.
+#[cfg(any(windows, target_os = "linux"))]
 pub fn flush_running() {
     if let Some(vm) = unsafe { RUNNING.get().as_mut() } {
         vm.flush();
@@ -72,7 +77,15 @@ pub enum Word {
     Int(u8, bool),
     F32,
     F64,
+    /// The address of a struct with this size, which travels in one or two registers.
+    /// `true` stands for one with floats.
+    Parts(bool, Option<bool>),
+    /// The address of a struct with this size, which is copied to the stack.
+    Copied(u32),
 }
+
+/// Whether structs travel as Linux and others do it with processors by Intel and AMD.
+const CUTS_STRUCTS: bool = cfg!(all(unix, target_arch = "x86_64"));
 
 const ADDRESS: Word = Word::Int(8, false);
 
@@ -80,6 +93,7 @@ const ADDRESS: Word = Word::Int(8, false);
 type Form = (Vec<Word>, Option<Word>);
 
 impl Word {
+    /// The word of a type that isn't a struct.
     pub fn of(c: &CType) -> Word {
         match c {
             CType::Int(size, signed) => Word::Int(*size, *signed),
@@ -95,10 +109,32 @@ impl Word {
             Word::Int(1, _) => I8,
             Word::Int(2, _) => I16,
             Word::Int(4, _) => I32,
-            Word::Int(..) => I64,
+            Word::Int(..) | Word::Parts(..) | Word::Copied(_) => I64,
             Word::F32 => F32,
             Word::F64 => F64,
         }
+    }
+
+    /// How it is in a program with these structs.
+    fn within(p: &Program, c: &CType) -> Word {
+        let CType::Struct(_) = c else { return Word::of(c) };
+        let size = size_of(p, c);
+        if !CUTS_STRUCTS {
+            return ADDRESS;
+        }
+        if size > 16 {
+            return Word::Copied(size.next_multiple_of(8) as u32);
+        }
+        // Each half goes into a register for floats if it has nothing else in it.
+        let mut floats = [true; 2];
+        only_floats(p, c, 0, &mut floats);
+        Word::Parts(floats[0], (size > 8).then_some(floats[1]))
+    }
+
+    /// The registers of a struct that is cut into parts.
+    fn parts(self) -> impl Iterator<Item = Type> {
+        let (a, b) = if let Word::Parts(a, b) = self { (Some(a), b) } else { (None, None) };
+        a.into_iter().chain(b).map(|float| if float { F64 } else { I64 })
     }
 
     fn abi(self) -> AbiParam {
@@ -121,6 +157,7 @@ impl Word {
                 b.ins().uextend(I64, v)
             }
             Word::F64 => b.ins().bitcast(I64, MemFlagsData::new(), v),
+            Word::Parts(..) | Word::Copied(_) => v,
         }
     }
 
@@ -133,15 +170,57 @@ impl Word {
                 b.ins().bitcast(F32, MemFlagsData::new(), v)
             }
             Word::F64 => b.ins().bitcast(F64, MemFlagsData::new(), v),
+            Word::Parts(..) | Word::Copied(_) => v,
         }
     }
+}
+
+/// Notes for both halves of a struct whether something else than floats is in them.
+fn only_floats(p: &Program, c: &CType, at: usize, halves: &mut [bool; 2]) {
+    match c {
+        CType::Struct(id) => p.c_structs[id].fields.iter().for_each(|(c, offset)| only_floats(p, c, at + offset, halves)),
+        CType::Array(item, count) => (0..*count).for_each(|i| only_floats(p, item, at + i * size_of(p, item), halves)),
+        CType::F32 | CType::F64 => {}
+        _ => halves[at / 8] = false,
+    }
+}
+
+/// Structs whose parts don't all get a register are copied to the stack as a whole.
+fn placed(params: &[Word]) -> Vec<Word> {
+    let (mut whole, mut floats) = (6, 8);
+    let place = |w: &Word| {
+        let (mut a, mut b) = (whole, floats);
+        let mut take = |float: bool| if float { b -= 1 } else { a -= 1 };
+        match *w {
+            Word::Copied(_) => return *w,
+            Word::Int(..) => take(false),
+            Word::F32 | Word::F64 => take(true),
+            Word::Parts(first, second) => {
+                take(first);
+                second.into_iter().for_each(take);
+                if a < 0 || b < 0 {
+                    return Word::Copied(if second.is_some() { 16 } else { 8 });
+                }
+            }
+        }
+        (whole, floats) = (a.max(0), b.max(0));
+        *w
+    };
+    params.iter().map(place).collect()
 }
 
 /// The way in which C calls such a function on this computer.
 pub fn signature(module: &impl Module, params: impl Iterator<Item = Word>, ret: Option<Word>) -> Signature {
     let mut sig = module.make_signature();
-    sig.params = params.map(Word::abi).collect();
-    sig.returns = ret.map(Word::abi).into_iter().collect();
+    let abi = |w: Word| -> Vec<AbiParam> {
+        match w {
+            Word::Parts(..) => w.parts().map(AbiParam::new).collect(),
+            Word::Copied(size) => vec![AbiParam::special(I64, ArgumentPurpose::StructArgument(size))],
+            _ => vec![w.abi()],
+        }
+    };
+    sig.params = params.flat_map(abi).collect();
+    sig.returns = ret.into_iter().flat_map(abi).collect();
     sig
 }
 
@@ -289,7 +368,7 @@ impl Out<'_, '_> {
             }
             (CType::Opt(_), Value::None) => 0,
             (CType::Opt(inside), Value::Some(v)) => self.word(inside, v)?,
-            (CType::Fn(sig), Value::Fn(f)) => callback(f, sig, self.span)?,
+            (CType::Fn(sig), Value::Fn(f)) => callback(self.vm.program(), f, sig, self.span)?,
             (c, v) => unreachable!("the checker allows no {v:?} for {c:?}"),
         })
     }
@@ -344,9 +423,9 @@ impl Out<'_, '_> {
     }
 }
 
-/// Whether Windows passes a struct of this size in place of its address.
+/// Whether the word of a struct of this size is the struct itself, and not its address.
 fn fits_word(size: usize) -> bool {
-    matches!(size, 1 | 2 | 4 | 8)
+    !CUTS_STRUCTS && matches!(size, 1 | 2 | 4 | 8)
 }
 
 // ---- from C to Fire ----
@@ -477,11 +556,38 @@ fn address(library: &Library, f: &CFn) -> Run<*const u8> {
     }
     match dll::function(library, &f.name) {
         Ok(p) => {
+            let p = if f.sig.params.contains(&CType::F64) { counts_floats(p) } else { p };
             f.address.set(p);
             Ok(p)
         }
         Err((in_library, p)) => error(if in_library { library.span } else { f.span }, p.msg, Some(p.help)),
     }
+}
+
+/// Functions like `printf` want to know how many registers have floats in them, which the compiler
+/// of a caller in C sees from the `...`. They begin with a test of that number, so only those get
+/// a few instructions in front that say 8, the most there can be.
+#[cfg(all(unix, target_arch = "x86_64"))]
+fn counts_floats(f: *const u8) -> *const u8 {
+    use std::os::unix::fs::FileExt;
+    // `test al, al`
+    const TEST: [u8; 2] = [0x84, 0xC0];
+    let mut start = [0; 128];
+    // Read like a file, this can't crash at the end of the code.
+    let read = std::fs::File::open("/proc/self/mem").and_then(|m| m.read_at(&mut start, f as u64)).unwrap_or(0);
+    if !start[..read].windows(2).any(|w| w == TEST) {
+        return f;
+    }
+    // `mov r11, f`, `mov eax, 8` and `jmp r11`.
+    let mut code = vec![0x49, 0xBB];
+    code.extend((f as u64).to_le_bytes());
+    code.extend([0xB8, 8, 0, 0, 0, 0x41, 0xFF, 0xE3]);
+    jit::raw(&code)
+}
+
+#[cfg(not(all(unix, target_arch = "x86_64")))]
+fn counts_floats(f: *const u8) -> *const u8 {
+    f
 }
 
 pub fn call(vm: &mut Vm, node: &Node, service: usize, method: usize, args: &mut [Value]) -> Run<Value> {
@@ -496,7 +602,8 @@ pub fn call(vm: &mut Vm, node: &Node, service: usize, method: usize, args: &mut 
 
     let sig = &f.sig;
     let mut out = Out { vm, room: &mut Room::new(), span: node.span };
-    // A struct that doesn't fit into a register is written to memory of the caller.
+    // A struct that isn't a word is written to memory of the caller. Either C does it, which then
+    // gets the address first, or the wrapper with what came back in registers.
     let hidden = match &sig.ret {
         c @ CType::Struct(_) if !fits_word(size_of(p, c)) => Some(out.room.take(size_of(p, c))),
         _ => None,
@@ -515,9 +622,11 @@ pub fn call(vm: &mut Vm, node: &Node, service: usize, method: usize, args: &mut 
         }
     }
     let run = f.wrapper.get().unwrap_or_else(|| {
-        let kinds = hidden.map(|_| ADDRESS).into_iter().chain(sig.params.iter().map(Word::of));
-        let ret = if sig.ret == CType::Unit || hidden.is_some() { None } else { Some(Word::of(&sig.ret)) };
-        let run = wrapper(kinds.collect(), ret);
+        let ret = if sig.ret == CType::Unit { None } else { Some(Word::within(p, &sig.ret)) };
+        let in_registers = matches!(ret, Some(Word::Parts(..)));
+        let first = (hidden.is_some() && !in_registers).then_some(ADDRESS);
+        let kinds = first.into_iter().chain(sig.params.iter().map(|c| Word::within(p, c)));
+        let run = wrapper(kinds.collect(), if hidden.is_some() && !in_registers { None } else { ret });
         f.wrapper.set(Some(run));
         run
     });
@@ -581,17 +690,35 @@ fn wrapper(params: Vec<Word>, ret: Option<Word>) -> Wrapper {
     let mut sig = code.module.make_signature();
     sig.params = vec![AbiParam::new(I64); 2];
     sig.returns = vec![AbiParam::new(I64)];
-    let callee = signature(&code.module, form.0.iter().copied(), form.1);
+    let words = placed(&form.0);
+    // The first word is then the address for the result, which C doesn't get.
+    let result = form.1.filter(|w| matches!(w, Word::Parts(..)));
+    let before = result.is_some() as i32;
+    let callee = signature(&code.module, words.iter().copied(), form.1);
     let id = code.add(sig, |b| {
         let start = b.create_block();
         b.append_block_params_for_function_params(start);
         b.switch_to_block(start);
-        let (words, f) = (b.block_params(start)[0], b.block_params(start)[1]);
-        let load = |(i, w): (usize, &Word)| b.ins().load(w.register(), MemFlagsData::trusted(), words, i as i32 * 8);
-        let args: Vec<V> = form.0.iter().enumerate().map(load).collect();
+        let (at, f) = (b.block_params(start)[0], b.block_params(start)[1]);
+        let mut args: Vec<V> = vec![];
+        for (i, w) in words.iter().enumerate() {
+            let v = b.ins().load(w.register(), MemFlagsData::trusted(), at, (before + i as i32) * 8);
+            match w {
+                // There is room for whole registers, see `Room`.
+                Word::Parts(..) => args.extend(w.parts().zip([0, 8]).map(|(r, k)| b.ins().load(r, MemFlagsData::trusted(), v, k))),
+                _ => args.push(v),
+            }
+        }
         let callee = b.import_signature(callee);
         let call = b.ins().call_indirect(callee, f, &args);
         let result = match form.1 {
+            Some(Word::Parts(..)) => {
+                let to = b.ins().load(I64, MemFlagsData::trusted(), at, 0);
+                for (v, k) in b.inst_results(call).to_vec().into_iter().zip([0, 8]) {
+                    b.ins().store(MemFlagsData::trusted(), v, to, k);
+                }
+                to
+            }
             Some(w) => {
                 let v = b.inst_results(call)[0];
                 w.widen(b, v)
@@ -633,7 +760,7 @@ struct Callback {
 const MAX_CALLBACKS: usize = if cfg!(debug_assertions) { 2_000 } else { 20_000 };
 
 /// An address that C can call.
-fn callback(f: &Rc<Closure>, sig: &Rc<CSig>, span: Span) -> Put<u64> {
+fn callback(p: &Program, f: &Rc<Closure>, sig: &Rc<CSig>, span: Span) -> Put<u64> {
     let hash = f.hash();
     let known = |c: &Callbacks| {
         let same = c.known.get(&hash)?.iter().filter_map(|i| c.all[*i].as_ref());
@@ -643,7 +770,7 @@ fn callback(f: &Rc<Closure>, sig: &Rc<CSig>, span: Span) -> Put<u64> {
         return Ok(a);
     }
     let ret = if sig.ret == CType::Unit { None } else { Some(Word::of(&sig.ret)) };
-    let form: Form = (sig.params.iter().map(Word::of).collect(), ret);
+    let form: Form = (sig.params.iter().map(|c| Word::within(p, c)).collect(), ret);
     CALLBACKS.with_borrow_mut(|c| {
         if c.used >= MAX_CALLBACKS {
             return Err("too many function values were given to C, which may still use them all; make this one once, before the loop".into());
@@ -672,8 +799,9 @@ fn own_function(address: u64) -> Option<Value> {
 fn make_callbacks(form: &Form, first: usize, count: usize) -> Vec<u64> {
     let mut code = jit::Small::new();
     let mut ids = Vec::new();
+    let words = placed(&form.0);
     for number in first..first + count {
-        let sig = signature(&code.module, form.0.iter().copied(), form.1);
+        let sig = signature(&code.module, words.iter().copied(), form.1);
         let mut inner = code.module.make_signature();
         inner.params = vec![AbiParam::new(I64); 2];
         inner.returns = vec![AbiParam::new(I64)];
@@ -681,11 +809,23 @@ fn make_callbacks(form: &Form, first: usize, count: usize) -> Vec<u64> {
             let start = b.create_block();
             b.append_block_params_for_function_params(start);
             b.switch_to_block(start);
-            let params = b.block_params(start).to_vec();
-            let slot = StackSlotData::new(StackSlotKind::ExplicitSlot, params.len().max(1) as u32 * 8, 3);
-            let slot = b.create_sized_stack_slot(slot);
-            for (i, (w, v)) in form.0.iter().zip(params).enumerate() {
-                let v = w.widen(b, v);
+            let mut params = b.block_params(start).to_vec().into_iter();
+            let room = |b: &mut FunctionBuilder, words: usize| {
+                b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, words.max(1) as u32 * 8, 3))
+            };
+            let slot = room(b, words.len());
+            for (i, w) in words.iter().enumerate() {
+                let v = if let Word::Parts(..) = w {
+                    let whole = room(b, 2);
+                    for (_, k) in w.parts().zip([0, 8]) {
+                        let part = params.next().expect("one for each part");
+                        b.ins().stack_store(I64, part, whole, k);
+                    }
+                    b.ins().stack_addr(I64, whole, 0)
+                } else {
+                    let v = params.next().expect("one for each word");
+                    w.widen(b, v)
+                };
                 b.ins().stack_store(I64, v, slot, i as i32 * 8);
             }
             let words = b.ins().stack_addr(I64, slot, 0);

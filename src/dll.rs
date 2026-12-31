@@ -20,6 +20,9 @@ fn problem<T>(msg: impl Into<String>, help: impl Into<String>) -> Result<T, Prob
 
 /// The file name of a library on this system.
 fn file_name(name: &str) -> String {
+    // Programs from Windows may have `\\` in their paths.
+    let name = if cfg!(windows) { name.to_string() } else { name.replace('\\', "/") };
+    let name = name.as_str();
     let (folder, last) = match name.rfind(['/', '\\']) {
         Some(i) => name.split_at(i + 1),
         None => ("", name),
@@ -45,18 +48,27 @@ fn file_name(name: &str) -> String {
 /// Where a library is. `folder` is the one of the program, if it is on this computer.
 fn find(name: &str, folder: Option<&Path>) -> Result<PathBuf, Problem> {
     if name == PYTHON {
-        let help = "install it from python.org (the usual one for 64 bits), or write where it is: \"C:/Python314/python314.dll\"";
+        let help = match cfg!(windows) {
+            true => "install it from python.org (the usual one for 64 bits), or write where it is: \"C:/Python314/python314.dll\"",
+            false => "install its library: `sudo apt install libpython3-dev` on Debian and Ubuntu, `sudo dnf install python3-libs` on Fedora. Or write where it is: \"/usr/lib/libpython3.14.so.1.0\"",
+        };
         return python().map_or_else(|| problem("can't find Python on this computer", help), Ok);
     }
     let file = file_name(name);
     let has_folder = file.contains(['/', '\\']);
     if name.trim().is_empty() {
-        return problem("this library has no name", "write its file name, for example \"kernel32\" or \"./mylib.dll\"");
+        return problem("this library has no name", "write its file name, for example \"c\" or \"./mylib\"");
     }
     if !has_folder {
         if let Some(path) = in_system(&file) {
             return Ok(path);
         }
+    }
+    if !cfg!(windows) && WINDOWS_ONLY.contains(&name.to_lowercase().trim_end_matches(".dll")) {
+        return problem(
+            format!("`{name}` is a library of Windows, and this computer has another system"),
+            "look for a library that does the same here; many functions of the system are in \"c\"",
+        );
     }
     let Some(folder) = folder else {
         return problem(
@@ -71,14 +83,30 @@ fn find(name: &str, folder: Option<&Path>) -> Result<PathBuf, Problem> {
         let path = std::path::absolute(&path).unwrap_or(path);
         return Ok(path);
     }
+    // Not every compiler puts `lib` in front.
+    let short = folder.join(file.replace(&format!("{}{}", std::env::consts::DLL_PREFIX, last_part(name)), last_part(name)));
+    if !cfg!(windows) && short.is_file() {
+        return Ok(std::path::absolute(&short).unwrap_or(short));
+    }
     let place = std::path::absolute(folder).unwrap_or(folder.to_path_buf());
     match has_folder {
         true => problem(format!("there is no file {}", place.join(&file).display()), "the path starts at the folder of the file that this is written in"),
         false => problem(
             format!("can't find the library `{name}`"),
-            format!("put {file} into the folder {}, or write its path: \"C:/tools/{file}\"", place.display()),
+            format!("put {file} into the folder {}, or write its path: \"{}/{file}\"", place.display(), if cfg!(windows) { "C:/tools" } else { "/opt/tools" }),
         ),
     }
+}
+
+/// What programs for Windows use most. No other system has them.
+const WINDOWS_ONLY: [&str; 16] = [
+    "advapi32", "bcrypt", "comctl32", "comdlg32", "crypt32", "dwmapi", "gdi32", "kernel32", "ntdll", "ole32", "psapi", "shell32",
+    "ucrtbase", "user32", "winmm", "ws2_32",
+];
+
+/// The name without its folder.
+fn last_part(name: &str) -> &str {
+    name.rsplit(['/', '\\']).next().unwrap_or(name)
 }
 
 /// This name means the library of the Python that is installed, which has its version in the name.
@@ -106,10 +134,22 @@ fn python_in(folder: &Path) -> Option<PathBuf> {
     found.filter(|(_, path)| usable(path)).max().map(|(_, path)| path)
 }
 
+/// The environment that is active, the first Python in `PATH`, or the newest that was installed.
 #[cfg(unix)]
 fn python() -> Option<PathBuf> {
     let end = if cfg!(target_os = "macos") { ".dylib" } else { ".so.1.0" };
-    (8..30).rev().find_map(|v| in_system(&format!("libpython3.{v}{end}")))
+    let active = std::env::var_os("VIRTUAL_ENV").map(|folder| Path::new(&folder).join("bin"));
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let found = active.into_iter().chain(std::env::split_paths(&path)).filter(|p| p.is_absolute()).find_map(|folder| {
+        // The real one has its version in the name, and its library is near it.
+        let real = folder.join("python3").canonicalize().ok()?;
+        let version = real.file_name()?.to_str()?.strip_prefix("python3.")?.parse::<u32>().ok()?;
+        let file = format!("libpython3.{version}{end}");
+        let root = real.parent()?.parent()?;
+        let near = ["lib", "lib64"].map(|l| root.join(l).join(&file)).into_iter().find(|p| p.is_file());
+        near.or_else(|| in_system(&file))
+    });
+    found.or_else(|| (8..40).rev().find_map(|v| in_system(&format!("libpython3.{v}{end}"))))
 }
 
 #[cfg(windows)]
@@ -219,20 +259,57 @@ mod system {
         fn dlopen(name: *const c_char, flags: c_int) -> *mut c_void;
         fn dlsym(library: *mut c_void, name: *const c_char) -> *const c_void;
         fn dlerror() -> *const c_char;
+        #[cfg_attr(target_os = "macos", link_name = "__error")]
+        fn __errno_location() -> *mut c_int;
     }
 
     pub fn last_error() -> u32 {
-        0
+        unsafe { *__errno_location() as u32 }
     }
 
-    pub fn set_last_error(_: u32) {}
+    pub fn set_last_error(code: u32) {
+        unsafe { *__errno_location() = code as c_int }
+    }
+
+    /// The file of a loaded library.
+    #[cfg(target_os = "linux")]
+    pub fn place(library: usize) -> Option<std::path::PathBuf> {
+        use std::os::unix::ffi::OsStrExt;
+        /// The start of `struct link_map`.
+        #[repr(C)]
+        struct Loaded {
+            address: usize,
+            name: *const c_char,
+        }
+        extern "C" {
+            fn dlinfo(library: *mut c_void, what: c_int, to: *mut *const Loaded) -> c_int;
+        }
+        const LOADED: c_int = 2;
+        let mut loaded = std::ptr::null();
+        unsafe {
+            if dlinfo(library as *mut c_void, LOADED, &mut loaded) != 0 {
+                return None;
+            }
+            let name = std::ffi::OsStr::from_bytes(CStr::from_ptr((*loaded).name).to_bytes());
+            (!name.is_empty()).then(|| name.into())
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn place(_: usize) -> Option<std::path::PathBuf> {
+        None
+    }
 
     pub fn load(path: &Path) -> Result<usize, String> {
         use std::os::unix::ffi::OsStrExt;
         const NOW: c_int = 2;
+        const FOR_ALL: c_int = if cfg!(target_os = "macos") { 8 } else { 0x100 };
+        // The parts of numpy and others expect the functions of Python to be there.
+        let is_python = path.file_name().is_some_and(|n| n.to_string_lossy().starts_with("libpython"));
+        let flags = if is_python { NOW | FOR_ALL } else { NOW };
         let name = CString::new(path.as_os_str().as_bytes()).map_err(|_| "its name has a zero in it".to_string())?;
         unsafe {
-            let library = dlopen(name.as_ptr(), NOW);
+            let library = dlopen(name.as_ptr(), flags);
             match library.is_null() {
                 false => Ok(library as usize),
                 true => {
@@ -264,7 +341,28 @@ fn in_system(file: &str) -> Option<PathBuf> {
 
 #[cfg(unix)]
 fn in_system(file: &str) -> Option<PathBuf> {
-    system::load(Path::new(file)).is_ok().then(|| PathBuf::from(file))
+    if system::load(Path::new(file)).is_ok() {
+        return Some(PathBuf::from(file));
+    }
+    // `libz.so` is only there for compilers. Programs use `libz.so.1`, with a version in its name.
+    if !cfg!(target_os = "linux") || !file.ends_with(".so") {
+        return None;
+    }
+    let near = format!("/usr/lib/{}-linux-gnu", std::env::consts::ARCH);
+    let start = format!("{file}.");
+    let mut found: Vec<(Vec<u32>, String)> = vec![];
+    for folder in [&near, "/usr/lib64", "/lib64", "/usr/lib", "/lib", "/usr/local/lib"] {
+        for f in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let Ok(name) = f.file_name().into_string() else { continue };
+            let version = name.strip_prefix(&start).map(|v| v.split('.').map(str::parse).collect());
+            if let Some(Ok(version)) = version {
+                found.push((version, name));
+            }
+        }
+    }
+    // The newest first. `libz.so.1` is a better name than `libz.so.1.3`, which is the same file.
+    found.sort_by(|(a, _), (b, _)| b[0].cmp(&a[0]).then(a.len().cmp(&b.len())).then(b.cmp(a)));
+    found.into_iter().map(|(_, name)| PathBuf::from(name)).find(|p| system::load(p).is_ok())
 }
 
 /// Loaded libraries stay until the end of the program.
@@ -283,7 +381,19 @@ fn open(path: &Path) -> Result<usize, Problem> {
 
 #[cfg(unix)]
 fn cant_load<T>(path: &Path, why: String) -> Result<T, Problem> {
-    problem(format!("can't load {}", path.display()), why)
+    let msg = format!("can't load {}", path.display());
+    let image = Image::read(path);
+    if let Some(d) = image.as_ref().and_then(|i| i.unusable(path)) {
+        return Err(d);
+    }
+    let missing: Vec<String> = image.iter().flat_map(|i| i.imports()).filter(|f| in_system(f).is_none()).collect();
+    match missing.as_slice() {
+        [] => problem(msg, why),
+        all => problem(
+            format!("{msg}: it needs {}", all.join(", ")),
+            "install that, or put it into the same folder and build this library with `-Wl,-rpath,'$ORIGIN'`, which makes Linux look there",
+        ),
+    }
 }
 
 #[cfg(windows)]
@@ -326,11 +436,33 @@ pub fn function(library: &Library, name: &str) -> Result<*const u8, (bool, Probl
     let folder = library.folder.get().and_then(|f| f.as_deref());
     let path = find(&library.name, folder).map_err(|p| (true, p))?;
     let handle = open(&path).map_err(|p| (true, p))?;
-    let f = system::function(handle, name);
+    let f = look_up(library, handle, name);
     if f.is_null() {
-        return Err((false, no_function(&library.name, name, Image::read(&path).map(|i| i.exports()))));
+        return Err((false, no_function(&library.name, name, known(&path, handle))));
     }
     Ok(f)
+}
+
+fn look_up(library: &Library, handle: usize, name: &str) -> *const u8 {
+    let f = system::function(handle, name);
+    // Windows has `sin` and the like in the library of C, and Linux next to it.
+    if f.is_null() && cfg!(target_os = "linux") && library.name == "c" {
+        if let Ok(maths) = open(Path::new("libm.so.6")) {
+            return system::function(maths, name);
+        }
+    }
+    f
+}
+
+/// The names of the functions in a library that was loaded.
+#[cfg(windows)]
+fn known(path: &Path, _: usize) -> Option<Vec<String>> {
+    Image::read(path).map(|i| i.exports())
+}
+
+#[cfg(unix)]
+fn known(path: &Path, handle: usize) -> Option<Vec<String>> {
+    Image::read(&system::place(handle).unwrap_or(path.to_path_buf())).map(|i| i.exports())
 }
 
 /// The mistakes in what a program says about its libraries, without loading them.
@@ -341,13 +473,25 @@ pub fn check(library: &Library) -> Vec<Diag> {
         Ok(p) => p,
         Err(p) => return vec![diag(library.span, p)],
     };
-    // Only files of Windows can be read here so far.
+    // A library of the system is loaded already, and knows best what it has.
+    #[cfg(unix)]
+    if !path.is_absolute() {
+        let Ok(handle) = open(&path) else { return vec![] };
+        let missing = library.functions.iter().filter(|f| look_up(library, handle, &f.name).is_null());
+        return missing.map(|f| diag(f.span, no_function(&library.name, &f.name, known(&path, handle)))).collect();
+    }
     let Some(image) = Image::read(&path) else { return vec![] };
     if let Some(p) = image.unusable(&path) {
         return vec![diag(library.span, p)];
     }
     let known = image.exports();
-    let missing = library.functions.iter().filter(|f| known.binary_search(&f.name).is_err());
+    // On Linux, the functions of the libraries that it needs can be found through it.
+    #[cfg(unix)]
+    let others: Vec<usize> = image.imports().iter().filter_map(|i| open(&in_system(i)?).ok()).collect();
+    #[cfg(windows)]
+    let others: Vec<usize> = vec![];
+    let is_there = |f: &str| known.binary_search_by(|k| k.as_str().cmp(f)).is_ok() || others.iter().any(|o| !system::function(*o, f).is_null());
+    let missing = library.functions.iter().filter(|f| !is_there(&f.name));
     missing.map(|f| diag(f.span, no_function(&library.name, &f.name, Some(known.clone())))).collect()
 }
 
@@ -358,8 +502,10 @@ fn no_function(library: &str, name: &str, known: Option<Vec<String>>) -> Problem
     let mangled = |k: &&String| k.starts_with(&cpp) || k.strip_prefix("_Z").is_some_and(|k| k.trim_start_matches(|c: char| c.is_ascii_digit()).starts_with(name));
     let help = if known.iter().any(|k| mangled(&k)) {
         format!("it is there, but as C++ names it. In the C++ code, write `extern \"C\"` in front of `{name}`")
-    } else if let Some(wide) = known.iter().find(|k| **k == format!("{name}W")) {
+    } else if let Some(wide) = known.iter().find(|k| cfg!(windows) && **k == format!("{name}W")) {
         format!("Windows has it as `{wide}`: write `= \"{wide}\"` at the end of this line, and use `wstr` for its texts")
+    } else if known.is_empty() && !cfg!(windows) {
+        "it offers no functions by name. In C they must not be `static`, in C++ they need `extern \"C\"`, in Rust `#[unsafe(no_mangle)] pub extern \"C\"`".to_string()
     } else if known.is_empty() {
         "it offers no functions by name. In C and C++ write `__declspec(dllexport)` in front of them, in Rust `#[unsafe(no_mangle)] pub extern \"C\"`".to_string()
     } else if let Some(near) = crate::check::closest(name, known.iter().map(|s| s.as_str())) {
@@ -372,8 +518,18 @@ fn no_function(library: &str, name: &str, known: Option<Vec<String>>) -> Problem
     Problem { msg, help }
 }
 
+#[cfg(windows)]
+use pe::Image;
+#[cfg(unix)]
+use crate::elf::Image;
+
+#[cfg(windows)]
+mod pe {
+use super::Problem;
+use std::path::Path;
+
 /// The parts of a library file of Windows that say what is in it.
-struct Image {
+pub struct Image {
     data: Vec<u8>,
     machine: u16,
     /// Where the tables with exports, imports and so on are.
@@ -383,7 +539,7 @@ struct Image {
 }
 
 impl Image {
-    fn read(path: &Path) -> Option<Image> {
+    pub fn read(path: &Path) -> Option<Image> {
         let data = std::fs::read(path).ok()?;
         let mut image = Image { data, machine: 0, tables: 0, sections: vec![] };
         if image.data.get(..2)? != b"MZ" {
@@ -432,7 +588,7 @@ impl Image {
     }
 
     /// The names of all functions, in order.
-    fn exports(&self) -> Vec<String> {
+    pub fn exports(&self) -> Vec<String> {
         let names = || {
             let table = self.table(0)?;
             let (count, names) = (self.u32(table + 24)?, self.place(self.u32(table + 32)?)?);
@@ -444,14 +600,14 @@ impl Image {
     }
 
     /// The names of the libraries that this one needs.
-    fn imports(&self) -> Vec<String> {
+    pub fn imports(&self) -> Vec<String> {
         let Some(table) = self.table(1) else { return vec![] };
         let name = |i: usize| self.u32(table + i * 20 + 12).filter(|a| *a != 0).and_then(|a| self.text(a));
         (0..).map_while(name).collect()
     }
 
     /// Why no program of this kind can load the file.
-    fn unusable(&self, path: &Path) -> Option<Problem> {
+    pub fn unusable(&self, path: &Path) -> Option<Problem> {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let bits = |m| match m {
             0x14C => "32-bit programs",
@@ -472,4 +628,5 @@ impl Image {
             help: format!("Fire needs the one for {}", bits(own)),
         })
     }
+}
 }

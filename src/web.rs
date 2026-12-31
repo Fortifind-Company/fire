@@ -49,8 +49,16 @@ fn join_headers(all: impl Iterator<Item = (String, String)>) -> Headers {
 
 pub fn agent() -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-    // The computer's own encryption and certificates.
-    let tls = TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build();
+    // The computer's own certificates, and on Windows also its own encryption. Elsewhere that would
+    // be OpenSSL, which isn't there on every computer or has another version.
+    let tls = TlsConfig::builder().root_certs(RootCerts::PlatformVerifier);
+    #[cfg(windows)]
+    let tls = tls.provider(TlsProvider::NativeTls).build();
+    #[cfg(not(windows))]
+    let tls = tls
+        .provider(TlsProvider::Rustls)
+        .unversioned_rustls_crypto_provider(std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .build();
     ureq::Agent::config_builder()
         .tls_config(tls)
         .http_status_as_error(false)

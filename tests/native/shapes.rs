@@ -7,6 +7,10 @@ use std::ffi::{c_char, CStr};
 #[repr(C)] pub struct S4 { a: i16, b: i16 }
 #[repr(C)] #[derive(Clone, Copy)] pub struct S8 { x: f32, y: f32 }
 #[repr(C)] pub struct S24 { x: f64, y: f64, z: f64 }
+#[repr(C)] pub struct S12 { x: f32, y: f32, z: f32 }
+#[repr(C)] #[derive(Clone, Copy)] pub struct S16 { x: f64, y: f64 }
+#[repr(C)] #[derive(Clone, Copy)] pub struct Half { x: f64, n: i32 }
+#[repr(C)] #[derive(Clone, Copy)] pub struct Two { a: i64, b: i64 }
 #[repr(C)] pub struct Mixed { kind: u8, size: f64, name: [u8; 8], marks: [i32; 3], at: S8, label: *const c_char }
 
 #[unsafe(no_mangle)] pub extern "C" fn s1(v: S1) -> S1 { S1 { a: v.a + 1 } }
@@ -14,6 +18,19 @@ use std::ffi::{c_char, CStr};
 #[unsafe(no_mangle)] pub extern "C" fn s4(v: S4) -> S4 { S4 { a: v.b, b: v.a } }
 #[unsafe(no_mangle)] pub extern "C" fn s8(v: S8, k: f32) -> S8 { S8 { x: v.x * k, y: v.y * k } }
 #[unsafe(no_mangle)] pub extern "C" fn s24(v: S24, k: f64) -> S24 { S24 { x: v.x * k, y: v.y * k, z: v.z * k } }
+
+#[unsafe(no_mangle)] pub extern "C" fn s12(v: S12) -> S12 { S12 { x: v.z, y: v.y, z: v.x } }
+#[unsafe(no_mangle)] pub extern "C" fn s16(v: S16) -> S16 { S16 { x: v.y, y: v.x } }
+#[unsafe(no_mangle)] pub extern "C" fn half_of(v: Half) -> Half { Half { x: v.x / 2.0, n: v.n / 2 } }
+#[unsafe(no_mangle)] pub extern "C" fn two(v: Two) -> Two { Two { a: v.b, b: v.a } }
+/// The last register is not enough for all of `v`, but `last` still gets it.
+#[unsafe(no_mangle)] pub extern "C" fn crowded(a: i64, b: i64, c: i64, d: i64, e: i64, v: Two, last: i64, w: S24, end: i64) -> i64 {
+    a + b + c + d + e + v.a * 10 + v.b * 100 + last * 1000 + (w.x + w.y + w.z) as i64 * 10000 + end * 1000000
+}
+type Took = extern "C" fn(S16, Half, S24, S1) -> f64;
+#[unsafe(no_mangle)] pub extern "C" fn hand_over(f: Took) -> f64 {
+    f(S16 { x: 1.0, y: 2.0 }, Half { x: 0.5, n: 7 }, S24 { x: 10.0, y: 20.0, z: 30.0 }, S1 { a: 100 })
+}
 
 #[unsafe(no_mangle)] pub extern "C" fn mixed_size() -> usize { size_of::<Mixed>() }
 #[unsafe(no_mangle)] pub unsafe extern "C" fn mixed_sum(m: &Mixed) -> f64 {
@@ -62,8 +79,12 @@ static KEPT: std::sync::Mutex<Option<Each>> = std::sync::Mutex::new(None);
 #[unsafe(no_mangle)] pub extern "C" fn on_thread(f: extern "C" fn(i32) -> i32) -> i32 { std::thread::spawn(move || f(5)).join().unwrap() }
 
 #[unsafe(no_mangle)] pub unsafe extern "C" fn peek(at: *const i32) -> i32 { unsafe { at.read_volatile() } }
+#[unsafe(no_mangle)] pub unsafe extern "C" fn poke(at: *mut i32) { unsafe { at.write_volatile(1) } }
+#[unsafe(no_mangle)] pub extern "C" fn divide(a: i32, b: i32) -> i32 { let mut r = a; unsafe { std::arch::asm!("cdq", "idiv {b:e}", b = in(reg) b, inout("eax") r, out("edx") _) }; r }
+#[unsafe(no_mangle)] pub extern "C" fn dive(n: i32) -> i32 { let room = std::hint::black_box([n; 1000]); dive(n + 1) + room[(n % 1000) as usize] }
+#[unsafe(no_mangle)] pub extern "C" fn give_up() { std::process::abort() }
 #[unsafe(no_mangle)] pub extern "C" fn plain_name() {}
-#[unsafe(export_name = "?plus@@YAHH@Z")] pub extern "C" fn plus(x: i32) -> i32 { x + 1 }
+#[cfg_attr(windows, unsafe(export_name = "?plus@@YAHH@Z"))] #[cfg_attr(not(windows), unsafe(export_name = "_Z4plusi"))] pub extern "C" fn plus(x: i32) -> i32 { x + 1 }
 
 #[repr(C)] pub struct Op { run: Option<extern "C" fn(i32) -> i32>, on: bool, name: *const u16, at: *const S8, pairs: [S4; 2] }
 #[unsafe(no_mangle)] pub unsafe extern "C" fn apply(op: &Op, x: i32) -> i32 {

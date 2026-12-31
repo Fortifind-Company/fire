@@ -568,16 +568,18 @@ test "finds users" {
 
 ## Native: libraries in C, C++, Rust and other languages
 
-Every library that offers functions in the way of C works: the ones of Windows, `.dll` files of other projects, and your own in C, C++ or Rust. A service says what you need from it, with the types and the order that its documentation gives. Then its functions are called like all others.
+Every library that offers functions in the way of C works: the ones of Windows or Linux, `.dll` and `.so` files of other projects, and your own in C, C++ or Rust. A service says what you need from it, with the types and the order that its documentation gives. Then its functions are called like all others.
 
 ```fire
 service C from "c" {
-    struct Time { second: i32, minute: i32, hour: i32, day: i32, month: i32, year: i32, others: [i32; 3] }
+    struct Time { second: i32, minute: i32, hour: i32, day: i32, month: i32, year: i32, others: [i32; 8] }
+    struct Parts { whole: i32, rest: i32 }
     fn strlen(text: str) -> u64
     fn getenv(name: str) -> str?
     fn frexp(x: f64, exponent: mut i32) -> f64
     fn qsort(items: mut [i32], count: u64, size: u64, compare: fn(ref i32, ref i32) -> i32)
-    fn utc(seconds: ref i64) -> ref Time = "_gmtime64"     // another name than in the library
+    fn strftime(to: mut bytes, room: u64, form: str, time: ref Time) -> u64
+    fn divide(a: i32, b: i32) -> Parts = "div"             // another name than in the library
 }
 
 fn main() needs { C } {
@@ -589,7 +591,13 @@ fn main() needs { C } {
     let mut xs = [3, 1, 2]
     C.qsort(mut xs, xs.len(), 4, (a, b) => a - b)
     print(xs)                                   // [1, 2, 3]
-    print(C.utc(0).year + 1900)                 // 1970
+    let mut time = c_zero(Time)                 // zeros everywhere
+    time.year = 126
+    time.day = 24
+    let mut to = new_bytes(20)                  // room for C to write
+    let n = C.strftime(mut to, 20, "%Y-%m-%d", time)
+    print(to.slice(0, n).to_str())
+    print(C.divide(17, 5).rest)                 // 2
 }
 ```
 
@@ -607,7 +615,7 @@ fn main() needs { C } {
 | `int (*f)(int, void*)` | `fn(i32, Ptr) -> i32` | any function value |
 | may be `NULL` | `Ptr?` `str?` `ref Point?` `fn(i32)?` `(fn(i32) -> i32)?` | `none` |
 
-- The name after `from`: `"kernel32"` and others of the system, `"mylib"` for a file next to the program, or a path from there like `"libs/mylib"`. `.dll` is added. `"c"` is the library of C itself. `fire build` puts libraries that lie next to the program next to the app.
+- The name after `from`: `"kernel32"` and others of the system, `"mylib"` for a file next to the program, or a path from there like `"libs/mylib"`. `.dll` is added, or on Linux `lib` and `.so`, so the same program works on both. `"c"` is the library of C itself. `fire build` puts libraries that lie next to the program next to the app.
 - `fire check` looks into the library and says which functions it doesn't have. It can't check the types, so take them from the documentation. When a wrong one makes a library crash, the error names the function.
 - `c_size(Time)` is the size of a struct in C, and `c_zero(Time)` one with zeros in it. Many functions of Windows want the size in the first field.
 - Functions with `...` in C, like `printf`, are declared with what you pass. Unions have no form: use `[u8; 16]`.
@@ -617,7 +625,7 @@ fn main() needs { C } {
 - A struct at an address: `fn read_time(to: mut Time, from: Ptr, count: u64) -> Ptr = "memcpy"` in a service from `"c"`.
 - Tests can use the real library with `provide { C } { ... }`, or a layer `layer Fake: C { ... }`. A layer isn't possible when a function has `mut`; then put a service of your own in between.
 
-Your own library, in C++ and in Rust (`cl /O2 /LD fast.cpp`, `rustc --crate-type cdylib -O fast.rs`), and there is more in `examples/native`:
+Your own library, in C++ and in Rust (`cl /O2 /LD fast.cpp`, on Linux `g++ -O2 -shared -fPIC -o libfast.so fast.cpp`, `rustc --crate-type cdylib -O fast.rs`), and there is more in `examples/native`. On Linux leave out `__declspec(dllexport)`:
 
 ```
 extern "C" __declspec(dllexport) int twice(int n) { return n * 2; }
@@ -917,6 +925,6 @@ fn main() { print([100, 200, 300].parallel_map(primes_below)) }
 
 `import "lib/stats.fire"` adds everything from another file. There is no prefix, and names must differ. `private fn` stays in its own file.
 
-`fire build name.fire` makes `name.exe`, which runs on computers without Fire. The licenses of Fire and of the packages inside come along: `name.exe --fire-licenses` shows them, as `fire licenses` does. An app with a window has no console, so write `name.exe --fire-licenses > licenses.txt`.
+`fire build name.fire` makes `name.exe`, or `name` on Linux, which runs on computers without Fire. The licenses of Fire and of the packages inside come along: `name.exe --fire-licenses` shows them, as `fire licenses` does. An app with a window has no console, so write `name.exe --fire-licenses > licenses.txt`.
 
 A name that starts with a capital letter is a type, service or layer. Everything else is lower case.

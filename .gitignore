@@ -5,3 +5,4 @@
 /examples/native/*.exp
 /examples/native/*.obj
 /examples/native/*.pdb
+/examples/native/*.so

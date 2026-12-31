@@ -10,13 +10,14 @@ You have not seen this language before. Run `bin/fire guide` first: two pages th
 - `bin/fire check x.fire` finds mistakes and says what to write instead. Then `bin/fire test x.fire` and `bin/fire run x.fire`.
 - `examples/` has whole programs.
 
-In another project, copy this section into its `AGENTS.md`, with the full path of `fire.exe`.
+In another project, copy this section into its `AGENTS.md`, with the full path of `fire.exe`, or `fire` on Linux.
 
 ## Working on Fire itself (Rust)
 
 - "How it works" in README.md says which file does what.
 - `cargo test` runs everything. If linking fails because the path is too long, set `CARGO_TARGET_DIR` to a short folder.
-- `build.ps1` makes `bin/fire.exe`.
+- `build.ps1` makes `bin/fire.exe`, and `build.sh` makes `bin/fire` on Linux.
+- Code for one system is in `dll.rs`, `elf.rs`, `crash.rs`, `foreign.rs` (how structs travel), `mcp.rs` and `window.rs`. Change both sides.
 - A change of the language also belongs in GUIDE.md. Its programs are run by the tests. The part before "## Topics" must stay short, because small AI models read it whole.
 - Libraries are in `src/lib/` and written in Fire. A new one goes into `LIBRARIES` in `src/main.rs` and gets a topic in GUIDE.md and tests in `tests/libraries.rs`. No two libraries may share a public name.
 - When something from another language is a common mistake, add a hint to `habit`, `type_habit` or `method_habit` in `src/diag.rs` instead of a rule to the guide.

@@ -121,7 +121,7 @@ fn limits() {
     }
     has(&c.tool("fire_run", "fn main() { print(1)\nwhile true { } }", r#","seconds":1"#), &["1\\nerror: stopped, because it was still running after 1 s", FAILED]);
     has(&c.tool("fire_run", "fn main() { while true { print(\"aaaaaaaaaaaaaaaaaaaaaaaaaa\") } }", ""), &["more than 100 KB", FAILED]);
-    if cfg!(windows) {
+    if cfg!(any(windows, target_os = "linux")) {
         has(&c.tool("fire_run", "fn main() { let mut x = [1]\nwhile true { x += x } }", ""), &["more than 1 GB of memory", FAILED]);
     }
 

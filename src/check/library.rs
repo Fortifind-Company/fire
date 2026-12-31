@@ -21,7 +21,7 @@ enum At {
 const MAX_SIZE: usize = 1 << 28;
 
 /// Only here does Fire know how structs are passed without an address.
-const STRUCTS_BY_VALUE: bool = cfg!(all(windows, target_arch = "x86_64"));
+const STRUCTS_BY_VALUE: bool = cfg!(all(any(windows, unix), target_arch = "x86_64"));
 
 impl Defs {
     pub(super) fn collect_c_struct(&mut self, name: &Name, tparams: &[Name], fields: &[Param]) -> Res<()> {

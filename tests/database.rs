@@ -237,7 +237,9 @@ fn in_a_file() {
     may_read.set_readonly(true);
     std::fs::set_permissions(&copy, may_read.clone()).unwrap();
     let (_, out, _) = on("run", &code("Db.run(\"delete from t\")?").replace(&text, &copy_text));
-    assert!(out.contains("it may only be read"), "{out}");
+    // Nothing is closed to the administrator of Linux, who runs the tests in some containers.
+    let is_admin = cfg!(unix) && std::fs::OpenOptions::new().append(true).open(&copy).is_ok();
+    assert!(is_admin || out.contains("it may only be read"), "{out}");
     #[allow(clippy::permissions_set_readonly_false)]
     may_read.set_readonly(false);
     std::fs::set_permissions(&copy, may_read).unwrap();

@@ -167,7 +167,7 @@ fn examples_pass() {
             continue;
         }
         // These run until they are stopped, or need the internet or something else, so only their tests run here.
-        let alone = ["site.fire", "shop.fire", "cafe.fire", "tasks.fire", "weather.fire", "guard.fire", "tidy.fire", "computer.fire", "piano.fire", "python.fire"].iter().any(|n| f.ends_with(n));
+        let alone = ["site.fire", "shop.fire", "cafe.fire", "tasks.fire", "weather.fire", "guard.fire", "tidy.fire", "computer.fire", "linux.fire", "piano.fire", "python.fire"].iter().any(|n| f.ends_with(n));
         for cmd in if alone { &["test"][..] } else { &["test", "run"] } {
             let mut args = vec![*cmd, f.to_str().unwrap()];
             if *cmd == "run" && f.ends_with("names.fire") {
@@ -698,6 +698,9 @@ fn website() {
         assert!(ok && !text.contains("0 passed"), "{name}: {text}");
     }
     for name in ["web", "windows", "hello", "database", "learn"] {
+        if name == "windows" && !cfg!(windows) {
+            continue;
+        }
         let (ok, text) = run(&["check", &format!("website/samples/{name}.fire")]);
         assert!(ok, "{name}: {text}");
     }
@@ -757,7 +760,7 @@ fn notices() {
         })
         .collect();
     // Those of Rust's own library aren't in Cargo.lock.
-    let listed: Vec<&str> = (text.lines().filter(|l| l.starts_with("- ") && !l.contains("Rust's library") && !l.contains("public domain")))
+    let listed: Vec<&str> = (text.lines().take_while(|l| !l.starts_with("====")).filter(|l| l.starts_with("- ") && !l.contains("Rust's library") && !l.contains("public domain")))
         .map(|l| l[2..].split(" (").next().unwrap())
         .collect();
     assert!(listed.len() > 100, "{listed:?}");

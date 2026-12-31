@@ -1,5 +1,6 @@
 // How this computer is doing, asked from the libraries of Windows itself.
 //   fire run examples/computer.fire
+// linux.fire is the same for Linux.
 // `service ... from "library"` says what a library in C offers. After that its functions are
 // called like all others.
 

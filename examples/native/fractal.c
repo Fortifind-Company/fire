@@ -2,6 +2,8 @@
 //   cl /O2 /LD fractal.c
 //   gcc -O2 -shared -o fractal.dll fractal.c
 //   clang -O2 -shared -o fractal.dll fractal.c
+// On Linux:
+//   gcc -O2 -shared -fPIC -o libfractal.so fractal.c
 
 #ifdef _WIN32
 #define OFFER __declspec(dllexport)

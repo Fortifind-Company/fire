@@ -85,6 +85,15 @@ fn structs() {
         print(S.s8(S8 { x: 1.5, y: 2.0 }, 2.0))
         print(S.s24(S24 { x: 1.5, y: 2.0, z: 3.0 }, 2.0))",
         "S1 { a: 42 }\nS3 { a: 3, b: 2, c: 6 }\nS4 { a: -2, b: 1 }\nS8 { x: 3.0, y: 4.0 }\nS24 { x: 3.0, y: 4.0, z: 6.0 }");
+    let cut = "struct S1 { a: u8 }\nstruct S12 { x: f32, y: f32, z: f32 }\nstruct S16 { x: f64, y: f64 }\nstruct Half { x: f64, n: i32 }\nstruct Two { a: i64, b: i64 }\nstruct S24 { x: f64, y: f64, z: f64 }
+        fn s12(v: S12) -> S12\nfn s16(v: S16) -> S16\nfn half_of(v: Half) -> Half\nfn two(v: Two) -> Two
+        fn crowded(a: i64, b: i64, c: i64, d: i64, e: i64, v: Two, last: i64, w: S24, end: i64) -> i64
+        fn hand_over(f: fn(S16, Half, S24, S1) -> f64) -> f64";
+    with(cut, "print(S.s12(S12 { x: 1.0, y: 2.0, z: 3.0 }))
+        print(S.s16(S16 { x: 1.5, y: 2.5 }))\nprint(S.half_of(Half { x: 3.0, n: 8 }))\nprint(S.two(Two { a: -1, b: 5 }))
+        print(S.crowded(1, 1, 1, 1, 1, Two { a: 2, b: 3 }, 4, S24 { x: 1.0, y: 2.0, z: 3.0 }, 7))
+        print(S.hand_over((a, b, c, d) => a.x + a.y * 2.0 + b.x + b.n.to_float() + c.x + c.y + c.z + d.a.to_float()))",
+        "S12 { x: 3.0, y: 2.0, z: 1.0 }\nS16 { x: 2.5, y: 1.5 }\nHalf { x: 1.5, n: 4 }\nTwo { a: 5, b: -1 }\n7064325\n172.5");
     with(all, "print(S.mixed_size() == c_size(Mixed))
         let m = Mixed { kind: 1, size: 0.5, name: \"\\nb\".to_bytes(), marks: [1, 2], at: S8 { x: 1.0, y: 1.0 }, label: \"hey\" }
         print(S.mixed_sum(m))
@@ -240,15 +249,66 @@ fn wrong_declarations() {
     let from = |library: &str, inside: &str, want: &str| rejects(&format!("service S from \"{library}\" {{ {inside} }}\nfn main() {{}}"), want);
     from("nolib", "fn f()", "can't find the library `nolib`");
     from("some/nolib", "fn f()", "there is no file");
-    if cfg!(windows) {
+    if cfg!(any(windows, target_os = "linux")) {
         from("c", "fn strlem(s: str) -> u64", "did you mean `strle");
-        from("user32", "fn MessageBox(w: Ptr?) -> i32", "write `= \"MessageBoxW\"`");
         rejects(&format!("{}fn main() {{}}", service("fn plus(x: i32) -> i32")), "write `extern \"C\"` in front of `plus`");
+        rejects(&format!("{}fn main() {{}}", service("fn halve(x: f32) -> f32")), "did you mean `half`");
+        let text = folder().join("text").display().to_string().replace('\\', "/");
+        let file = format!("{text}{}", std::env::consts::DLL_SUFFIX);
+        std::fs::write(&file, "This isn't a library. ".repeat(9)).unwrap();
+        let (ok, _, err) = on("run", &format!("service S from \"{file}\" {{ fn f() }}\nfn main() needs {{ S }} {{ S.f() }}"));
+        assert!(!ok && err.contains("text"), "{err}");
+    }
+    if cfg!(windows) {
+        from("user32", "fn MessageBox(w: Ptr?) -> i32", "write `= \"MessageBoxW\"`");
+    } else {
+        from("kernel32", "fn GetTickCount64() -> u64", "is a library of Windows");
     }
 }
 
+/// What works on every system in the same way.
 #[test]
-#[cfg(windows)]
+fn library_of_c() {
+    program("service C from \"c\" {
+            struct Parts { whole: i32, rest: i32 }
+            fn div(a: i32, b: i32) -> Parts
+            fn sin(x: f64) -> f64
+            fn strtol(text: str, end: mut Ptr?, base: i32) -> i32
+        }
+        fn main() needs { C } { print(C.div(17, 5))\nprint(C.sin(0.0))\nlet mut end = none\nprint(C.strtol(\"ff\", mut end, 16)) }",
+        "Parts { whole: 3, rest: 2 }\n0.0\n255");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn on_linux() {
+    // `...` in C, where the caller has to say that there are floats.
+    program("service C from \"c\" { fn snprintf(to: mut bytes, room: u64, form: str, a: f64, b: i32, c: f64) -> i32 }
+        import \"memory\"
+        fn main() needs { C } { for i in 0..3 { let mut to = new_bytes(40)\nC.snprintf(mut to, 40, \"%.2f %d %.1f\", 1.25, i, 2.5)\nprint(text_in(to)) } }",
+        "1.25 0 2.5\n1.25 1 2.5\n1.25 2 2.5");
+    // The error number of the system stays as the function left it.
+    program("import \"memory\"\nservice C from \"c\" { fn chdir(to: str) -> i32\nfn place() -> Ptr = \"__errno_location\" }
+        fn main() needs { C, Memory } { print(C.chdir(\"/no such folder\"))\nprint(C.place().bytes_at(1)) }", "-1\nbytes(02)");
+    // `\\` in a path, the file without `lib` in front, and one that needs another library.
+    let place = folder().join("short");
+    std::fs::create_dir_all(&place).unwrap();
+    std::fs::copy(folder().join("libshapes.so"), place.join("plain.so")).unwrap();
+    let file = place.join("main.fire");
+    std::fs::write(folder().join("main.fire"), "service S from \"short\\\\plain\" { fn half(x: f32) -> f32 }\nfn main() needs { S } { print(S.half(3.0)) }").unwrap();
+    let o = fire(&["run", folder().join("main.fire").to_str().unwrap()], "");
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "1.5\n", "{o:?}");
+    std::fs::write(&file, "service S from \"plain\" { fn half(x: f32) -> f32 }\nfn main() needs { S } { print(S.half(5.0)) }").unwrap();
+    let app = place.join("out").join("app");
+    std::fs::create_dir_all(app.parent().unwrap()).unwrap();
+    let o = fire(&["build", file.to_str().unwrap(), app.to_str().unwrap()], "");
+    assert!(o.status.success(), "{o:?}");
+    let o = Command::new(&app).current_dir("/").output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "2.5\n", "{o:?}");
+}
+
+#[test]
+#[cfg(any(windows, target_os = "linux"))]
 fn crashes() {
     let all = "fn peek(at: Ptr) -> i32\nfn total(words: Ptr, n: i32) -> i32";
     for body in ["print(\"before\")\nS.peek(Ptr { address: 16 })", "let mut n = 5\nprint(\"before\")\nS.total(Ptr { address: 16 }, 1)"] {
@@ -259,6 +319,14 @@ fn crashes() {
     // The second call goes directly from machine code.
     fails("fn same(x: u64) -> u64\nfn peek(at: u64) -> i32", "S.same(1)\nlet f = (a: int) => S.peek(a)\nprovide { S } { S.same(2) }\nf(-1)", &["`peek`", "crashed: it tried to read memory"]);
     fails("fn visit(n: i32, f: Ptr) -> f64", "S.visit(1, Ptr { address: 0 })", &["crashed: it tried to run memory at NULL"]);
+    fails("fn poke(at: Ptr)", "S.poke(Ptr { address: 24 })", &["crashed: it tried to write memory right after NULL (at 24)"]);
+    fails("fn dive(n: i32) -> i32", "S.dive(1)", &["crashed: it used up the stack", "calls itself without an end"]);
+    if cfg!(target_arch = "x86_64") {
+        fails("fn divide(a: i32, b: i32) -> i32", "print(S.divide(7, 2))\nS.divide(1, 0)", &["crashed: it divided by zero"]);
+    }
+    if cfg!(target_os = "linux") {
+        fails("fn give_up()", "S.give_up()", &["`give_up` of the library", "crashed: it gave up"]);
+    }
 }
 
 #[test]

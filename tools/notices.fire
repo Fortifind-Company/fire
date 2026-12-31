@@ -1,10 +1,11 @@
-// Collects the license notices of everything that is built into fire.exe,
+// Collects the license notices of everything that is built into Fire, for Windows and Linux,
 // and writes them into THIRD-PARTY-NOTICES.txt.
 //
 //   fire run tools/notices.fire
 //
 // Run it in the folder of Fire whenever Cargo.lock or the version of Rust changes.
-// It needs `cargo` and `rustc`, with the documentation that rustup installs.
+// It needs `cargo` and `rustc`, with the documentation that rustup installs, and Rust's library for
+// both systems: rustup target add x86_64-pc-windows-msvc x86_64-unknown-linux-gnu
 
 import "collections"
 import "patterns"
@@ -153,26 +154,42 @@ fn written(notices: [Notice]) -> str {
         }
     }
     let line = "=".repeat(78)
-    let mut out = "Notices for the software inside Fire\n\nFire itself has the MIT license, which is in the file LICENSE.\n\nfire.exe, and every program that `fire build` makes, also contains the packages\nbelow. Their licenses ask that these notices come along with them. Where a\npackage offers a choice that includes MIT, it is used under MIT.\n\n"
+    let mut out = "Notices for the software inside Fire\n\nFire itself has the MIT license, which is in the file LICENSE.\n\nFire, and every program that `fire build` makes, also contains the packages\nbelow. Some are only in the one for Windows or the one for Linux. Their licenses ask that these notices come along with them. Where a\npackage offers a choice that includes MIT, it is used under MIT.\n\n"
     for n in notices { out += "- ${n.package} (${n.license})\n" }
     out += "- SQLite, inside libsqlite3-sys (public domain)\n"
     for i, key in order { out += "\n${line}\n${names[key].join(", ")}\n${line}\n\n${texts[i]}\n" }
     out
 }
 
+fn systems() -> [str] { ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"] }
+
 fn main() needs { Fs, Process } {
-    let read: Result<Metadata, str> = from_json(output("cargo", ["metadata", "--locked", "--format-version", "1", "--filter-platform", "x86_64-pc-windows-msvc"]))
-    let packages = match read {
-        .Ok(data) => built_in(data).sort_by(p => "${p.name} ${p.version}")
-        .Err(why) => panic("cargo's answer: ${why}")
+    let mut found: [str: Package] = [:]
+    for system in systems() {
+        let read: Result<Metadata, str> = from_json(output("cargo", ["metadata", "--locked", "--format-version", "1", "--filter-platform", system]))
+        // The first answer has what any system could need, and this one what is really used on this one.
+        let used = output("cargo", ["tree", "--locked", "--edges", "normal,no-proc-macro", "--prefix", "none", "--target", system])
+            .lines().map(l => l.split(" (")[0].replace(" v", " "))
+        match read {
+            .Ok(data) => for p in built_in(data) {
+                let name = "${p.name} ${p.version}"
+                if used.contains(name) { found[name] = p }
+            }
+            .Err(why) => panic("cargo's answer: ${why}")
+        }
     }
+    let packages = found.keys().map(k => found[k])
 
     let rust = output("rustc", ["--print", "sysroot"]).trim().replace("\\", "/")
     let docs = "${rust}/share/doc/rust"
     let html = Fs.read_text("${docs}/COPYRIGHT-library.html") ?? panic("Rust's documentation is missing: rustup component add rust-docs")
     let version = output("rustc", ["--version"]).split(" ")[1]
     // Its parts for tests and macros aren't in the program.
-    let linked = (Fs.list("${rust}/lib/rustlib/x86_64-pc-windows-msvc/lib") ?? [])
+    let mut files: [str] = []
+    for system in systems() {
+        files += Fs.list("${rust}/lib/rustlib/${system}/lib") ?? panic("Rust's library is missing: rustup target add ${system}")
+    }
+    let linked = files
         .filter(f => f.ends_with(".rlib")).map(f => f.replace("lib", "").split("-")[0].replace("_", "-"))
         .filter(f => !["getopts", "rustc-literal-escaper"].contains(f))
     let mit = Fs.read_text("${docs}/licenses/MIT.txt") ?? panic("MIT.txt is missing")

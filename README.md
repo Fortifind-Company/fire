@@ -13,7 +13,7 @@
   <a href="GUIDE.md"><b>Guide</b></a>
 </p>
 
-Fire is one program, `fire.exe`. With it you can write websites, desktop apps, databases, security tools and models that learn, without installing anything else.
+Fire is one program for Windows and Linux. With it you can write websites, desktop apps, databases, security tools and models that learn, without installing anything else.
 
 What sets it apart from most languages: **a function says which services it uses, and a test can replace them.**
 
@@ -46,8 +46,8 @@ test "reads the size from a file" {
 
 ## Start
 
-1. Get `fire.exe` for Windows from the [latest release](https://github.com/Fortifind-Company/fire/releases/latest), and put it into a folder `bin` inside this project.
-2. Try an example:
+1. On Windows, get `fire.exe` from the [latest release](https://github.com/Fortifind-Company/fire/releases/latest), and put it into a folder `bin` inside this project. On Linux, run `./build.sh`, which needs [Rust](https://rustup.rs) and a C compiler.
+2. Try an example. On Linux, write `bin/fire` in place of `bin\fire`:
 
 ```
 bin\fire run examples/hello.fire
@@ -59,17 +59,19 @@ bin\fire run examples/hello.fire
 | `bin\fire run examples/hello.fire` | Runs a program |
 | `bin\fire check examples/shapes.fire` | Finds all mistakes and says what to write instead |
 | `bin\fire test examples/services.fire` | Runs the tests in a file |
-| `bin\fire build examples/words.fire` | Makes `words.exe`, which runs on Windows computers without Fire |
+| `bin\fire build examples/words.fire` | Makes `words.exe`, or `words` on Linux, which runs on such computers without Fire |
 | `bin\fire guide` | The language on two pages. `guide web` or `guide sort_by` tells more |
 | `bin\fire mcp` | Says how to connect AI apps |
 | `bin\fire licenses` | The licenses of Fire and of the packages inside |
 
 <details>
-<summary><b>Make <code>fire.exe</code> yourself</b></summary>
+<summary><b>Make Fire yourself</b></summary>
 
 <br>
 
-Run `build.ps1` once. It needs [Rust](https://rustup.rs) with the Visual C++ build tools, and takes a few minutes the first time.
+**Linux:** run `./build.sh`. The result works on systems at least as new as yours. `./build.sh --portable` makes one for nearly every Linux since 2018 (glibc 2.28), and says what it needs. Only computers with processors by Intel and AMD have been tried.
+
+**Windows:** run `build.ps1` once. It needs [Rust](https://rustup.rs) with the Visual C++ build tools, and takes a few minutes the first time.
 
 On Windows, linking fails if this folder's full path is very long. Point the build somewhere shorter first: `$env:CARGO_TARGET_DIR = "C:\fire-build"`.
 
@@ -80,7 +82,7 @@ On Windows, linking fails if this folder's full path is very long. Point the bui
 | | Try |
 |---|---|
 | **Animated websites** | `fire run examples/cafe.fire`, then open http://localhost:8080. Pages, themes and motion |
-| **Desktop apps** | `fire run examples/tasks.fire` opens a window, and `fire build examples/tasks.fire` makes an `.exe` of it |
+| **Desktop apps** | `fire run examples/tasks.fire` opens a window, and `fire build examples/tasks.fire` makes a program of it. On Linux the window needs Chrome, Chromium or Edge; without them the page opens in your browser |
 | **Apps with a database** | `fire run examples/shop.fire` keeps the stock and the sales of a shop |
 | **APIs and handmade pages** | `fire run examples/site.fire`. `fire run examples/weather.fire` asks a website |
 | **Models that learn** | `fire run examples/names.fire` trains a small language model in a few seconds, and it makes up names of its own. Everything in it, from attention to training, is written in Fire |
@@ -89,17 +91,18 @@ On Windows, linking fails if this folder's full path is very long. Point the bui
 | **Reports from spreadsheets** | `fire run examples/report.fire` reads sales, groups them and adds up the months |
 | **Automation** | `fire run examples/tidy.fire` sorts a messy folder, and can undo it |
 | **Windows itself** | `fire run examples/computer.fire` asks for memory, disk and battery, and `fire run examples/piano.fire` plays a tune |
+| **Linux itself** | `fire run examples/linux.fire` asks the library of C the same |
 | **Libraries of Python** | `fire run examples/python.fire`, with Python installed |
 | **Your own library in C or Rust** | [`examples/native`](examples/native) draws a fractal with one |
 | **Low-level work** | `fire run examples/sha256.fire`: bits and bytes, as fast as the same code in JavaScript |
 | **The website of Fire** | [fortifind-company.github.io/fire](https://fortifind-company.github.io/fire/) is written in Fire, and Fire calculates the flames. The code is in [`website`](website) |
 | **All of it on one page** | [Campfire](Campfire/new%20test/main.fire), a live website with a zoomable fractal, a race against JavaScript, the weather and saved messages. Double-click `Campfire/new test/start.cmd` |
 
-`fire build <file>` makes one `.exe` with everything in it. The text of the program is inside and can be read, so keep no secrets in it. The licenses of Fire and of the packages inside come along, and the `.exe` shows them with `--fire-licenses`.
+`fire build <file>` makes one program with everything in it, for the kind of system that it runs on. The text of the program is inside and can be read, so keep no secrets in it. The licenses of Fire and of the packages inside come along, and the program shows them with `--fire-licenses`.
 
 ## Libraries
 
-Thirteen libraries are part of `fire.exe`. `fire guide <name>` tells what each one has.
+Thirteen libraries are part of Fire. `fire guide <name>` tells what each one has.
 
 | Import | For |
 |---|---|
@@ -119,7 +122,7 @@ Thirteen libraries are part of `fire.exe`. `fire guide <name>` tells what each o
 
 ### Libraries in other languages
 
-Fire calls libraries that offer functions in the way of C: the ones of Windows, and your own `.dll` files. C, C++ and Rust are tested; Go, Zig and C# can make such files too, but nobody has tried them with Fire yet. A service says what the library has, and that is all there is to do:
+Fire calls libraries that offer functions in the way of C: the ones of Windows and Linux, and your own `.dll` or `.so` files. C, C++ and Rust are tested; Go, Zig and C# can make such files too, but nobody has tried them with Fire yet. A service says what the library has, and that is all there is to do:
 
 ```
 service Kernel from "kernel32" {
@@ -156,6 +159,25 @@ Calls into the library of C (`bench/library.fire`), in nanoseconds for each, the
 | Texts (`strlen`) | 69 | 479 |
 | Structs (`div`) | 145 | 833 |
 | `qsort` that calls back, for one item | 2445 | 14830 |
+
+### Compared with Rust
+
+Rust is one of the fastest languages there is, and compiles for seconds before a program runs. Fire makes its machine code in a few milliseconds at the start. `bench/rust.fire` and `bench/rust.rs` do the same work; milliseconds on one Linux server with 4 cores, the middle of 9 runs in turns. Fire always notices numbers that get too large, and Rust only does with `overflow-checks`:
+
+| | Fire | Rust (`-O`) |
+|---|---|---|
+| Structs | 157 | 157 |
+| Float arithmetic | 105 | 104 |
+| Sorting | 93 | 90 |
+| List updates (sieve) | 109 | 99 |
+| Text and maps | 110 | 155 |
+| Lists with `map`, `filter`, `fold` | 82 | 52 |
+| Table of numbers (matrix) | 178 | 91 |
+| Function calls (`fib(38)`) | 257 | 99 |
+
+With `overflow-checks`, Rust needs 129 for the matrix and 152 for the calls. The rest stays nearly the same.
+
+So where the work is arithmetic, sorting or structs, Fire is about as fast. Rust is clearly ahead with many small function calls, chains of lists and tables of numbers. Fire is ahead with texts in maps, partly because Rust's standard map uses a slower hash that is safer against attacks.
 
 <details>
 <summary><b>Where the speed comes from</b></summary>
@@ -257,12 +279,12 @@ Your program answers one web request at a time, so `handle` never has to think a
 - **Editors:** no colors, hints or debugger in editors such as VS Code yet.
 - **Models:** they train on the processor. Large ones need graphics cards, which Fire can't use.
 - **Waiting for several things at once:** `parallel_map` shares calculations, but services such as `Http` do one thing at a time. Answers from AI models come in one piece.
-- **Other places:** only Windows has been tried. Pages are made on the server, not in the browser, because there is no WebAssembly yet. Phones can open the websites, but there are no phone apps.
+- **Other places:** Windows and Linux work, on processors by Intel and AMD. Macs and ARM processors haven't been tried. Pages are made on the server, not in the browser, because there is no WebAssembly yet. Phones can open the websites, but there are no phone apps.
 - **The language:** no limits of your own on type parameters, no namespaces for imports, no ownership checking.
 
 ## How it works
 
-`lexer.rs` → `parser.rs` → `check.rs` (types and services, with `exhaustive.rs` for `match`) → `jit.rs` (machine code, made in memory each time a program starts, with [Cranelift](https://cranelift.dev); `moves.rs` finds the last use of each variable, so that its value moves on instead of being copied) → `runtime.rs` (what that code calls for text, maps, services and errors), with the containers for structs and maps in `values.rs`, texts in `text.rs` and the allocator in `memory.rs`. Small functions that only use numbers become part of the code that calls them. `parallel.rs` gives every processor core the whole program for itself, so nothing is shared while they work. The built-in services and layers are declared in `prelude.fire`. JSON is in `json.rs`, bytes in `bytes.rs`, files, programs and connections in `system.rs`, the library `crypto` in `crypto.fire` and `crypto.rs`, the library `learn` in `learn.fire` and `matrix.rs`, the library `database` in `lib/database.fire` and `database.rs`, the libraries for everyday work in `lib/`, libraries in other languages in `check/library.rs` (their declarations), `dll.rs` (finding and loading), `foreign.rs` (calls there and back) and `crash.rs`, the web client and server in `web.rs`, app windows in `window.rs`, pages and apps in `ui/` (most of it is Fire), apps made by `fire build` in `files.rs`, the connection for AI apps in `mcp.rs`, and the guide by topic in `guide.rs`.
+`lexer.rs` → `parser.rs` → `check.rs` (types and services, with `exhaustive.rs` for `match`) → `jit.rs` (machine code, made in memory each time a program starts, with [Cranelift](https://cranelift.dev); `moves.rs` finds the last use of each variable, so that its value moves on instead of being copied) → `runtime.rs` (what that code calls for text, maps, services and errors), with the containers for structs and maps in `values.rs`, texts in `text.rs` and the allocator in `memory.rs`. Small functions that only use numbers become part of the code that calls them. `parallel.rs` gives every processor core the whole program for itself, so nothing is shared while they work. The built-in services and layers are declared in `prelude.fire`. JSON is in `json.rs`, bytes in `bytes.rs`, files, programs and connections in `system.rs`, the library `crypto` in `crypto.fire` and `crypto.rs`, the library `learn` in `learn.fire` and `matrix.rs`, the library `database` in `lib/database.fire` and `database.rs`, the libraries for everyday work in `lib/`, libraries in other languages in `check/library.rs` (their declarations), `dll.rs` (finding and loading, with `elf.rs` for what is inside the files of Linux), `foreign.rs` (calls there and back) and `crash.rs`, the web client and server in `web.rs`, app windows in `window.rs`, pages and apps in `ui/` (most of it is Fire), apps made by `fire build` in `files.rs`, the connection for AI apps in `mcp.rs`, and the guide by topic in `guide.rs`.
 
 `cargo test` runs everything.
 
@@ -272,7 +294,7 @@ Your program answers one web request at a time, so `handle` never has to think a
 
 [MIT](LICENSE): you may use, change, share and sell Fire, as long as the copyright note stays with it.
 
-`fire.exe` also contains packages by other people, all under licenses that allow this. [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) names them and has their notices, and `fire licenses` shows it. After a change of the packages, `fire run tools/notices.fire` writes it again.
+Fire also contains packages by other people, all under licenses that allow this. [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) names them and has their notices, and `fire licenses` shows it. After a change of the packages, `fire run tools/notices.fire` writes it again.
 
 <p align="center">
   <img src="assets/logo.svg" width="56" alt="The Fire logo, a flame">

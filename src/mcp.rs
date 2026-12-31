@@ -24,7 +24,10 @@ const INSTRUCTIONS: &str = "Fire is a small, fast programming language. Call fir
 
 const MAX_JOBS: usize = 8;
 const MAX_OUTPUT: usize = 100_000;
+#[cfg(any(windows, target_os = "linux"))]
 const MAX_MEMORY: usize = 1 << 30;
+/// Rust says this when there is no memory left.
+const NO_MEMORY: &str = "memory allocation of";
 const TIME_LIMIT: i64 = 10;
 /// How a job ends when it was stopped at its time limit.
 const TOO_SLOW: u8 = 3;
@@ -323,7 +326,7 @@ fn finish(job: &Mutex<Child>) -> (String, bool) {
     // Both pipes are closed, so it has ended.
     let status = job.lock().expect("no panics").wait();
     let ok = status.is_ok_and(|s| s.success());
-    let no_memory = err.contains("memory allocation of");
+    let no_memory = err.contains(NO_MEMORY);
     if !err.is_empty() && !no_memory {
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
@@ -389,6 +392,20 @@ pub fn job() -> ExitCode {
 
 /// Makes this process fail when it asks for too much memory, instead of slowing down the computer.
 fn limit_memory() {
+    // The limits of Linux count memory that is only reserved, such as the large stacks here. So
+    // this looks at what is really used, often enough that not much more can come together.
+    #[cfg(target_os = "linux")]
+    std::thread::spawn(|| {
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(1) as usize;
+        let used = || std::fs::read_to_string("/proc/self/statm").ok()?.split(' ').nth(1)?.parse::<usize>().ok();
+        while used().is_some_and(|pages| pages * page <= MAX_MEMORY) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if used().is_some() {
+            eprintln!("{NO_MEMORY} more than 1 GB failed");
+            std::process::exit(TOO_SLOW.into());
+        }
+    });
     #[cfg(windows)]
     {
         use std::ffi::c_void;

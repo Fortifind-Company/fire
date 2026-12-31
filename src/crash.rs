@@ -4,10 +4,14 @@
 //! know the frames of machine code that was made in memory. `Table` tells it. If nothing inside
 //! the library handles the crash, the search comes to the machine code that called it, and that
 //! reports it.
+//!
+//! Linux sends a signal instead, which needs none of that.
 
 use cranelift_codegen::Context;
 use cranelift_jit::JITModule;
-use cranelift_module::{FuncId, Module};
+use cranelift_module::FuncId;
+#[cfg(all(windows, target_arch = "x86_64"))]
+use cranelift_module::Module;
 
 /// What Windows needs to know about functions that were made in memory.
 #[derive(Default)]
@@ -101,16 +105,73 @@ impl Table {
     }
 }
 
-#[cfg(windows)]
-mod handler {
+/// Shows which function crashed.
+#[cfg(any(windows, target_os = "linux"))]
+mod report {
     use crate::diag::{Diag, Sources};
     use crate::foreign::{flush_running, CALLING};
     use crate::ir::{Kind, Program};
     use std::sync::atomic::{AtomicPtr, Ordering};
-    use std::sync::Once;
 
     static PROGRAM: AtomicPtr<Program> = AtomicPtr::new(std::ptr::null_mut());
     static SOURCES: AtomicPtr<Sources> = AtomicPtr::new(std::ptr::null_mut());
+
+    pub const STACK: &str = "it used up the stack";
+    pub const STACK_HELP: &str = "look for a function in it that calls itself without an end, or for very large variables";
+    pub const EXCEPTION_HELP: &str = "catch it inside the library and return a number instead";
+
+    pub fn remember(p: &Program, sources: &Sources) {
+        PROGRAM.store((&raw const *p).cast_mut(), Ordering::Relaxed);
+        SOURCES.store((&raw const *sources).cast_mut(), Ordering::Relaxed);
+    }
+
+    /// What a library did wrong with an address.
+    pub fn access(did: &str, address: usize) -> String {
+        let place = match address {
+            0 => "at NULL".to_string(),
+            a if a < 0x1_0000 => format!("right after NULL (at {a}), like a field of a struct that isn't there"),
+            usize::MAX => "at an impossible address".to_string(),
+            a => format!("at {a:#x}, which isn't its own"),
+        };
+        format!("it tried to {did} memory {place}")
+    }
+
+    /// Whether a library was running, which is then named in an error. After that the program must end.
+    pub unsafe fn tell(why: &str, help: Option<&str>) -> bool {
+        let node = CALLING.load(Ordering::Relaxed);
+        let (Some(node), Some(p), Some(sources)) =
+            (node.as_ref(), PROGRAM.load(Ordering::Relaxed).as_ref(), SOURCES.load(Ordering::Relaxed).as_ref())
+        else {
+            return false;
+        };
+        let Kind::CallService(service, method, _) = &node.kind else { return false };
+        let library = &p.libraries[service];
+        let f = &library.functions[*method];
+        let help = help.map_or_else(
+            || {
+                format!(
+                    "compare `{}` at {} with the documentation: how many parameters there are, their order and sizes, and what must not be NULL",
+                    f.name,
+                    sources.location(f.span)
+                )
+            },
+            str::to_string,
+        );
+        flush_running();
+        let msg = format!("`{}` of the library `{}` crashed: {why}", f.name, library.name);
+        let text = sources.render(&Diag::new(node.span, msg).help(help));
+        eprint!("{text}");
+        crate::window::show_error(&text);
+        true
+    }
+}
+
+#[cfg(windows)]
+mod handler {
+    use super::report::{self, EXCEPTION_HELP, STACK, STACK_HELP};
+    use crate::diag::Sources;
+    use crate::ir::Program;
+    use std::sync::Once;
 
     #[repr(C)]
     pub struct Record {
@@ -137,8 +198,7 @@ mod handler {
 
     /// Both must stay as long as the program runs.
     pub fn watch(p: &Program, sources: &Sources) {
-        PROGRAM.store((&raw const *p).cast_mut(), Ordering::Relaxed);
-        SOURCES.store((&raw const *sources).cast_mut(), Ordering::Relaxed);
+        report::remember(p, sources);
         static ONCE: Once = Once::new();
         ONCE.call_once(|| unsafe {
             SetUnhandledExceptionFilter(nothing_else);
@@ -180,15 +240,7 @@ mod handler {
     /// Ends the program with an error if a library was running.
     unsafe fn report(record: &Record) {
         const THIS_PROCESS: isize = -1;
-        let node = CALLING.load(Ordering::Relaxed);
-        let (Some(node), Some(p), Some(sources)) =
-            (node.as_ref(), PROGRAM.load(Ordering::Relaxed).as_ref(), SOURCES.load(Ordering::Relaxed).as_ref())
-        else {
-            return;
-        };
-        let Kind::CallService(service, method, _) = &node.kind else { return };
-        let library = &p.libraries[service];
-        let f = &library.functions[*method];
+        const EXCEPTION: u32 = 0xE06D_7363;
         let why = match record.code {
             0xC000_0005 => {
                 let did = match record.more[0] {
@@ -196,41 +248,141 @@ mod handler {
                     1 => "write",
                     _ => "run",
                 };
-                let place = match record.more[1] {
-                    0 => "at NULL".to_string(),
-                    a if a < 0x1_0000 => format!("right after NULL (at {a}), like a field of a struct that isn't there"),
-                    a if a == usize::MAX => "at an impossible address".to_string(),
-                    a => format!("at {a:#x}, which isn't its own"),
-                };
-                format!("it tried to {did} memory {place}")
+                report::access(did, record.more[1])
             }
             0xC000_0094 => "it divided by zero".to_string(),
             0xC000_001D => "it ran something that isn't code".to_string(),
-            STACK_OVERFLOW => "it used up the stack".to_string(),
-            0xE06D_7363 => "it threw an exception of C++ that nothing caught".to_string(),
+            STACK_OVERFLOW => STACK.to_string(),
+            EXCEPTION => "it threw an exception of C++ that nothing caught".to_string(),
             code => format!("Windows gave the code {code:#x}"),
         };
         let help = match record.code {
-            0xE06D_7363 => "catch it inside the library and return a number instead".to_string(),
-            STACK_OVERFLOW => "look for a function in it that calls itself without an end, or for very large variables".to_string(),
-            _ => format!(
-                "compare `{}` at {} with the documentation: how many parameters there are, their order and sizes, and what must not be NULL",
-                f.name,
-                sources.location(f.span)
-            ),
+            EXCEPTION => Some(EXCEPTION_HELP),
+            STACK_OVERFLOW => Some(STACK_HELP),
+            _ => None,
         };
-        flush_running();
-        let msg = format!("`{}` of the library `{}` crashed: {why}", f.name, library.name);
-        let text = sources.render(&Diag::new(node.span, msg).help(help));
-        eprint!("{text}");
-        crate::window::show_error(&text);
-        // Nothing else may run now, because the memory of the program can be damaged.
-        TerminateProcess(THIS_PROCESS, 1);
+        if report::tell(&why, help) {
+            // Nothing else may run now, because the memory of the program can be damaged.
+            TerminateProcess(THIS_PROCESS, 1);
+        }
     }
 }
 
-#[cfg(windows)]
+#[cfg(target_os = "linux")]
+mod handler {
+    use super::report::{self, EXCEPTION_HELP, STACK, STACK_HELP};
+    use crate::diag::Sources;
+    use crate::ir::Program;
+    use libc::{c_int, c_void, siginfo_t, SIGABRT, SIGBUS, SIGFPE, SIGILL, SIGSEGV};
+    use std::mem::zeroed;
+    use std::ptr::null_mut;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Once, OnceLock};
+
+    const SIGNALS: [c_int; 5] = [SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT];
+    /// What handled them before. Rust does something for its own threads.
+    static BEFORE: OnceLock<[libc::sigaction; 5]> = OnceLock::new();
+    /// Where the stack of the program ends.
+    static STACK_END: AtomicUsize = AtomicUsize::new(0);
+
+    /// Both must stay as long as the program runs.
+    pub fn watch(p: &Program, sources: &Sources) {
+        report::remember(p, sources);
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| unsafe {
+            // The report needs a stack of its own, because the normal one can be full.
+            const ROOM: usize = 1 << 18;
+            let room = Vec::leak(vec![0u8; ROOM]);
+            libc::sigaltstack(&libc::stack_t { ss_sp: room.as_mut_ptr().cast(), ss_flags: 0, ss_size: ROOM }, null_mut());
+            let mut about: libc::pthread_attr_t = zeroed();
+            if libc::pthread_getattr_np(libc::pthread_self(), &mut about) == 0 {
+                let (mut end, mut size) = (null_mut(), 0);
+                libc::pthread_attr_getstack(&about, &mut end, &mut size);
+                libc::pthread_attr_destroy(&mut about);
+                STACK_END.store(end as usize, Ordering::Relaxed);
+            }
+            let mut own: libc::sigaction = zeroed();
+            own.sa_sigaction = crashed as extern "C" fn(c_int, *mut siginfo_t, *mut c_void) as usize;
+            own.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
+            let before = SIGNALS.map(|s| {
+                let mut before = zeroed();
+                libc::sigaction(s, null_mut(), &mut before);
+                before
+            });
+            let _ = BEFORE.set(before);
+            for s in SIGNALS {
+                libc::sigaction(s, &own, null_mut());
+            }
+        });
+    }
+
+    extern "C" fn crashed(signal: c_int, info: *mut siginfo_t, registers: *mut c_void) {
+        unsafe {
+            let (why, help) = reason(signal, &*info, registers);
+            if report::tell(&why, help) {
+                // Nothing else may run now, because the memory of the program can be damaged.
+                libc::_exit(1);
+            }
+            // It wasn't in a library. The same happens again after this, and then the other one gets it.
+            if let (Some(before), Some(i)) = (BEFORE.get(), SIGNALS.iter().position(|s| *s == signal)) {
+                libc::sigaction(signal, &before[i], null_mut());
+                let was_sent = (*info).si_code <= 0;
+                if was_sent && signal != SIGABRT {
+                    libc::raise(signal);
+                }
+            }
+        }
+    }
+
+    unsafe fn reason(signal: c_int, info: &siginfo_t, registers: *mut c_void) -> (String, Option<&'static str>) {
+        const DIVIDED: c_int = 1;
+        // The processor doesn't say which address it was when no program can have it.
+        const NO_ADDRESS: c_int = 0x80;
+        const PAST_FILE: c_int = 2;
+        let address = info.si_addr() as usize;
+        let why = match signal {
+            SIGSEGV if info.si_code == NO_ADDRESS => report::access("use", usize::MAX),
+            SIGBUS if info.si_code == PAST_FILE => "it used a file in memory after its end".to_string(),
+            SIGSEGV | SIGBUS => {
+                let end = STACK_END.load(Ordering::Relaxed);
+                const NEAR: usize = 1 << 24;
+                if (end.saturating_sub(NEAR)..end.saturating_add(4096)).contains(&address) {
+                    return (STACK.to_string(), Some(STACK_HELP));
+                }
+                report::access(did(address, registers), address)
+            }
+            SIGFPE if info.si_code == DIVIDED => "it divided by zero".to_string(),
+            SIGFPE => "it calculated something impossible".to_string(),
+            SIGILL => "it ran something that isn't code, or code for a newer processor".to_string(),
+            _ => {
+                let why = "it gave up, for example because nothing caught an exception of C++ or a panic of Rust";
+                return (why.to_string(), Some(EXCEPTION_HELP));
+            }
+        };
+        (why, None)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    unsafe fn did(address: usize, registers: *mut c_void) -> &'static str {
+        const WROTE: i64 = 2;
+        let all = &(*registers.cast::<libc::ucontext_t>()).uc_mcontext.gregs;
+        if all[libc::REG_RIP as usize] as usize == address {
+            "run"
+        } else if all[libc::REG_ERR as usize] & WROTE != 0 {
+            "write"
+        } else {
+            "read"
+        }
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    unsafe fn did(_: usize, _: *mut c_void) -> &'static str {
+        "use"
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
 pub use handler::watch;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn watch(_: &crate::ir::Program, _: &crate::diag::Sources) {}
