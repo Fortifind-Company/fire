@@ -267,6 +267,10 @@ Your program answers one web request at a time, so `handle` never has to think a
 
 `fire run website/main.fire` shows the website on this computer, and `fire run website/main.fire build <folder>` writes its files. The branch `gh-pages` holds the files that are online.
 
+## License
+
+[MIT](LICENSE): you may use, change, share and sell Fire, as long as the copyright note stays with it.
+
 <p align="center">
   <img src="assets/logo.svg" width="56" alt="The Fire logo, a flame">
 </p>
