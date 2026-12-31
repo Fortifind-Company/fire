@@ -94,7 +94,7 @@ On Windows, linking fails if this folder's full path is very long. Point the bui
 | **The website of Fire** | [fortifind-company.github.io/fire](https://fortifind-company.github.io/fire/) is written in Fire, and Fire calculates the flames. The code is in [`website`](website) |
 | **All of it on one page** | [Campfire](Campfire/new%20test/main.fire), a live website with a zoomable fractal, a race against JavaScript, the weather and saved messages. Double-click `Campfire/new test/start.cmd` |
 
-`fire build <file>` makes one `.exe` with everything in it. The text of the program is inside and can be read, so keep no secrets in it.
+`fire build <file>` makes one `.exe` with everything in it. The text of the program is inside and can be read, so keep no secrets in it. When you share the `.exe`, put [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) next to it.
 
 ## Libraries
 
@@ -270,6 +270,8 @@ Your program answers one web request at a time, so `handle` never has to think a
 ## License
 
 [MIT](LICENSE): you may use, change, share and sell Fire, as long as the copyright note stays with it.
+
+`fire.exe` also contains packages by other people, all under licenses that allow this. [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) names them and has their notices. After a change of the packages, `fire run tools/notices.fire` writes it again.
 
 <p align="center">
   <img src="assets/logo.svg" width="56" alt="The Fire logo, a flame">

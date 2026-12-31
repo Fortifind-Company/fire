@@ -736,6 +736,34 @@ fn website() {
     }
 }
 
+/// The notices are for the packages that are really built in. If this fails: `fire run tools/notices.fire`.
+#[test]
+fn notices() {
+    let o = fire(&["test", "tools/notices.fire"], "");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
+
+    let read = |name: &str| std::fs::read_to_string(name).unwrap().replace("\r\n", "\n");
+    let (text, lock, cargo) = (read("THIRD-PARTY-NOTICES.txt"), read("Cargo.lock"), read("Cargo.toml"));
+    let locked: Vec<(&str, &str)> = (lock.split("[[package]]").skip(1))
+        .map(|p| {
+            let field = |name: &str| p.split(&format!("\n{name} = \"")).nth(1).unwrap().split('"').next().unwrap();
+            (field("name"), field("version"))
+        })
+        .collect();
+    // Those of Rust's own library aren't in Cargo.lock.
+    let listed: Vec<&str> = (text.lines().filter(|l| l.starts_with("- ") && !l.contains("Rust's library") && !l.contains("public domain")))
+        .map(|l| l[2..].split(" (").next().unwrap())
+        .collect();
+    assert!(listed.len() > 100, "{listed:?}");
+    for package in &listed {
+        assert!(locked.iter().any(|(name, version)| *package == format!("{name} {version}")), "{package} isn't in Cargo.lock");
+    }
+    for line in cargo.split("[dependencies]\n").nth(1).unwrap().lines().filter(|l| l.contains(" = ")) {
+        let name = line.split(" = ").next().unwrap();
+        assert!(listed.iter().any(|p| p.split(' ').next() == Some(name)), "{name} is missing");
+    }
+}
+
 #[test]
 fn guide_programs() {
     let guide = String::from_utf8(fire(&["guide", "all"], "").stdout).unwrap();
