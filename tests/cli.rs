@@ -684,6 +684,58 @@ fn math() {
 }
 
 /// The guide is what AI models learn from, so all of its programs must work.
+/// What the website says is true: its programs work, and print what it shows.
+#[test]
+fn website() {
+    let read = |name: &str| std::fs::read_to_string(format!("website/{name}")).unwrap().replace("\r\n", "\n");
+    let run = |args: &[&str]| {
+        let o = fire(args, "Ada\n");
+        let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+        (o.status.success(), text.replace("\r\n", "\n"))
+    };
+    for name in ["main", "blaze", "colors", "samples/needs"] {
+        let (ok, text) = run(&["test", &format!("website/{name}.fire")]);
+        assert!(ok && !text.contains("0 passed"), "{name}: {text}");
+    }
+    for name in ["web", "windows", "hello", "database", "learn"] {
+        let (ok, text) = run(&["check", &format!("website/samples/{name}.fire")]);
+        assert!(ok, "{name}: {text}");
+    }
+    for name in ["database", "learn"] {
+        assert_eq!(run(&["run", &format!("website/samples/{name}.fire")]), (true, read(&format!("samples/{name}.txt"))));
+    }
+    // The error, but for the folder in it.
+    let (ok, text) = run(&["check", "website/samples/forgot.fire"]);
+    assert!(!ok);
+    assert_eq!(text.replace("website/samples/", ""), read("samples/forgot.txt"));
+
+    // The times are the ones in the README: Fire, Python, Node.
+    let readme = std::fs::read_to_string("README.md").unwrap();
+    let times: Vec<Vec<u32>> = (readme.lines().filter(|l| l.starts_with("| ") && l.matches('|').count() == 5))
+        .map(|l| l.split('|').filter_map(|c| c.trim().parse().ok()).collect::<Vec<u32>>())
+        .filter(|t| t.len() == 3)
+        .collect();
+    assert_eq!(times.len(), 6);
+    for t in times {
+        let want = format!("fire: {}, node: {}, python: {} }}", t[0], t[2], t[1]);
+        assert!(read("main.fire").contains(&want), "{want}");
+    }
+
+    let folder = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("website");
+    let (ok, text) = run(&["run", "website/main.fire", "build", folder.to_str().unwrap()]);
+    assert!(ok, "{text}");
+    let page = std::fs::read_to_string(folder.join("index.html")).unwrap();
+    assert!(page.contains(&format!("Download Fire {}", env!("CARGO_PKG_VERSION"))));
+    assert!(folder.join("blaze.png").exists() && folder.join("coffee.png").exists());
+    // Every library that it names is there, and none is missing.
+    let names: Vec<&str> = page.split("<dt>").skip(1).map(|p| p.split('<').next().unwrap()).filter(|n| !["Fire", "Node", "Python"].contains(n)).collect();
+    assert_eq!(names.len(), 13, "{names:?}");
+    for name in names {
+        let (ok, _, err) = on("check", &format!("import \"{name}\"\nfn main() {{ }}"));
+        assert!(ok, "{name}: {err}");
+    }
+}
+
 #[test]
 fn guide_programs() {
     let guide = String::from_utf8(fire(&["guide", "all"], "").stdout).unwrap();

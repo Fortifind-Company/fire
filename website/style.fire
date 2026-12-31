@@ -1,0 +1,103 @@
+// What the website adds to the look of `import "ui"`.
+
+import "ui"
+import "blaze.fire"
+
+fn ash() -> str { "#dfe3e4" }
+fn coal() -> str { "#1b1513" }
+
+fn look() -> Theme {
+    Theme {
+        ..theme(.Dusk), ground: ash(), raised: "#eef1f1", ink: "#211916", soft: "#57504d", accent: "#c4330c", round: 3
+    }
+}
+
+// Each point of the fire is a square with sides of this many pixels.
+private fn point() -> int { 5 }
+
+fn styles() -> str {
+    let wide = blaze_width() * point()
+    let high = blaze_height() * point()
+    let all = high * blaze_pictures()
+    "
+    h1, h2, h3, .brand, .number { font-stretch: condensed; }
+    h1 { max-width: 13ch; line-height: .94; }
+    h2 { max-width: 26ch; }
+    main > .start + .coal { margin-block-start: -1.4rem; }
+    .brand { gap: .5rem; font-size: 1.45rem; }
+    .brand svg { width: 1.7rem; height: 1.7rem; }
+    .top { background: color-mix(in oklab, var(--ground) 90%, transparent); }
+    main { padding-block: 0; }
+
+    /* The start: words above, fire below, and the fire burns down into the next part. */
+    .start { grid-column: full; position: relative; overflow: clip; display: grid; min-height: min(100svh - 3.4rem, 58rem); padding: clamp(1rem, 5vh, 4rem) var(--edge) calc(${high}px - 2rem); }
+    .start .hero { position: relative; z-index: 1; min-height: 0; justify-content: flex-start; padding: 0; width: min(var(--wide), 100%); margin-inline: auto; }
+    .start .lead { color: var(--ink); max-width: 44ch; }
+    .blaze { position: absolute; inset: auto 0 0; height: ${high}px; background: url(blaze.png) 0 0 / ${wide}px ${all}px repeat-x; image-rendering: pixelated; }
+    .moves .blaze { animation: burn 1.7s steps(${blaze_pictures()}) infinite; }
+    .moves:has(#pause:checked) .blaze { animation-play-state: paused; }
+    @keyframes burn { to { background-position-y: -${all}px; } }
+    .pause { position: absolute; z-index: 2; right: var(--edge); bottom: 1rem; min-height: 44px; padding: .3rem 1rem; display: none; align-items: center; gap: .6rem; background: ${coal()}; color: #f3ece6; border-radius: var(--round); cursor: pointer; font-size: .95rem; }
+    .moves .pause { display: flex; }
+    .pause input { width: 1.1rem; height: 1.1rem; margin: 0; accent-color: #ff8d3a; }
+
+    /* Coal */
+    .coal { grid-column: full; background: ${coal()}; --ink: #f3ece6; --soft: #bdb0a7; --accent: #ff8d3a; --on: ${coal()}; --raised: #2a221e; --line: rgb(243 236 230 / .16); --wash: rgb(243 236 230 / .07); color: var(--ink); padding: clamp(3rem, 8vw, 6.5rem) max(var(--edge), (100% - var(--wide)) / 2); margin: 0; }
+    .coal > h2 + * { margin-block-start: 1.6rem; }
+    .coal .split { align-items: start; margin-block-start: 2.2rem; }
+    main > .coal ~ .part:last-child { margin-block-end: clamp(4rem, 9vw, 8rem); }
+
+    /* Code */
+    .code, .said { font-variant-ligatures: none; font-size: .9rem; line-height: 1.6; background: ${coal()}; color: #f3ece6; margin: 0; }
+    .code { --accent: #ff8d3a; }
+    .coal .code { background: #2a221e; }
+    .key { color: #ff9b52; } .type { color: #ffd27a; } .words { color: #a9d6b8; } .number { font: inherit; letter-spacing: 0; color: #a9d6b8; } .note { color: #a89a91; }
+    .said { white-space: pre-wrap; overflow-wrap: anywhere; background: none; padding: 1rem 0 0 1.3rem; border-left: 3px solid var(--accent); border-radius: 0; padding: .1rem 0 .1rem 1.1rem; }
+    .label { font-weight: 600; }
+    .label + .said { margin-block-start: .7rem !important; }
+
+    /* One of several programs. The buttons are choices of a form, so this needs no script. */
+    .choices { display: flex; flex-wrap: wrap; gap: .5rem; margin-block-end: 1.4rem; border: 0; padding: 0; margin-inline: 0; }
+    .choices label { position: relative; min-height: 46px; display: inline-flex; align-items: center; padding: .4rem 1.1rem; font-weight: 600; background: var(--raised); border-radius: var(--round); cursor: pointer; }
+    .choices input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+    .choices label:has(:checked) { background: var(--ink); color: var(--ground); }
+    .choices label:has(:focus-visible) { outline: 3px solid var(--accent); outline-offset: 3px; }
+    .program { display: none; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: clamp(1.4rem, 3vw, 2.6rem); align-items: start; }
+    .program > * > * + * { margin-block-start: 1.1rem; }
+    .program .said { background: none; color: var(--ink); }
+    .program .image { border: 1px solid var(--line); }
+
+    /* Speed */
+    .race { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr)); gap: 2.2rem clamp(1.8rem, 5vw, 4rem); margin: 0; }
+    .race h3 { margin-block-end: .7rem; }
+    .lane { display: grid; grid-template-columns: 3.6rem 1fr 4.6rem; gap: .7rem; align-items: center; line-height: 1.75; font-variant-numeric: tabular-nums; }
+    .lane dt { color: var(--soft); } .lane dd { margin: 0; text-align: right; }
+    .lane i { display: block; height: .8rem; width: var(--part); min-width: 3px; background: #827e7b; border-radius: 0 4px 4px 0; transform-origin: left; }
+    .lane.ours dt, .lane.ours dd { color: var(--ink); font-weight: 700; } .lane.ours i { background: var(--accent); }
+
+    /* Libraries */
+    .shelf { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); column-gap: clamp(1.8rem, 5vw, 4rem); }
+    .part > .shelf { margin-block: 2.2rem 0; }
+    .shelf > div { display: grid; grid-template-columns: 8rem 1fr; gap: 1rem; align-items: baseline; padding: .85rem 0; border-top: 1px solid var(--line); }
+    .shelf dt { font: 700 1.15rem/1.4 var(--title-font); font-stretch: condensed; } .shelf dd { margin: 0; color: var(--soft); }
+
+    /* Long lines of code scroll by themselves and don't make the page wider. */
+    .steps { grid-template-columns: minmax(0, 1fr); margin: 0; }
+    .steps > li { grid-template-columns: 3.4rem minmax(0, 1fr); }
+    .steps + .row { margin-block-start: 1.8rem; }
+    .get li p + .code { margin-block-start: .7rem; }
+    .bottom { color: var(--ink); }
+
+    @media (max-width: 56rem) { .program { grid-template-columns: minmax(0, 1fr); } }
+    @media (max-width: 40rem) {
+        .start { padding-block-end: calc(${high * 3 / 5}px + 1rem); }
+        .blaze { height: ${high * 3 / 5}px; background-size: ${wide * 3 / 5}px ${all * 3 / 5}px; }
+        @keyframes burn { to { background-position-y: -${all * 3 / 5}px; } }
+        html { scroll-padding-top: 8.5rem; }
+        .code, .said { font-size: .82rem; }
+        .said { white-space: pre; overflow-x: auto; }
+        .shelf > div { grid-template-columns: 6.5rem 1fr; }
+        .steps > li { grid-template-columns: 2.4rem minmax(0, 1fr); }
+    }
+    "
+}

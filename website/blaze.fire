@@ -1,0 +1,113 @@
+// The fire at the top of the website. It is calculated here, picture by picture, and burns upwards from coal
+// into the color of the page. The last picture leads into the first one, so it can go around forever.
+
+fn blaze_width() -> int { 320 }
+fn blaze_height() -> int { 72 }
+fn blaze_pictures() -> int { 20 }
+
+// How often the heat moves up between two pictures.
+private fn steps_each() -> int { 2 }
+private fn hottest() -> int { 63 }
+// While it burns, heat is counted in smaller parts.
+private fn fine() -> int { 16 }
+
+// A number from 0 to `below - 1` that looks random, but is the same every time.
+private fn dice(x: int, y: int, t: int, below: int) -> int {
+    let mut n = x.wrap_mul(374761393) ^ y.wrap_mul(668265263) ^ t.wrap_mul(2147483647)
+    n = (n ^ (n >>> 13)).wrap_mul(1274126177)
+    ((n ^ (n >>> 16)) & 1048575) % below
+}
+
+// Where the flames are tall, from 0.0 to 1.0. It repeats at the edges and after the last picture.
+private fn tall(x: int, t: int) -> float {
+    let turn = 6.283185307179586
+    let across = x.to_float() / blaze_width().to_float() * turn
+    let time = t.to_float() / (blaze_pictures() * steps_each()).to_float() * turn
+    let wide = (across * 2.0 + time).sin() * 0.7 + (across * 5.0 - time + 1.3).sin()
+    let narrow = (across * 11.0 + time + 0.4).sin() + (across * 19.0 - time * 2.0 + 2.1).sin() * 0.9
+    ((wide + narrow) / 3.6 + 1.0) / 2.0
+}
+
+// All pictures below each other, as numbers from 0 (cold) to 63.
+fn burn() -> [int] {
+    let width = blaze_width()
+    let height = blaze_height()
+    let around = blaze_pictures() * steps_each()
+    let full = (hottest() + 1) * fine() - 1
+    let mut heat = range(0, width * height).map(i => if i >= width * (height - 1) { full } else { 0 })
+    let mut all: [int] = []
+    // After as many steps as there are rows, nothing is left of the start.
+    let first = (height / around + 1) * around
+    for step in 0..first + around {
+        let t = step % around
+        if step >= first && t % steps_each() == 0 { all += heat.map(h => h / fine()) }
+        let mut next = heat
+        for x in 0..width {
+            let short = 1.0 - tall(x, t)
+            let loss = 14.0 + short * short * 52.0
+            for y in 0..height - 1 {
+                // The heat comes from the three points below, a little to the left or to the right.
+                let below = (y + 1) * width
+                let middle = x + dice(x / 2, y, t, 3) - 1 + width
+                let from = (heat[below + (middle - 1) % width] + heat[below + middle % width] * 2 + heat[below + (middle + 1) % width]) / 4
+                // `y + t` stays the same for heat that rises, so some of it keeps its luck and becomes a tongue.
+                // Every column changes its luck at another time.
+                let start = dice(x / 4, 0, 4177, around)
+                let luck = dice(x / 4, (y + t + start) % around / 10, 977, 1000) + dice(x, y, t + 2777, 900)
+                let less = (loss * luck.to_float() / 950.0).to_int() + (if y < 14 { 40 } else { 0 })
+                next[y * width + x] = [from - less, 0].max() ?? 0
+            }
+        }
+        heat = next
+    }
+    all
+}
+
+private fn part(color: str, at: int) -> float { (color.slice(at, at + 2).from_hex() ?? new_bytes(1))[0].to_float() }
+
+// A color between two others, such as "#ff8a3d".
+fn between(a: str, b: str, how_far: float) -> str {
+    let mix = [1, 3, 5].map(at => (part(a, at) + (part(b, at) - part(a, at)) * how_far).round().to_int())
+    "#${mix.to_bytes().hex()}"
+}
+
+// 64 colors, from the one of the page to the one of the coal.
+fn fire_colors(page: str, coal: str) -> [str] {
+    let stops = [page, "#f9dc94", "#ffc043", "#ff9420", "#f7601a", "#dc3a0e", "#a82109", "#5a150b", coal]
+    range(0, hottest() + 1).map(i => {
+        let at = i.to_float() / hottest().to_float() * (stops.len() - 1).to_float()
+        let low = [at.to_int(), stops.len() - 2].min() ?? 0
+        between(stops[low], stops[low + 1], at - low.to_float())
+    })
+}
+
+fn blaze_picture(page: str, coal: str) -> Picture {
+    Picture { width: blaze_width(), colors: fire_colors(page, coal), points: burn() }
+}
+
+test "the last picture leads into the first" {
+    let turn = blaze_pictures() * steps_each()
+    assert (tall(5, 0) - tall(5, turn)).abs() < 0.000001
+    assert (tall(0, 3) - tall(blaze_width(), 3)).abs() < 0.000001
+}
+
+test "burns from coal into the page" {
+    let points = burn()
+    let width = blaze_width()
+    let size = width * blaze_height()
+    assert points.len() == size * blaze_pictures()
+    for picture in 0..blaze_pictures() {
+        let top = points.slice(picture * size, picture * size + width)
+        let bottom = points.slice((picture + 1) * size - width, (picture + 1) * size)
+        assert top.all(p => p == 0)
+        assert bottom.all(p => p == hottest())
+    }
+}
+
+test "mixes colors" {
+    assert between("#000000", "#ffffff", 0.5) == "#808080"
+    let colors = fire_colors("#dfe3e4", "#1b1513")
+    assert colors.len() == 64
+    assert colors[0] == "#dfe3e4"
+    assert colors[63] == "#1b1513"
+}

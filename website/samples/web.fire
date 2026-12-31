@@ -1,0 +1,28 @@
+import "ui"
+
+struct State { cups: int }
+enum Msg { Pour, Empty }
+
+fn update(state: State, msg: Msg) -> State {
+    match msg {
+        .Pour => State { cups: state.cups + 1 }
+        .Empty => State { cups: 0 }
+    }
+}
+
+fn view(state: State) -> Page {
+    page("Coffee", theme(.Meadow), [
+        hero("${state.cups} cups today", "The kettle is still warm.", [
+            button("Pour one", Msg.Pour).primary(),
+            button("Start again", Msg.Empty)
+        ])
+    ])
+}
+
+fn main() needs { Server, Random } {
+    let coffee = app(State { cups: 3 }, update, view)
+    match Server.listen("localhost:8080", coffee) {
+        .Ok(_) => {}
+        .Err(why) => print(why)
+    }
+}

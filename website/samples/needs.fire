@@ -1,0 +1,11 @@
+fn page_size() -> int needs { Fs } {
+    let text = Fs.read_text("page_size.txt") ?? ""
+    parse_int(text) ?? 25
+}
+
+test "reads the size from a file" {
+    provide { MemFs } {
+        Fs.write_text("page_size.txt", "50")
+        assert page_size() == 50
+    }
+}

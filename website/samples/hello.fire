@@ -1,0 +1,5 @@
+fn main() needs { Console } {
+    Console.write("What's your name? ")
+    let name = Console.read_line() ?? "you"
+    print("Hello, ${name}!")
+}

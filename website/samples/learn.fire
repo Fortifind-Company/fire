@@ -1,0 +1,14 @@
+import "learn"
+
+fn main() needs { Random } {
+    // Is exactly one of the two numbers a 1?
+    let inputs = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]]
+    let answers = [[0.0], [1.0], [1.0], [0.0]]
+
+    // 2 numbers go in, 8 are in the middle, 1 comes out.
+    let net = network([2, 8, 1]).train(inputs, answers, 500, 0.05)
+
+    for i, out in net.predict(inputs) {
+        print("${inputs[i]} gives ${out[0].round().abs()}")
+    }
+}

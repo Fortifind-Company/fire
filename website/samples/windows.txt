@@ -1,0 +1,4 @@
+Screen:        1536 x 864
+Mouse buttons: 2
+Double click:  500 ms
+On for:        2970 minutes

@@ -1,0 +1,15 @@
+service User from "user32" {
+    fn GetSystemMetrics(what: i32) -> i32
+    fn GetDoubleClickTime() -> u32
+}
+
+service Kernel from "kernel32" {
+    fn GetTickCount64() -> u64
+}
+
+fn main() needs { User, Kernel } {
+    print("Screen:        ${User.GetSystemMetrics(0)} x ${User.GetSystemMetrics(1)}")
+    print("Mouse buttons: ${User.GetSystemMetrics(43)}")
+    print("Double click:  ${User.GetDoubleClickTime()} ms")
+    print("On for:        ${Kernel.GetTickCount64() / 60000} minutes")
+}

@@ -90,6 +90,7 @@ On Windows, linking fails if this folder's full path is very long. Point the bui
 | **Libraries of Python** | `fire run examples/python.fire`, with Python installed |
 | **Your own library in C or Rust** | [`examples/native`](examples/native) draws a fractal with one |
 | **Low-level work** | `fire run examples/sha256.fire`: bits and bytes, as fast as the same code in JavaScript |
+| **The website of Fire** | [`website`](website) is written in Fire, with a fire that Fire calculates. `fire run website/main.fire`, then open http://localhost:8080 |
 | **All of it on one page** | [Campfire](Campfire/new%20test/main.fire), a live website with a zoomable fractal, a race against JavaScript, the weather and saved messages. Double-click `Campfire/new test/start.cmd` |
 
 `fire build <file>` makes one `.exe` with everything in it. The text of the program is inside and can be read, so keep no secrets in it.

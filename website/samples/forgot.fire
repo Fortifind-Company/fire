@@ -1,0 +1,6 @@
+fn page_size() -> int {
+    let text = Fs.read_text("page_size.txt") ?? ""
+    parse_int(text) ?? 25
+}
+
+fn main() { print(page_size()) }

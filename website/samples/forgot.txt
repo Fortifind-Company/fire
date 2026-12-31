@@ -1,0 +1,6 @@
+error: this call needs the service `Fs`, which isn't available here
+ --> forgot.fire:2:16
+  |
+2 |     let text = Fs.read_text("page_size.txt") ?? ""
+  |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: add `needs { Fs }` to this function, or wrap this in `provide { MemFs } { ... }`

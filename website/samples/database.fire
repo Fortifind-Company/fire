@@ -1,0 +1,22 @@
+import "database"
+
+struct Book { title: str, year: int }
+
+fn shelf() -> Result<[Book], str> needs { Db } {
+    Db.run("create table books (title text not null, year integer not null)")?
+    insert("books", Book { title: "Dracula", year: 1897 })?
+    insert("books", Book { title: "Emma", year: 1815 })?
+    insert("books", Book { title: "Dubliners", year: 1914 })?
+
+    let before = 1900
+    find("select * from books where year < ${before} order by year")
+}
+
+fn main() {
+    provide { MemDb } {
+        match shelf() {
+            .Ok(books) => { for b in books { print("${b.year}  ${b.title}") } }
+            .Err(why) => print(why)
+        }
+    }
+}
