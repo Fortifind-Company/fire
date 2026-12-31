@@ -13,6 +13,7 @@
 
 use crate::ast::BinOp;
 use crate::diag::Diag;
+use crate::moves;
 use crate::runtime::{rt, Failure, Value, MAX_CALLS, MAX_FRAME};
 use crate::ir::*;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
@@ -26,7 +27,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{default_libcall_names, FuncId, Module};
 use crate::values::Fields;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 const FLAGS: MemFlagsData = MemFlagsData::trusted();
@@ -473,6 +474,8 @@ struct Gen<'a, 'p> {
     base: V,
     depth: V,
     slots: Vec<Slot>,
+    /// The places in `f` that take the value out of a variable.
+    moves: HashSet<*const Node>,
     /// Slots in this function's own frame. Temporaries come after them.
     frame: usize,
     /// Functions whose code is being put in the place of a call, and how much of that there is.
@@ -515,6 +518,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             vm: params[0],
             base: params[1],
             depth: params[2],
+            moves: moves::last_reads(f),
             frame: slots.len(),
             inline: vec![f],
             inline_size: 0,
@@ -1954,6 +1958,15 @@ impl<'a, 'p> Gen<'a, 'p> {
             Kind::Bool(b) => Val::Bool(self.b.ins().iconst(I8, *b as i64)),
             Kind::Unit => Val::Tag(UNIT),
             Kind::Str(_) | Kind::None => unreachable!("handled by `eval`"),
+            Kind::Load(Loc::Local(i)) if matches!(self.slots[*i], Slot::Memory) && self.moves.contains(&std::ptr::from_ref(n)) => {
+                let from = (*i as i64 * SIZE) as i32;
+                let pair = (self.load(self.base, from), self.load(self.base, from + PAYLOAD));
+                let unit = self.int(UNIT);
+                self.b.ins().store(FLAGS, unit, self.base, from);
+                self.put(self.base, self.offset(tmp), pair);
+                self.set_tmp(tmp + 1);
+                Val::Temp(tmp)
+            }
             Kind::Load(loc) => self.read(*loc),
             Kind::Some(x) => {
                 let v = self.eval(x);

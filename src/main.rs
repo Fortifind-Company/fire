@@ -16,6 +16,7 @@ mod lexer;
 mod matrix;
 mod mcp;
 mod memory;
+mod moves;
 mod parallel;
 mod parser;
 mod repl;
