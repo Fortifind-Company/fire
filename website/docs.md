@@ -286,4 +286,4 @@ jobs:
       - run: .\fire.exe test main.fire
 ```
 
-It always takes the newest Fire. To stay with one, write `releases/download/v0.7.1/fire.exe` in the address.
+It always takes the newest Fire. To stay with one, write `releases/download/v0.7.2/fire.exe` in the address.
