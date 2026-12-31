@@ -1,0 +1,298 @@
+// The library `collections`: sets, queues, groups, and ways through a network. Nothing here changes what
+// it gets; `q = q.add(x)` keeps the new one, and that is fast, also for large ones.
+
+// ---- sets: every item once ----
+
+struct Set<T> { has_item: [T: bool] }
+
+fn set<T: Ord>(items: [T]) -> Set<T> {
+    let mut found: [T: bool] = [:]
+    for x in items { found[x] = true }
+    Set { has_item: found }
+}
+
+fn has<T: Ord>(s: Set<T>, item: T) -> bool { s.has_item.has(item) }
+
+fn count<T: Ord>(s: Set<T>) -> int { s.has_item.len() }
+
+// In order.
+fn items<T: Ord>(s: Set<T>) -> [T] { s.has_item.keys() }
+
+fn with<T: Ord>(s: Set<T>, item: T) -> Set<T> {
+    let mut out = s
+    out.has_item[item] = true
+    out
+}
+
+fn without<T: Ord>(s: Set<T>, item: T) -> Set<T> {
+    let mut out = s
+    out.has_item.remove(item)
+    out
+}
+
+// What is in one of them or in both.
+fn union<T: Ord>(a: Set<T>, b: Set<T>) -> Set<T> {
+    let mut out = a
+    for x in b.has_item.keys() { out.has_item[x] = true }
+    out
+}
+
+// What is in both.
+fn shared<T: Ord>(a: Set<T>, b: Set<T>) -> Set<T> { set(a.items().filter(x => b.has(x))) }
+
+// What is in `a` but not in `b`.
+fn except<T: Ord>(a: Set<T>, b: Set<T>) -> Set<T> { set(a.items().filter(x => !b.has(x))) }
+
+fn is_part_of<T: Ord>(a: Set<T>, b: Set<T>) -> bool { a.items().all(x => b.has(x)) }
+
+// ---- queues: who comes first ----
+
+// `add` puts something at the end. `add_with(x, 2.0)` gives it a rank: lower ranks come first, `add`
+// has the rank 0, and what has the same rank comes in the order it was added.
+struct Queue<T> {
+    // A heap: each place comes before the places `2 * i + 1` and `2 * i + 2`.
+    waiting: [T]
+    ranks: [float]
+    order: [int]
+    added: int
+}
+
+fn queue<T>(items: [T]) -> Queue<T> {
+    let n = items.len()
+    Queue { waiting: items, ranks: range(0, n).map(i => 0.0), order: range(0, n), added: n }
+}
+
+fn add<T>(q: Queue<T>, item: T) -> Queue<T> { add_with(q, item, 0.0) }
+
+fn add_with<T>(q: Queue<T>, item: T, rank: float) -> Queue<T> {
+    let mut out = q
+    let mut at = out.waiting.len()
+    out.waiting.push(item)
+    out.ranks.push(rank)
+    out.order.push(out.added)
+    out.added += 1
+    // Moves up until the one above comes first. Those with the same rank are earlier.
+    while at > 0 && rank < out.ranks[(at - 1) / 2] {
+        let up = (at - 1) / 2
+        out.waiting[at] = out.waiting[up]
+        out.ranks[at] = out.ranks[up]
+        out.order[at] = out.order[up]
+        at = up
+    }
+    out.waiting[at] = item
+    out.ranks[at] = rank
+    out.order[at] = out.added - 1
+    out
+}
+
+fn left_in<T>(q: Queue<T>) -> int { q.waiting.len() }
+
+// The one whose turn it is. It stays in the queue; `q = q.rest()` takes it out.
+fn first<T>(q: Queue<T>) -> T? { if q.waiting.len() == 0 { none } else { some(q.waiting[0]) } }
+
+fn first_rank<T>(q: Queue<T>) -> float? { if q.ranks.len() == 0 { none } else { some(q.ranks[0]) } }
+
+// The queue without the first one.
+fn rest<T>(q: Queue<T>) -> Queue<T> {
+    let mut out = q
+    let last = out.waiting.pop()
+    let rank = out.ranks.pop() ?? 0.0
+    let order = out.order.pop() ?? 0
+    let n = out.waiting.len()
+    if n == 0 { return out }
+    // The last one goes to the front, and down until it comes before both below it.
+    let mut at = 0
+    let mut open = true
+    while open && 2 * at + 1 < n {
+        let mut down = 2 * at + 1
+        if down + 1 < n && (out.ranks[down + 1] < out.ranks[down] || out.ranks[down + 1] == out.ranks[down] && out.order[down + 1] < out.order[down]) { down += 1 }
+        if out.ranks[down] < rank || out.ranks[down] == rank && out.order[down] < order {
+            out.waiting[at] = out.waiting[down]
+            out.ranks[at] = out.ranks[down]
+            out.order[at] = out.order[down]
+            at = down
+        } else { open = false }
+    }
+    match last {
+        some(item) => out.waiting[at] = item
+        none => {}
+    }
+    out.ranks[at] = rank
+    out.order[at] = order
+    out
+}
+
+// ---- lists ----
+
+// Without what was there before, in the same order.
+fn unique<T: Ord>(items: [T]) -> [T] {
+    let mut seen: [T: bool] = [:]
+    let mut out: [T] = []
+    for x in items {
+        if !seen.has(x) {
+            seen[x] = true
+            out.push(x)
+        }
+    }
+    out
+}
+
+// How often each item is there: `counts(["a", "b", "a"])` is `["a": 2, "b": 1]`.
+fn counts<T: Ord>(items: [T]) -> [T: int] {
+    let mut out: [T: int] = [:]
+    for x in items { out[x] = (out.get(x) ?? 0) + 1 }
+    out
+}
+
+// The most frequent items first, at most `limit` of them.
+fn most_common<T: Ord>(items: [T], limit: int) -> [T] {
+    let all = counts(items)
+    let sorted = all.keys().sort_by(x => -all[x])
+    sorted.slice(0, if limit < sorted.len() { limit } else { sorted.len() })
+}
+
+// The items by what `key` says about them: `group_by(words, w => w.len())`.
+fn group_by<T, K: Ord>(items: [T], key: fn(T) -> K) -> [K: [T]] {
+    let mut out: [K: [T]] = [:]
+    for x in items {
+        let k = key(x)
+        if !out.has(k) { out[k] = [] }
+        out[k].push(x)
+    }
+    out
+}
+
+// The first `n` items, or all of them if there are fewer.
+fn take<T>(items: [T], n: int) -> [T] {
+    if n <= 0 { return [] }
+    items.slice(0, if n < items.len() { n } else { items.len() })
+}
+
+// All but the first `n` items.
+fn skip<T>(items: [T], n: int) -> [T] {
+    if n >= items.len() { return [] }
+    items.slice(if n > 0 { n } else { 0 }, items.len())
+}
+
+// Parts with `count` items each. The last one can be shorter.
+fn chunks<T>(items: [T], count: int) -> [[T]] {
+    if count < 1 { panic("chunks: ${count} is below one") }
+    let mut out: [[T]] = []
+    let mut at = 0
+    while at < items.len() {
+        let end = if at + count < items.len() { at + count } else { items.len() }
+        out.push(items.slice(at, end))
+        at = end
+    }
+    out
+}
+
+// One list out of many.
+fn joined_lists<T>(lists: [[T]]) -> [T] {
+    let mut out: [T] = []
+    for xs in lists { for x in xs { out.push(x) } }
+    out
+}
+
+// What `f` makes of the first items of both, then of the second ones, and so on, until one list ends.
+fn both_with<A, B, C>(a: [A], b: [B], f: fn(A, B) -> C) -> [C] {
+    range(0, if a.len() < b.len() { a.len() } else { b.len() }).map(i => f(a[i], b[i]))
+}
+
+fn position_of<T: Ord>(items: [T], item: T) -> int? {
+    for i, x in items { if x == item { return some(i) } }
+    none
+}
+
+// The place of an item in a sorted list, or where it would go. It looks at few items, also in a long list.
+fn sorted_place<T: Ord>(sorted: [T], item: T) -> int {
+    let mut low = 0
+    let mut high = sorted.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if sorted[middle] < item { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+fn shuffled<T>(items: [T]) -> [T] needs { Random } {
+    let mut out = items
+    for i in 1..out.len() {
+        let k = Random.int(0, i)
+        let x = out[i]
+        out[i] = out[k]
+        out[k] = x
+    }
+    out
+}
+
+fn pick_one<T>(items: [T]) -> T? needs { Random } {
+    if items.len() == 0 { none } else { some(items[Random.int(0, items.len() - 1)]) }
+}
+
+// ---- networks ----
+
+struct Way<T> { stops: [T], length: float }
+
+// The shortest way in a network such as `["home": ["shop": 2.0, "park": 5.0], "shop": ["park": 1.0]]`,
+// which says how far it is from each place to the next ones. `none` if there is no way.
+fn shortest_way<T: Ord>(links: [T: [T: float]], from: T, to: T) -> Way<T>? {
+    let mut length = [from: 0.0]
+    let mut before: [T: T] = [:]
+    let mut done: [T: bool] = [:]
+    let mut q = queue([from])
+    while q.left_in() > 0 {
+        let here = q.first()?
+        q = q.rest()
+        if here == to {
+            let mut stops = [to]
+            let mut at = to
+            while at != from {
+                at = before[at]
+                stops.push(at)
+            }
+            return some(Way { stops: stops.reverse(), length: length[to] })
+        }
+        if !done.has(here) {
+            done[here] = true
+            for next, far in links.get(here) ?? [:] {
+                if far < 0.0 { panic("shortest_way: a length is below zero") }
+                let whole = length[here] + far
+                if length.get(next).map(old => whole < old) ?? true {
+                    length[next] = whole
+                    before[next] = here
+                    q = q.add_with(next, whole)
+                }
+            }
+        }
+    }
+    none
+}
+
+// An order in which everything comes after what it needs: `["cake": ["eggs", "flour"], "eggs": []]`.
+// An error names something that needs itself, over others.
+fn in_order<T: Ord>(needs_first: [T: [T]]) -> Result<[T], str> {
+    let mut missing: [T: int] = [:]
+    let mut needed_by: [T: [T]] = [:]
+    for x, before in needs_first {
+        missing[x] = (missing.get(x) ?? 0) + before.len()
+        for b in before {
+            if !missing.has(b) { missing[b] = 0 }
+            if !needed_by.has(b) { needed_by[b] = [] }
+            needed_by[b].push(x)
+        }
+    }
+    let mut out = missing.keys().filter(x => missing[x] == 0)
+    let mut at = 0
+    while at < out.len() {
+        for x in needed_by.get(out[at]) ?? [] {
+            missing[x] -= 1
+            if missing[x] == 0 { out.push(x) }
+        }
+        at += 1
+    }
+    match missing.keys().find(x => missing[x] > 0) {
+        some(x) => .Err("${x} needs itself, or something that does")
+        none => .Ok(out)
+    }
+}

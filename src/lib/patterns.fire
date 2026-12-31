@@ -1,0 +1,795 @@
+// The library `patterns`: finds parts of a text by their form, with what other languages call regular
+// expressions. The time grows evenly with the text, so no pattern can make a program hang.
+
+struct Pattern {
+    form: str
+    code: Code
+}
+
+// `groups[0]` is the whole match, and `groups[1]` what the first `( )` found, "" if nothing. `names`
+// has the groups written `(?<name> )`. The text goes from `start` up to `end`, which isn't part of it.
+struct Match {
+    text: str
+    start: int
+    end: int
+    groups: [str]
+    names: [str: str]
+}
+
+// ---- use ----
+
+// Stops the program if the pattern has a mistake; for one that a person types, use `read_pattern`.
+fn pattern(form: str) -> Pattern {
+    match read_pattern(form) {
+        .Ok(p) => p
+        .Err(why) => panic("the pattern \"${form}\" is wrong: ${why}")
+    }
+}
+
+// Whether the pattern is somewhere in the text.
+fn is_in(p: Pattern, text: str) -> bool { run(p.code, points_of(text), 0, false, true).len() > 0 }
+
+// Whether the whole text has this form.
+fn fits(p: Pattern, text: str) -> bool { run(p.code, points_of(text), 0, true, true).len() > 0 }
+
+fn first_in(p: Pattern, text: str) -> Match? {
+    let whole = letters(text)
+    let found = run(p.code, whole.points, 0, false, false)
+    if found.len() == 0 { none } else { some(match_of(p, whole, found)) }
+}
+
+fn all_in(p: Pattern, text: str) -> [Match] {
+    let whole = letters(text)
+    spans(p, whole.points).map(found => match_of(p, whole, found))
+}
+
+// `$1` in `with` is what the first group found, `$0` the whole match, `$name` a group with a name, and `$$` a `$`.
+fn replace_in(p: Pattern, text: str, with: str) -> str {
+    let parts = with.split("$")
+    if parts.len() == 1 { return p.replace_each(text, m => with) }
+    p.replace_each(text, m => filled(m, parts))
+}
+
+fn replace_each(p: Pattern, text: str, by: fn(Match) -> str) -> str {
+    let whole = letters(text)
+    let mut out: [str] = []
+    let mut at = 0
+    for found in spans(p, whole.points) {
+        out.push(whole.cut(at, found[0]))
+        out.push(by(match_of(p, whole, found)))
+        at = found[1]
+    }
+    out.push(whole.cut(at, whole.points.len()))
+    out.join("")
+}
+
+// The parts between the matches.
+fn split_text(p: Pattern, text: str) -> [str] {
+    let whole = letters(text)
+    let mut out: [str] = []
+    let mut at = 0
+    for found in spans(p, whole.points) {
+        if found[1] > found[0] {
+            out.push(whole.cut(at, found[0]))
+            at = found[1]
+        }
+    }
+    out.push(whole.cut(at, whole.points.len()))
+    out
+}
+
+private fn filled(m: Match, parts: [str]) -> str {
+    let mut out = parts[0]
+    let mut i = 1
+    while i < parts.len() {
+        let part = parts[i]
+        if part == "" && i + 1 < parts.len() {
+            out += "$" + parts[i + 1]
+            i += 2
+        } else {
+            let mut end = 0
+            let data = part.chars().map(c => point(c))
+            let number = data.len() > 0 && data[0] >= 48 && data[0] <= 57
+            while end < data.len() && (if number { data[end] >= 48 && data[end] <= 57 } else { is_word(data[end]) }) { end += 1 }
+            let name = part.slice(0, end)
+            let found = match parse_int(name) {
+                some(n) => if number && n < m.groups.len() { some(m.groups[n]) } else { none }
+                none => m.names.get(name)
+            }
+            out += (found ?? "$" + name) + part.slice(end, part.len())
+            i += 1
+        }
+    }
+    out
+}
+
+// ---- texts as numbers ----
+
+private struct Letters {
+    data: bytes
+    points: [int]
+    // Where each character starts in `data`. Empty if every character is one byte.
+    at: [int]
+}
+
+private fn letters(text: str) -> Letters {
+    let data = text.to_bytes()
+    let mut points: [int] = []
+    let mut at: [int] = []
+    let mut i = 0
+    let plain = text.len() == data.len()
+    if plain {
+        for b in data { points.push(b) }
+        return Letters { data: data, points: points, at: at }
+    }
+    while i < data.len() {
+        let b = data[i]
+        at.push(i)
+        if b < 128 {
+            points.push(b)
+            i += 1
+        } else if b < 224 {
+            points.push((b & 31) << 6 | data[i + 1] & 63)
+            i += 2
+        } else if b < 240 {
+            points.push((b & 15) << 12 | (data[i + 1] & 63) << 6 | data[i + 2] & 63)
+            i += 3
+        } else {
+            points.push((b & 7) << 18 | (data[i + 1] & 63) << 12 | (data[i + 2] & 63) << 6 | data[i + 3] & 63)
+            i += 4
+        }
+    }
+    at.push(i)
+    Letters { data: data, points: points, at: at }
+}
+
+private fn points_of(text: str) -> [int] { letters(text).points }
+
+private fn cut(t: Letters, from: int, to: int) -> str {
+    let part = if t.at.len() == 0 { t.data.slice(from, to) } else { t.data.slice(t.at[from], t.at[to]) }
+    part.to_str() ?? ""
+}
+
+private fn match_of(p: Pattern, t: Letters, found: [int]) -> Match {
+    let mut groups: [str] = []
+    for i in 0..found.len() / 2 {
+        groups.push(if found[2 * i + 1] < 0 { "" } else { t.cut(found[2 * i], found[2 * i + 1]) })
+    }
+    let mut names: [str: str] = [:]
+    for name, i in p.code.names { names[name] = groups[i] }
+    Match { text: groups[0], start: found[0], end: found[1], groups: groups, names: names }
+}
+
+// ---- reading a pattern ----
+
+private enum Part {
+    Letter(int)
+    Any
+    Class([int], bool)
+    Join([Part])
+    Or([Part])
+    Many(Part, int, int, bool)
+    Group(Part, int)
+    // One of the last kinds of steps below.
+    Edge(int)
+}
+
+private struct Reader {
+    signs: [str]
+    at: int
+    groups: int
+    names: [str: int]
+    any_case: bool
+    lines: bool
+}
+
+private struct Read { part: Part, next: Reader }
+
+private fn sign(r: Reader) -> str { if r.at < r.signs.len() { r.signs[r.at] } else { "" } }
+
+private fn point(s: str) -> int { letters(s).points[0] }
+
+fn read_pattern(form: str) -> Result<Pattern, str> {
+    let mut r = Reader { signs: form.chars(), at: 0, groups: 1, names: [:], any_case: false, lines: false }
+    while form.slice(r.at, form.len()).starts_with("(?i)") || form.slice(r.at, form.len()).starts_with("(?m)") {
+        if r.signs[r.at + 2] == "i" { r.any_case = true } else { r.lines = true }
+        r.at += 4
+    }
+    let read = read_or(r)?
+    if read.next.at < read.next.signs.len() { return .Err("a `)` has no `(`") }
+    let start = Code { kinds: [], a: [], b: [], tables: [], classes: [], slots: 2 * read.next.groups, names: read.next.names, first: new_bytes(0) }
+    let code = start.step(5, 0, 0).write(read.part).step(5, 1, 0).step(10, 0, 0)
+    if code.kinds.len() > 20000 { return .Err("it is too large") }
+    .Ok(Pattern { form: form, code: Code { ..code, first: first_letters(code) } })
+}
+
+private fn read_or(r: Reader) -> Result<Read, str> {
+    let mut now = r
+    let mut ways: [Part] = []
+    let mut parts: [Part] = []
+    while now.at < now.signs.len() && now.signs[now.at] != ")" {
+        if now.signs[now.at] == "|" {
+            ways.push(.Join(parts))
+            parts = []
+            now.at += 1
+        } else {
+            let read = read_many(now)?
+            parts.push(read.part)
+            now = read.next
+        }
+    }
+    ways.push(.Join(parts))
+    .Ok(Read { part: if ways.len() == 1 { ways[0] } else { .Or(ways) }, next: now })
+}
+
+private fn number_at(r: Reader) -> str {
+    let mut end = r.at
+    while end < r.signs.len() && "0123456789".contains(r.signs[end]) { end += 1 }
+    r.signs.slice(r.at, end).join("")
+}
+
+private fn read_many(r: Reader) -> Result<Read, str> {
+    let one = read_one(r)?
+    let mut now = one.next
+    let mut low = 0
+    let mut high = -1
+    match now.sign() {
+        "*" => now.at += 1
+        "+" => {
+            low = 1
+            now.at += 1
+        }
+        "?" => {
+            high = 1
+            now.at += 1
+        }
+        "{" => {
+            // `{` without numbers is the sign itself.
+            let mut ahead = now
+            ahead.at += 1
+            let first = ahead.number_at()
+            ahead.at += first.len()
+            let mut second = first
+            if ahead.sign() == "," {
+                ahead.at += 1
+                second = ahead.number_at()
+                ahead.at += second.len()
+            }
+            if first == "" || ahead.sign() != "}" { return .Ok(one) }
+            low = parse_int(first) ?? 1001
+            high = if second == "" { -1 } else { parse_int(second) ?? 1001 }
+            if low > 1000 || high > 1000 { return .Err("a part can repeat at most 1000 times") }
+            if high >= 0 && high < low { return .Err("`{${low},${high}}` has the larger number first") }
+            now.at = ahead.at + 1
+        }
+        _ => return .Ok(one)
+    }
+    match one.part {
+        .Edge(_) => return .Err("there is nothing to repeat before `${r.signs[now.at - 1]}`")
+        _ => {}
+    }
+    let mut greedy = true
+    if now.sign() == "?" {
+        greedy = false
+        now.at += 1
+    }
+    if ["*", "+", "?"].contains(now.sign()) { return .Err("there is nothing to repeat before `${now.sign()}`") }
+    .Ok(Read { part: .Many(one.part, low, high, greedy), next: now })
+}
+
+private fn read_one(r: Reader) -> Result<Read, str> {
+    let mut now = r
+    let s = now.sign()
+    now.at += 1
+    match s {
+        "(" => {
+            let mut index = 0
+            if now.sign() == "?" {
+                now.at += 1
+                let kind = now.sign()
+                now.at += 1
+                if kind == "P" { now.at += 1 }
+                if kind == "<" && !["=", "!"].contains(now.sign()) || kind == "P" && now.at <= now.signs.len() && now.signs[now.at - 1] == "<" {
+                    let mut name = ""
+                    while now.sign() != ">" {
+                        if now.sign() == "" || !is_word(point(now.sign())) { return .Err("a name of a group has letters, digits and `_`, and ends with `>`") }
+                        name += now.sign()
+                        now.at += 1
+                    }
+                    now.at += 1
+                    if name == "" || now.names.has(name) { return .Err("each group needs a name of its own") }
+                    index = now.groups
+                    now.names[name] = index
+                    now.groups += 1
+                } else if kind != ":" { return .Err("`(?${kind}` isn't supported; there are `( )`, `(?: )` and `(?<name> )`") }
+            } else {
+                index = now.groups
+                now.groups += 1
+            }
+            let inner = read_or(now)?
+            now = inner.next
+            if now.sign() != ")" { return .Err("a `(` is never closed") }
+            now.at += 1
+            .Ok(Read { part: if index == 0 { inner.part } else { .Group(inner.part, index) }, next: now })
+        }
+        "[" => read_class(now)
+        "." => .Ok(Read { part: .Any, next: now })
+        "^" => .Ok(Read { part: .Edge(if now.lines { 11 } else { 6 }), next: now })
+        "$" => .Ok(Read { part: .Edge(if now.lines { 12 } else { 7 }), next: now })
+        "*" => .Err("there is nothing to repeat before `*`")
+        "+" => .Err("there is nothing to repeat before `+`")
+        "?" => .Err("there is nothing to repeat before `?`")
+        "\\" => {
+            let name = now.sign()
+            now.at += 1
+            if name == "b" { return .Ok(Read { part: .Edge(8), next: now }) }
+            if name == "B" { return .Ok(Read { part: .Edge(9), next: now }) }
+            let set = named_class(name)
+            if set.len() > 0 { return .Ok(Read { part: .Class(set, name.upper() == name), next: now }) }
+            .Ok(Read { part: now.letter(special(name)?), next: now })
+        }
+        _ => .Ok(Read { part: now.letter(point(s)), next: now })
+    }
+}
+
+// The sign after a backslash that isn't the name of a class.
+private fn special(name: str) -> Result<int, str> {
+    match name {
+        "" => .Err("there is nothing after the last `\\`")
+        "n" => .Ok(10)
+        "t" => .Ok(9)
+        "r" => .Ok(13)
+        "f" => .Ok(12)
+        "v" => .Ok(11)
+        "0" => .Ok(0)
+        _ => {
+            let p = point(name)
+            if p < 128 && is_word(p) { .Err("`\\${name}` isn't supported") } else { .Ok(p) }
+        }
+    }
+}
+
+// In place of a sign: all letters and numbers after the first 128 signs, and all others after them.
+private fn any_letter() -> int { -2 }
+private fn no_letter() -> int { -3 }
+
+// From and to, one pair after the other.
+private fn named_class(name: str) -> [int] {
+    match name {
+        "d" => [48, 57]
+        "D" => [48, 57]
+        "w" => [48, 57, 65, 90, 95, 95, 97, 122, any_letter(), any_letter()]
+        "W" => [48, 57, 65, 90, 95, 95, 97, 122, any_letter(), any_letter()]
+        "s" => spaces()
+        "S" => spaces()
+        _ => []
+    }
+}
+
+private fn spaces() -> [int] {
+    [9, 13, 32, 32, 160, 160, 5760, 5760, 8192, 8202, 8232, 8233, 8239, 8239, 8287, 8287, 12288, 12288, 65279, 65279]
+}
+
+// A letter is a class of two if both cases count.
+private fn letter(r: Reader, p: int) -> Part {
+    if !r.any_case { return .Letter(p) }
+    let both = both_cases([p, p])
+    if both.len() == 2 { .Letter(p) } else { .Class(both, false) }
+}
+
+private fn both_cases(set: [int]) -> [int] {
+    let mut out = set
+    for i in 0..set.len() / 2 {
+        let low = set[2 * i]
+        let high = set[2 * i + 1]
+        for shift in [0, 32] {
+            // The part of the range that is in `A` to `Z`, or in `a` to `z`.
+            let from = if low > 65 + shift { low } else { 65 + shift }
+            let to = if high < 90 + shift { high } else { 90 + shift }
+            if from <= to { out += [from + 32 - 2 * shift, to + 32 - 2 * shift] }
+        }
+        if high >= 128 && high - low < 1000 {
+            for p in low..=high {
+                if p >= 128 {
+                    let s = text_of(p)
+                    for other in [s.lower(), s.upper()] { if other != s && other.len() == 1 { out += [point(other), point(other)] } }
+                }
+            }
+        }
+    }
+    out
+}
+
+private fn text_of(p: int) -> str {
+    let data = if p < 2048 { [192 | p >> 6, 128 | p & 63] }
+        else if p < 65536 { [224 | p >> 12, 128 | p >> 6 & 63, 128 | p & 63] }
+        else { [240 | p >> 18, 128 | p >> 12 & 63, 128 | p >> 6 & 63, 128 | p & 63] }
+    data.to_bytes().to_str() ?? "?"
+}
+
+private fn read_class(r: Reader) -> Result<Read, str> {
+    let mut now = r
+    let mut not = false
+    if now.sign() == "^" {
+        not = true
+        now.at += 1
+    }
+    let mut set: [int] = []
+    let mut first = true
+    while first || now.sign() != "]" {
+        first = false
+        if now.sign() == "" { return .Err("a `[` is never closed") }
+        let mut ends: [int] = []
+        let mut more = true
+        // One sign, or two with a `-` between them.
+        while more {
+            more = false
+            let s = now.sign()
+            now.at += 1
+            if s == "" { return .Err("a `[` is never closed") }
+            if s == "\\" {
+                let name = now.sign()
+                now.at += 1
+                let named = named_class(name)
+                if named.len() > 0 {
+                    if ends.len() > 0 { return .Err("`\\${name}` can't be the end of a range") }
+                    set += if name == "W" { [0, 47, 58, 64, 91, 94, 96, 96, 123, 127, no_letter(), no_letter()] }
+                        else if name.upper() == name { others(named) } else { named }
+                } else { ends.push(if name == "b" { 8 } else { special(name)? }) }
+            } else { ends.push(point(s)) }
+            if ends.len() == 1 && now.sign() == "-" && now.at + 1 < now.signs.len() && now.signs[now.at + 1] != "]" {
+                now.at += 1
+                more = true
+            }
+        }
+        if ends.len() == 1 { set += [ends[0], ends[0]] }
+        if ends.len() == 2 {
+            if ends[0] > ends[1] { return .Err("a range in `[ ]` has the larger sign first") }
+            set += ends
+        }
+    }
+    now.at += 1
+    .Ok(Read { part: .Class(if now.any_case { both_cases(set) } else { set }, not), next: now })
+}
+
+// Everything that isn't in these ranges, which must be in order.
+private fn others(set: [int]) -> [int] {
+    let mut out: [int] = []
+    let mut from = 0
+    for i in 0..set.len() / 2 {
+        if set[2 * i] > from { out += [from, set[2 * i] - 1] }
+        from = set[2 * i + 1] + 1
+    }
+    out + [from, 1114111]
+}
+
+// ---- the steps of a pattern ----
+
+// Step `i` is of the kind `kinds[i]`: 0 the letter `a`, 1 any letter, 2 a letter of the class `a`, 3 go on
+// at `a` and, if that leads nowhere, at `b`, 4 go on at `a`, 5 keep the place in slot `a`, 6 the start,
+// 7 the end, 8 the edge of a word, 9 no edge of a word, 10 done, 11 the start of a line, 12 its end.
+private struct Code {
+    kinds: [int]
+    a: [int]
+    b: [int]
+    // For each class whether each of the first 128 letters is in it, and its ranges for the others.
+    tables: [bytes]
+    classes: [[int]]
+    slots: int
+    names: [str: int]
+    // Which of the first 128 letters a match can start with. Empty if it can start anywhere.
+    first: bytes
+}
+
+private fn step(c: Code, kind: int, a: int, b: int) -> Code {
+    let mut out = c
+    out.kinds.push(kind)
+    out.a.push(a)
+    out.b.push(b)
+    out
+}
+
+private fn write(c: Code, part: Part) -> Code {
+    // Parts inside parts that repeat can get very large; `read_pattern` says so.
+    if c.kinds.len() > 20000 { return c }
+    let mut out = c
+    match part {
+        .Letter(p) => out = out.step(0, p, 0)
+        .Any => out = out.step(1, 0, 0)
+        .Edge(kind) => out = out.step(kind, 0, 0)
+        .Class(ranges, not) => {
+            let mut table = new_bytes(128)
+            for p in 0..128 { table[p] = if in_ranges(ranges, p) != not { 1 } else { 0 } }
+            out.tables.push(table)
+            out.classes.push(if not { [-1] + ranges } else { ranges })
+            out = out.step(2, out.tables.len() - 1, 0)
+        }
+        .Join(parts) => for p in parts { out = out.write(p) }
+        .Group(inner, index) => out = out.step(5, 2 * index, 0).write(inner).step(5, 2 * index + 1, 0)
+        .Or(ways) => {
+            let mut ends: [int] = []
+            for i, way in ways {
+                let split = out.kinds.len()
+                let last = i + 1 == ways.len()
+                if !last { out = out.step(3, split + 1, 0) }
+                out = out.write(way)
+                if !last {
+                    ends.push(out.kinds.len())
+                    out = out.step(4, 0, 0)
+                    out.b[split] = out.kinds.len()
+                }
+            }
+            for at in ends { out.a[at] = out.kinds.len() }
+        }
+        .Many(inner, low, high, greedy) => {
+            for i in 0..low { out = out.write(inner) }
+            let mut splits: [int] = []
+            for i in 0..if high < 0 { 1 } else { high - low } {
+                splits.push(out.kinds.len())
+                out = out.step(3, 0, 0).write(inner)
+                if high < 0 { out = out.step(4, splits[0], 0) }
+            }
+            for at in splits {
+                out.a[at] = if greedy { at + 1 } else { out.kinds.len() }
+                out.b[at] = if greedy { out.kinds.len() } else { at + 1 }
+            }
+        }
+    }
+    out
+}
+
+private fn in_ranges(ranges: [int], p: int) -> bool {
+    for i in 0..ranges.len() / 2 {
+        let from = ranges[2 * i]
+        if p >= from && p <= ranges[2 * i + 1] { return true }
+        if from < -1 && p >= 128 && native_is_letter(p) == (from == any_letter()) { return true }
+    }
+    false
+}
+
+private fn in_class(c: Code, class: int, p: int) -> bool {
+    if p < 128 { return c.tables[class][p] == 1 }
+    let ranges = c.classes[class]
+    if ranges.len() % 2 == 0 { in_ranges(ranges, p) } else { !in_ranges(ranges.slice(1, ranges.len()), p) }
+}
+
+// Goes through all steps that come before the first letter.
+private fn first_letters(c: Code) -> bytes {
+    let mut table = new_bytes(128)
+    let mut seen = new_bytes(c.kinds.len())
+    let mut todo = [0]
+    while todo.len() > 0 {
+        let at = todo.pop() ?? 0
+        if seen[at] == 0 {
+            seen[at] = 1
+            match c.kinds[at] {
+                0 => if c.a[at] < 128 { table[c.a[at]] = 1 }
+                1 => for p in 0..128 { if p != 10 { table[p] = 1 } }
+                2 => for p in 0..128 { if c.in_class(c.a[at], p) { table[p] = 1 } }
+                3 => todo += [c.a[at], c.b[at]]
+                4 => todo.push(c.a[at])
+                10 => return new_bytes(0)
+                _ => todo.push(at + 1)
+            }
+        }
+    }
+    table
+}
+
+// ---- finding ----
+
+private fn is_word(p: int) -> bool { p >= 97 && p <= 122 || p >= 65 && p <= 90 || p >= 48 && p <= 57 || p == 95 || p >= 128 && native_is_letter(p) }
+
+// Whether step 6 to 12 allows going on at this place.
+private fn edge(kind: int, text: [int], at: int) -> bool {
+    if kind == 6 { return at == 0 }
+    if kind == 7 { return at == text.len() }
+    if kind == 11 { return at == 0 || text[at - 1] == 10 }
+    if kind == 12 { return at == text.len() || text[at] == 10 }
+    let before = at > 0 && is_word(text[at - 1])
+    let after = at < text.len() && is_word(text[at])
+    (before != after) == (kind == 8)
+}
+
+// All matches from left to right, each as the slots that `run` gives.
+private fn spans(p: Pattern, text: [int]) -> [[int]] {
+    let mut out: [[int]] = []
+    let mut at = 0
+    while at <= text.len() {
+        let found = run(p.code, text, at, false, false)
+        if found.len() == 0 { return out }
+        out.push(found)
+        at = if found[1] > found[0] { found[1] } else { found[1] + 1 }
+    }
+    out
+}
+
+// The first match at `from` or later: where each group starts and ends, or an empty list.
+// `whole` wants a match of the whole text, and `any` only wants to know whether there is one.
+private fn run(c: Code, text: [int], from: int, whole: bool, any: bool) -> [int] {
+    // Tries one way after the other, which is quick for most patterns. With others it could take
+    // forever, so after too many steps the rest is done by `run_all_ways`.
+    let kinds = c.kinds
+    let a = c.a
+    let b = c.b
+    let first = c.first
+    let end = text.len()
+    let mut places = range(0, c.slots).map(i => -1)
+    // Where to go on when a way leads nowhere: the step and the place in the text. Below zero is a
+    // slot, whose old place comes back.
+    let mut back: [int] = []
+    let mut back_at: [int] = []
+    let mut top = 0
+    let mut start = from
+    let mut steps = 0
+    while start <= end {
+        if first.len() > 0 && !whole {
+            while start < end && text[start] < 128 && first[text[start]] == 0 { start += 1 }
+            if start == end { return [] }
+        }
+        let limit = 1000 + 50 * (start - from)
+        let mut s = 0
+        let mut at = start
+        let mut open = true
+        while open {
+            steps += 1
+            if steps > limit { return run_all_ways(c, text, start, whole, any) }
+            let kind = kinds[s]
+            let mut good = true
+            if kind < 3 {
+                good = at < end && (if kind == 0 { text[at] == a[s] } else if kind == 1 { text[at] != 10 } else { c.in_class(a[s], text[at]) })
+                at += 1
+                s += 1
+            } else if kind == 3 {
+                if top == back.len() {
+                    back.push(b[s])
+                    back_at.push(at)
+                } else {
+                    back[top] = b[s]
+                    back_at[top] = at
+                }
+                top += 1
+                s = a[s]
+            } else if kind == 4 { s = a[s] }
+            else if kind == 5 {
+                if !any {
+                    let slot = a[s]
+                    if top == back.len() {
+                        back.push(-1 - slot)
+                        back_at.push(places[slot])
+                    } else {
+                        back[top] = -1 - slot
+                        back_at[top] = places[slot]
+                    }
+                    top += 1
+                    places[slot] = at
+                }
+                s += 1
+            } else if kind == 10 {
+                if !whole || at == end { return if any { [at] } else { places } }
+                good = false
+            } else {
+                good = edge(kind, text, at)
+                s += 1
+            }
+            if !good {
+                while top > 0 && back[top - 1] < 0 {
+                    top -= 1
+                    places[-1 - back[top]] = back_at[top]
+                }
+                if top == 0 { open = false } else {
+                    top -= 1
+                    s = back[top]
+                    at = back_at[top]
+                }
+            }
+        }
+        if whole { return [] }
+        start += 1
+    }
+    []
+}
+
+// The same, but it follows all ways through the steps at once, the best ones first, and looks at each
+// letter only once.
+private fn run_all_ways(c: Code, text: [int], from: int, whole: bool, any: bool) -> [int] {
+    let kinds = c.kinds
+    let first = c.first
+    let blank = range(0, c.slots).map(i => -1)
+    // The steps that wait for a letter, and the places that each way has kept.
+    let mut ways = range(0, kinds.len()).map(i => 0)
+    let mut kept = ways.map(i => blank)
+    let mut count = 0
+    let mut next = ways
+    let mut next_kept = kept
+    // Where each step was last tried.
+    let mut seen = blank_list(kinds.len())
+    let mut others: [int] = []
+    let mut others_kept: [[int]] = []
+    let mut found: [int] = []
+    let mut at = from
+    while at <= text.len() {
+        if count == 0 && first.len() > 0 && !whole {
+            // Nothing can start before one of these letters.
+            while at < text.len() && text[at] < 128 && first[text[at]] == 0 { at += 1 }
+            if at == text.len() { return found }
+        }
+        let mut made = 0
+        let mut open = true
+        let mut i = 0
+        while open && i <= count {
+            let mut s = 0
+            let mut going = false
+            let mut places = blank
+            if i < count {
+                s = ways[i]
+                let letter = text[at - 1]
+                let kind = kinds[s]
+                going = if kind == 0 { c.a[s] == letter } else if kind == 1 { letter != 10 } else { c.in_class(c.a[s], letter) }
+                places = kept[i]
+                s += 1
+            } else {
+                // After all others, a new way can start here.
+                going = found.len() == 0 && (!whole || at == from)
+            }
+            while going {
+                let mut ahead = false
+                if seen[s] != at {
+                    seen[s] = at
+                    let kind = kinds[s]
+                    if kind < 3 {
+                        next[made] = s
+                        next_kept[made] = places
+                        made += 1
+                    } else if kind == 3 {
+                        others.push(c.b[s])
+                        others_kept.push(places)
+                        s = c.a[s]
+                        ahead = true
+                    } else if kind == 4 {
+                        s = c.a[s]
+                        ahead = true
+                    } else if kind == 5 {
+                        if !any { places[c.a[s]] = at }
+                        s += 1
+                        ahead = true
+                    } else if kind == 10 {
+                        if !whole || at == text.len() {
+                            if any { return [at] }
+                            found = places
+                            // The ways that are left are worse than this one.
+                            open = false
+                            others = []
+                            others_kept = []
+                        }
+                    } else if edge(kind, text, at) {
+                        s += 1
+                        ahead = true
+                    }
+                }
+                if !ahead {
+                    match others.pop() {
+                        some(other) => {
+                            s = other
+                            places = others_kept.pop() ?? blank
+                        }
+                        none => going = false
+                    }
+                }
+            }
+            i += 1
+        }
+        if made == 0 && (found.len() > 0 || whole) { return found }
+        let old = ways
+        ways = next
+        next = old
+        let old_kept = kept
+        kept = next_kept
+        next_kept = old_kept
+        count = made
+        at += 1
+    }
+    found
+}
+
+private fn blank_list(count: int) -> [int] { range(0, count).map(i => -1) }

@@ -843,6 +843,9 @@ impl<'p> Vm<'p> {
                     Err(why) => return fail(span, why),
                 }
             }
+            (Builtin::IsLetter, Value::Int(p)) => {
+                Value::Bool(u32::try_from(*p).ok().and_then(char::from_u32).is_some_and(char::is_alphanumeric))
+            }
             (Builtin::Product, Value::Floats(a)) => {
                 let [Value::Bool(turn_a), Value::Floats(b), Value::Bool(turn_b), sizes @ ..] = &args[1..] else {
                     unreachable!("the checker saw the arguments")

@@ -10,11 +10,11 @@ struct Tensor { rows: int, cols: int, data: floats }
 
 fn zeros(rows: int, cols: int) -> Tensor { Tensor { rows: rows, cols: cols, data: new_floats(rows * cols) } }
 
-fn table(rows: [[float]]) -> Tensor {
+fn tensor(rows: [[float]]) -> Tensor {
     let cols = if rows.len() == 0 { 0 } else { rows[0].len() }
     let mut data = new_floats(0)
     for row in rows {
-        if row.len() != cols { panic("table: the rows have ${cols} and ${row.len()} numbers") }
+        if row.len() != cols { panic("tensor: the rows have ${cols} and ${row.len()} numbers") }
         data += row.to_floats()
     }
     Tensor { rows: rows.len(), cols: cols, data: data }
@@ -423,8 +423,8 @@ fn through(weights: [str: Var], x: Var) -> Var needs { Tape } {
 
 // Goes over all examples this many times. Each one is a list of numbers with a list of right answers.
 fn train(net: Network, inputs: [[float]], answers: [[float]], steps: int, rate: float) -> Network {
-    let x = table(inputs)
-    let y = table(answers)
+    let x = tensor(inputs)
+    let y = tensor(answers)
     let mut l = learner(net.weights, rate)
     provide { Recorder } {
         for i in 0..steps { l = l.learn(w => through(w, given(x)).mean_square(y)) }
@@ -438,7 +438,7 @@ fn predict(net: Network, inputs: [[float]]) -> [[float]] {
         let weights = net.weights.keys().map(name => given(net.weights[name]))
         let mut vars: [str: Var] = [:]
         for i, name in net.weights.keys() { vars[name] = weights[i] }
-        Tape.value(through(vars, given(table(inputs))))
+        Tape.value(through(vars, given(tensor(inputs))))
     }
     range(0, out.rows).map(i => out.row_of(i))
 }

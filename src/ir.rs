@@ -133,6 +133,8 @@ pub enum Builtin {
     Verify,
     // The library `learn` calls this.
     Product,
+    // The library `patterns` calls this.
+    IsLetter,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

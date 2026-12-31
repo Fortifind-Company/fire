@@ -20,9 +20,9 @@ fn slow(a: Tensor, b: Tensor) -> Tensor {
     out
 }
 fn main() {
-    print(product(table([[1.0, 2.0], [3.0, 4.0]]), table([[5.0], [6.0]])))
+    print(product(tensor([[1.0, 2.0], [3.0, 4.0]]), tensor([[5.0], [6.0]])))
     print(product(zeros(2, 0), zeros(0, 1)))
-    print(table([[1.0, 2.0], [3.0, 4.0]]).row_of(1))
+    print(tensor([[1.0, 2.0], [3.0, 4.0]]).row_of(1))
     provide { SeededRandom(1) } {
         // The largest one is shared between processor cores.
         for n in [1, 3, 17, 70, 200] {
@@ -49,7 +49,7 @@ fn main() {
     };
     stops("product(zeros(2, 3), zeros(2, 3))", "product: 2x3 and 2x3 don't fit together");
     stops("product(Tensor { rows: 2, cols: 2, data: new_floats(3) }, zeros(2, 2))", "these tables don't fit together");
-    stops("table([[1.0], [1.0, 2.0]])", "table: the rows have 1 and 2 numbers");
+    stops("tensor([[1.0], [1.0, 2.0]])", "tensor: the rows have 1 and 2 numbers");
     stops("provide { Recorder } { given(zeros(2, 3)).plus(given(zeros(2, 2))) }", "plus: 2x3 and 2x2 don't fit together");
     stops("provide { Recorder } { gradients([\"a\": zeros(2, 2)], w => w[\"a\"]) }", "gradients: the loss is one number, not 2x2");
     rejects("fn main() { native_product(new_floats(1), false, new_floats(1), false, 1, 1, 1) }", "native_product");

@@ -42,6 +42,7 @@ bin\fire mcp                           # how to connect AI apps
 | All of it on one page | [Campfire](Campfire/new%20test/main.fire), a live website with a zoomable fractal, a race against JavaScript, the weather and saved messages. Double-click `Campfire/new test/start.cmd` |
 | Models that learn | `fire run examples/names.fire` trains a small language model in a few seconds, and it makes up names of its own. Everything in it, from attention to training, is written in Fire |
 | Security tools | `fire run examples/guard.fire` notices changed files, reads logs for attacks, checks the open ports of this computer, and locks files with a password |
+| Reports from spreadsheets | `fire run examples/report.fire` reads sales, groups them and adds up the months, with six of the libraries that come with Fire |
 | Automation | `fire run examples/tidy.fire` sorts a messy folder, and can undo it |
 | Low-level work | `fire run examples/sha256.fire`: bits and bytes, as fast as the same code in JavaScript |
 | Chats with AI models | `fire run examples/chatbot.fire` talks to Claude and needs your own API key in `ANTHROPIC_API_KEY`. `ChatAi` does the same with models of other companies, or on your own computer |
@@ -88,6 +89,18 @@ Lists, maps and structs are copied when assigned, so changing one never changes 
 
 **Learning:** `import "learn"` adds tables of numbers, gradients, attention and training on the processor.
 
+**Everyday work:** these come with Fire too, and are written in Fire. `fire guide <name>` tells what each one has.
+
+| Import | For |
+|---|---|
+| `"dates"` | days, times, the calendar, reading and writing dates |
+| `"patterns"` | regular expressions, which never take forever |
+| `"csv"` | tables from and for spreadsheets |
+| `"math"` | statistics, primes, equations, areas |
+| `"collections"` | sets, queues, groups, shortest ways |
+| `"text"` | padding, wrapping, words, similar words, numbers with fixed places |
+| `"terminal"` | command line options, colors, tables, questions |
+
 **Methods**
 - `str`: `len` `trim` `upper` `lower` `contains` `starts_with` `ends_with` `split` `lines` `replace` `chars` `slice` `find` `repeat` `to_bytes` `from_hex` `from_base64`
 - lists: `len` `push` `pop` `contains` `join` `reverse` `sort` `slice` `min` `max` `map` `parallel_map` `filter` `fold` `any` `all` `find` `sort_by` `to_bytes` `to_floats`
@@ -120,7 +133,7 @@ Your program answers one web request at a time, so `handle` never has to think a
 
 ## Not there yet
 
-- **Packages:** there is no store of ready-made libraries like npm or PyPI, only what comes with Fire and your own files.
+- **Packages:** there is no store of ready-made libraries like npm or PyPI, only the ten libraries that come with Fire and your own files.
 - **Editors:** no colors, hints or debugger in editors such as VS Code yet.
 - **Models:** they train on the processor. Large ones need graphics cards, which Fire can't use.
 - **Waiting for several things at once:** `parallel_map` shares calculations, but services such as `Http` do one thing at a time. Answers from AI models come in one piece.
@@ -129,7 +142,7 @@ Your program answers one web request at a time, so `handle` never has to think a
 
 ## How it works
 
-`lexer.rs` → `parser.rs` → `check.rs` (types and services, with `exhaustive.rs` for `match`) → `jit.rs` (machine code, made in memory each time a program starts, with [Cranelift](https://cranelift.dev)) → `runtime.rs` (what that code calls for text, maps, services and errors), with the containers for structs and maps in `values.rs`, texts in `text.rs` and the allocator in `memory.rs`. Small functions that only use numbers become part of the code that calls them. `parallel.rs` gives every processor core the whole program for itself, so nothing is shared while they work. The built-in services and layers are declared in `prelude.fire`. JSON is in `json.rs`, bytes in `bytes.rs`, files, programs and connections in `system.rs`, the library `crypto` in `crypto.fire` and `crypto.rs`, the library `learn` in `learn.fire` and `matrix.rs`, the web client and server in `web.rs`, app windows in `window.rs`, pages and apps in `ui/` (most of it is Fire), apps made by `fire build` in `files.rs`, the connection for AI apps in `mcp.rs`, and the guide by topic in `guide.rs`.
+`lexer.rs` → `parser.rs` → `check.rs` (types and services, with `exhaustive.rs` for `match`) → `jit.rs` (machine code, made in memory each time a program starts, with [Cranelift](https://cranelift.dev); `moves.rs` finds the last use of each variable, so that its value moves on instead of being copied) → `runtime.rs` (what that code calls for text, maps, services and errors), with the containers for structs and maps in `values.rs`, texts in `text.rs` and the allocator in `memory.rs`. Small functions that only use numbers become part of the code that calls them. `parallel.rs` gives every processor core the whole program for itself, so nothing is shared while they work. The built-in services and layers are declared in `prelude.fire`. JSON is in `json.rs`, bytes in `bytes.rs`, files, programs and connections in `system.rs`, the library `crypto` in `crypto.fire` and `crypto.rs`, the library `learn` in `learn.fire` and `matrix.rs`, the libraries for everyday work in `lib/`, the web client and server in `web.rs`, app windows in `window.rs`, pages and apps in `ui/` (most of it is Fire), apps made by `fire build` in `files.rs`, the connection for AI apps in `mcp.rs`, and the guide by topic in `guide.rs`.
 
 `cargo test` runs everything.
 

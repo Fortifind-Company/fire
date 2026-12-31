@@ -77,6 +77,7 @@ fn main() -> ExitCode {
 
 fn start() -> ExitCode {
     let _kept = memory::keep();
+    files::show_colors();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     if let Some((main, files)) = files::own_app() {
@@ -129,18 +130,60 @@ fn start() -> ExitCode {
 /// The items every program starts with. The files here are the `diag::BUILT_IN` first ones.
 fn prelude(sources: &mut Sources) -> Vec<Item> {
     let items = parse(sources, "<prelude>", include_str!("prelude.fire")).expect("the prelude parses");
-    for (name, text) in LIBRARIES {
-        sources.add(name, &text());
+    // Their texts come when a program imports them.
+    for (name, _) in LIBRARIES {
+        sources.add(name, "");
     }
     items
 }
 
+/// The names in these files give way to those of a program.
+const _: () = assert!(LIBRARIES.len() as u32 + 1 == diag::BUILT_IN);
+
 /// `import "ui"` adds a library that is part of Fire and written in it.
-const LIBRARIES: [(&str, fn() -> String); 3] = [
+const LIBRARIES: [(&str, fn() -> String); 10] = [
     ("ui", ui_library),
     ("crypto", || include_str!("crypto.fire").to_string()),
     ("learn", || include_str!("learn.fire").to_string()),
+    ("dates", || include_str!("lib/dates.fire").to_string()),
+    ("patterns", || include_str!("lib/patterns.fire").to_string()),
+    ("csv", || include_str!("lib/csv.fire").to_string()),
+    ("math", || include_str!("lib/math.fire").to_string()),
+    ("collections", || include_str!("lib/collections.fire").to_string()),
+    ("text", || include_str!("lib/text.fire").to_string()),
+    ("terminal", || include_str!("lib/terminal.fire").to_string()),
 ];
+
+/// The library that declares this function or type, for a program that doesn't import it.
+pub fn library_with(name: &str) -> Option<&'static str> {
+    let declares = |line: &str| {
+        let what = ["fn ", "struct ", "enum ", "service ", "layer "].iter().find_map(|k| line.strip_prefix(k));
+        what.and_then(|l| l.strip_prefix(name)).is_some_and(|l| !l.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+    };
+    LIBRARIES.iter().find(|(_, text)| text().lines().any(declares)).map(|(library, _)| *library)
+}
+
+/// What to do about an import that isn't there.
+fn missing_import(path: &str) -> Option<String> {
+    let own = path.ends_with(".fire");
+    let instead = match path.trim_end_matches(".fire") {
+        "re" | "regex" | "regexp" => "patterns",
+        "datetime" | "date" | "time" | "calendar" => "dates",
+        "statistics" | "stats" | "maths" | "numpy" | "numbers" => "math",
+        "sets" | "set" | "queue" | "heapq" | "itertools" | "graph" => "collections",
+        "strings" | "string" | "str" => "text",
+        "argparse" | "cli" | "colors" | "console" | "rich" => "terminal",
+        "hashlib" | "secrets" | "bcrypt" | "security" => "crypto",
+        "html" | "web" | "pages" | "react" => "ui",
+        "torch" | "learning" | "ml" => "learn",
+        name => name,
+    };
+    if LIBRARIES.iter().any(|(name, _)| *name == instead) {
+        return Some(format!("write `import \"{instead}\"`, which comes with Fire"));
+    }
+    let names: Vec<String> = LIBRARIES.iter().map(|(name, _)| format!("`{name}`")).collect();
+    (!own).then(|| format!("what comes with Fire is {}; your own files end with `.fire`", names.join(" ")))
+}
 
 /// The style and script of its pages are texts in it.
 fn ui_library() -> String {
@@ -182,13 +225,18 @@ fn load_imports(
         if let Some(i) = LIBRARIES.iter().position(|(name, _)| *name == path) {
             if seen.insert(PathBuf::from(&path)) {
                 let id = i as u32 + 1;
+                sources.fill(id, &LIBRARIES[i].1());
                 out.extend(parse_source(sources, id)?);
             }
             continue;
         }
         let file = dir.join(&path);
         let (id, text) =
-            files.read(&file).map_err(|e| vec![Diag::new(span, format!("can't import {}: {e}", file.display()))])?;
+            files.read(&file).map_err(|e| {
+                let mut d = Diag::new(span, format!("can't import {}: {e}", file.display()));
+                d.help = missing_import(&path);
+                vec![d]
+            })?;
         if !seen.insert(id) {
             continue;
         }

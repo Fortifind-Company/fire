@@ -1,7 +1,7 @@
 //! Source files, spans and error rendering.
 
-/// Files with a lower number are part of Fire: the prelude and `ui`.
-pub const BUILT_IN: u32 = 4;
+/// Files with a lower number are part of Fire: the prelude and the libraries.
+pub const BUILT_IN: u32 = 11;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Span {
@@ -68,14 +68,20 @@ pub fn habit(word: &str) -> Option<&'static str> {
         "JSON" | "json" | "serde_json" => "write `to_json(x)`, or `let user: Result<User, str> = from_json(text)`",
         "Math" | "math" => "numbers have methods: `x.sqrt()`, `x.floor()`, `x.pow(2.0)`",
         "random" | "rand" => "write `Random.int(1, 6)`, in a function with `needs { Random }`",
-        "time" | "datetime" | "Date" | "performance" => "write `Clock.now_ms()`, in a function with `needs { Clock }`",
+        "datetime" | "Date" | "DateTime" => "write `import \"dates\"` and then `today()` or `now()`, in a function with `needs { Clock }`",
+        "re" | "regex" | "Regex" | "RegExp" => "write `import \"patterns\"` and then `pattern(\"[0-9]+\").all_in(text)`",
+        "deque" | "Deque" | "heapq" | "PriorityQueue" | "Queue" => "write `import \"collections\"` and then `let mut q = queue([1])`, `q = q.add(2)`, `q.first()`, `q = q.rest()`",
+        "set" | "HashSet" | "frozenset" => "write `import \"collections\"` and then `set([1, 2])`",
+        "Counter" => "write `import \"collections\"` and then `counts(list)`",
+        "argparse" => "write `import \"terminal\"` and then `read_options(Env.args(), [\"quiet\"], [\"size\"])`",
+        "time" | "performance" => "write `Clock.now_ms()`, in a function with `needs { Clock }`",
         "int" | "parseInt" | "Number" => "write `parse_int(text)`, which gives an optional value, or `x.to_int()` for a float",
         "float" | "parseFloat" => "write `x.to_float()` for an int, or `parse_float(text)`, which gives an optional value",
         "string" | "String" => "write `str(x)` or `\"${x}\"`",
         "sorted" => "write `list.sort()`, or `list.sort_by(x => x.age)`",
         "sum" => "write `list.fold(0, (total, x) => total + x)`",
         "enumerate" => "write `for i, x in list { ... }`",
-        "zip" => "go over the positions: `for i in 0..a.len() { ... }`",
+        "zip" => "go over the positions: `for i in 0..a.len() { ... }`, or `import \"collections\"` and `both_with(a, b, (x, y) => ...)`",
         "exit" | "quit" => "return from `main`, or stop with an error: `panic(\"why\")`",
         "len" => "write `x.len()`",
         "range" => "write `for i in 0..10 { ... }`",
@@ -151,7 +157,10 @@ pub fn type_habit(word: &str) -> Option<&'static str> {
         "Option" | "Optional" => "a value that may be missing has a type like `int?`",
         "Self" | "self" => "write the name of the type",
         "char" => "a character is a `str` of length 1",
-        "Set" | "HashSet" | "set" => "write a map: `[str: bool]`, and `m.has(x)`",
+        "Set" | "HashSet" | "set" => "write `import \"collections\"`, which has the type `Set<str>`; or use a map `[str: bool]` with `m.has(x)`",
+        "Date" | "DateTime" | "datetime" => "write `import \"dates\"`, which has the types `Date` and `Moment`",
+        "Queue" | "Deque" | "PriorityQueue" => "write `import \"collections\"`, which has the type `Queue<str>`",
+        "Regex" | "RegExp" => "write `import \"patterns\"`, which has the type `Pattern`",
         "Any" | "any" | "unknown" => "write an `enum` with every kind of value",
         "Error" | "Exception" => "errors are usually text: `Result<int, str>`",
         "void" | "None" | "unit" => "leave out `-> ...` when a function returns nothing",
@@ -183,17 +192,26 @@ pub fn method_habit(word: &str) -> Option<&'static str> {
         "splitlines" => "write `text.lines()`",
         "split_whitespace" => "write `text.split(\" \").filter(w => w != \"\")`",
         "replaceAll" => "write `text.replace(from, to)`",
-        "padStart" | "ljust" | "rjust" | "padEnd" | "zfill" => "write `\" \".repeat(width - text.len()) + text`",
+        "padStart" | "ljust" | "rjust" | "padEnd" | "zfill" => "write `\" \".repeat(width - text.len()) + text`, or `import \"text\"` and `text.pad_left(width)`",
         "items" | "entries" => "write `for key, value in map { ... }`",
         "sorted" => "write `list.sort()`",
         "max_by" | "min_by" | "max_by_key" | "min_by_key" | "maxBy" | "minBy" => {
             "write `list.sort_by(x => -x.len())[0]` for the item with the largest `x.len()`, and without `-` for the smallest, after checking `list.len()`"
         }
         "reversed" | "rev" => "write `x.reverse()` on a list; for text, `text.chars().reverse().join(\"\")`",
-        "zip" => "go over the positions: `for i in 0..a.len() { ... }`",
+        "zip" => "go over the positions: `for i in 0..a.len() { ... }`, or `import \"collections\"` and `both_with(a, b, (x, y) => ...)`",
         "flat" | "flatten" | "flat_map" | "flatMap" => "write `list.fold([], (all, x) => all + x)`",
         "unwrap" | "expect" | "unwrap_or" => "use `x ?? default`, or `match`",
-        "toFixed" => "write `(x * 100.0).round() / 100.0`",
+        "toFixed" => "write `(x * 100.0).round() / 100.0`, or `import \"text\"` and `fixed(x, 2)` for a text",
+        "groupBy" | "groupby" => "write `import \"collections\"` and `list.group_by(x => ...)`, which gives a map of lists",
+        "uniq" | "dedup" | "distinct" => "write `import \"collections\"` and `list.unique()`",
+        "drop" => "write `import \"collections\"` and `list.skip(n)`; `list.pop()` takes the last item away",
+        "chunk" | "batched" | "windowed" => "write `import \"collections\"` and `list.chunks(size)`",
+        "shuffle" | "choice" | "sample" => "write `import \"collections\"` and `list.shuffled()` or `list.pick_one()`, in a function with `needs { Random }`",
+        "average" | "avg" | "stdev" | "std" => "write `import \"math\"` and `mean(list)` or `deviation(list)`, for a list of `float`",
+        "capitalize" | "title" | "titlecase" => "write `import \"text\"` and `text.capitalized()` or `text.title_case()`",
+        "findall" | "finditer" | "matchAll" | "match_all" | "fullmatch" => "write `import \"patterns\"` and `pattern(\"[0-9]+\").all_in(text)`",
+        "strftime" | "toISOString" | "isoformat" | "strptime" => "write `import \"dates\"`, which has `iso()`, `format_date(\"D MMMM YYYY\")` and `read_date(text)`",
         "every" => "write `list.all(x => ...)`",
         "some" => "write `list.any(x => ...)`",
         "first" => "write `list[0]`, after checking `list.len()`",
@@ -227,6 +245,11 @@ impl Sources {
         let text = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
         self.files.push(Source { name: name.to_string(), text });
         self.files.len() as u32 - 1
+    }
+
+    /// Gives a file its text that was added without one.
+    pub fn fill(&mut self, id: u32, text: &str) {
+        self.files[id as usize].text = text.replace("\r\n", "\n");
     }
 
     pub fn text(&self, id: u32) -> &str {

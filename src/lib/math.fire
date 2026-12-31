@@ -1,0 +1,284 @@
+// The library `math`: statistics, whole numbers, equations and curves. Lists are lists of `float`;
+// `xs.map(x => x.to_float())` makes one out of whole numbers.
+
+fn pi() -> float { 3.141592653589793 }
+fn e() -> float { 2.718281828459045 }
+
+// ---- one number ----
+
+fn clamp<T: Ord>(x: T, low: T, high: T) -> T { if x < low { low } else if x > high { high } else { x } }
+
+// `round_to(3.14159, 2)` is 3.14.
+fn round_to(x: float, places: int) -> float {
+    let by = 10.0.pow(places.to_float())
+    (x * by).round() / by
+}
+
+fn to_radians(degrees: float) -> float { degrees * pi() / 180.0 }
+fn to_degrees(radians: float) -> float { radians * 180.0 / pi() }
+
+// ---- statistics ----
+
+fn total(xs: [float]) -> float {
+    // Keeps what gets lost when a small number is added to a large one.
+    let mut sum = 0.0
+    let mut lost = 0.0
+    for x in xs {
+        let next = sum + x
+        lost += if sum.abs() >= x.abs() { sum - next + x } else { x - next + sum }
+        sum = next
+    }
+    sum + lost
+}
+
+// `none` for an empty list, like all of these.
+fn mean(xs: [float]) -> float? { if xs.len() == 0 { none } else { some(total(xs) / xs.len().to_float()) } }
+
+fn median(xs: [float]) -> float? { percentile(xs, 50.0) }
+
+// The number that `percent` percent of the list are below: 50 is the median, and 0 the smallest.
+fn percentile(xs: [float], percent: float) -> float? {
+    if percent < 0.0 || percent > 100.0 { panic("percentile: ${percent} isn't between 0 and 100") }
+    if xs.len() == 0 { return none }
+    let sorted = xs.sort()
+    let at = percent / 100.0 * (xs.len() - 1).to_float()
+    let low = at.to_int()
+    if low + 1 >= xs.len() { return some(sorted[low]) }
+    some(sorted[low] + (sorted[low + 1] - sorted[low]) * (at - low.to_float()))
+}
+
+// How far the numbers are from their mean, squared. For a sample, so it needs two numbers.
+fn variance(xs: [float]) -> float? {
+    if xs.len() < 2 { return none }
+    let middle = mean(xs)?
+    some(total(xs.map(x => (x - middle) * (x - middle))) / (xs.len() - 1).to_float())
+}
+
+// The standard deviation: how far a number usually is from the mean.
+fn deviation(xs: [float]) -> float? { variance(xs).map(v => v.sqrt()) }
+
+// From -1.0 to 1.0: whether `ys` grow when `xs` grow. `none` if one of them never changes.
+fn correlation(xs: [float], ys: [float]) -> float? {
+    let s = spread(xs, ys, "correlation")?
+    if s.xx == 0.0 || s.yy == 0.0 { none } else { some(s.xy / (s.xx.sqrt() * s.yy.sqrt())) }
+}
+
+struct Trend { slope: float, start: float }
+
+// The straight line that fits best: `y = slope * x + start`.
+fn fit_line(xs: [float], ys: [float]) -> Trend? {
+    let s = spread(xs, ys, "fit_line")?
+    if s.xx == 0.0 { return none }
+    let slope = s.xy / s.xx
+    some(Trend { slope: slope, start: s.y - slope * s.x })
+}
+
+private struct Spread { x: float, y: float, xx: float, yy: float, xy: float }
+
+private fn spread(xs: [float], ys: [float], who: str) -> Spread? {
+    if xs.len() != ys.len() { panic("${who}: the lists have ${xs.len()} and ${ys.len()} numbers") }
+    if xs.len() < 2 { return none }
+    let x = mean(xs)?
+    let y = mean(ys)?
+    let both = range(0, xs.len()).map(i => (xs[i] - x) * (ys[i] - y))
+    some(Spread { x: x, y: y, xx: total(xs.map(v => (v - x) * (v - x))), yy: total(ys.map(v => (v - y) * (v - y))), xy: total(both) })
+}
+
+// ---- whole numbers ----
+
+// The largest number that divides both.
+fn gcd(a: int, b: int) -> int {
+    let mut x = a.abs()
+    let mut y = b.abs()
+    while y != 0 {
+        let rest = x % y
+        x = y
+        y = rest
+    }
+    x
+}
+
+// The smallest number that both divide.
+fn lcm(a: int, b: int) -> int { if a == 0 || b == 0 { 0 } else { (a / gcd(a, b) * b).abs() } }
+
+fn power(base: int, exponent: int) -> int {
+    if exponent < 0 { panic("power: the exponent ${exponent} is below zero") }
+    let mut out = 1
+    let mut by = base
+    let mut left = exponent
+    while left > 0 {
+        if left % 2 == 1 { out *= by }
+        left /= 2
+        if left > 0 { by *= by }
+    }
+    out
+}
+
+// `base` to the power of `exponent`, and of that the rest after dividing by `by`, also for very large exponents.
+fn power_rest(base: int, exponent: int, by: int) -> int {
+    if exponent < 0 || by < 1 { panic("power_rest: ${exponent} is below zero, or ${by} below one") }
+    let mut out = 1 % by
+    let mut x = base % by
+    if x < 0 { x += by }
+    let mut left = exponent
+    while left > 0 {
+        if left % 2 == 1 { out = times_rest(out, x, by) }
+        x = times_rest(x, x, by)
+        left /= 2
+    }
+    out
+}
+
+// `a * b % by` without a number that is too large in between.
+private fn times_rest(a: int, b: int, by: int) -> int {
+    if by <= 3037000499 { return a * b % by }
+    let mut out = 0
+    let mut x = a
+    let mut left = b
+    while left > 0 {
+        if left % 2 == 1 { out = if out >= by - x { out - (by - x) } else { out + x } }
+        x = if x >= by - x { x - (by - x) } else { x + x }
+        left /= 2
+    }
+    out
+}
+
+fn is_prime(n: int) -> bool {
+    if n < 2 { return false }
+    for p in [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37] {
+        if n % p == 0 { return n == p }
+    }
+    if n < 1369 { return true }
+    // The test of Miller and Rabin. With these numbers it is right for every `int`.
+    let mut odd = n - 1
+    let mut twos = 0
+    while odd % 2 == 0 {
+        odd /= 2
+        twos += 1
+    }
+    [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37].all(p => {
+        let mut x = power_rest(p, odd, n)
+        let mut good = x == 1 || x == n - 1
+        for i in 1..twos {
+            if !good {
+                x = times_rest(x, x, n)
+                good = x == n - 1
+            }
+        }
+        good
+    })
+}
+
+// All primes below `n`.
+fn primes_below(n: int) -> [int] {
+    let mut crossed = new_bytes(if n > 0 { n } else { 0 })
+    let mut out: [int] = []
+    for i in 2..n {
+        if crossed[i] == 0 {
+            out.push(i)
+            if i <= n / i {
+                let mut k = i * i
+                while k < n {
+                    crossed[k] = 1
+                    k += i
+                }
+            }
+        }
+    }
+    out
+}
+
+// `prime_factors(12)` is `[2, 2, 3]`.
+fn prime_factors(n: int) -> [int] {
+    if n < 1 { panic("prime_factors: ${n} is below one") }
+    let mut out: [int] = []
+    let mut left = n
+    let mut p = 2
+    while p <= left / p {
+        if left % p == 0 {
+            out.push(p)
+            left /= p
+        } else { p += if p == 2 { 1 } else { 2 } }
+    }
+    if left > 1 { out.push(left) }
+    out
+}
+
+fn factorial(n: int) -> int {
+    if n < 0 { panic("factorial: ${n} is below zero") }
+    let mut out = 1
+    for i in 2..=n { out *= i }
+    out
+}
+
+// How many ways there are to choose `k` of `n` things.
+fn combinations(n: int, k: int) -> int {
+    if k < 0 || k > n { return 0 }
+    let few = if k < n - k { k } else { n - k }
+    let mut out = 1
+    for i in 1..=few {
+        let common = gcd(out, i)
+        out = out / common * ((n - few + i) / (i / common))
+    }
+    out
+}
+
+// ---- equations and curves ----
+
+// The `x` with `table * x = right`, such as [[2.0, 1.0], [1.0, 3.0]] and [5.0, 10.0]. `none` if there
+// isn't exactly one answer.
+fn solve(table: [[float]], right: [float]) -> [float]? {
+    let n = table.len()
+    if right.len() != n || !table.all(row => row.len() == n) { panic("solve: it needs as many equations as unknown numbers") }
+    let mut a = table
+    for i in 0..n { a[i].push(right[i]) }
+    let largest = table.fold(0.0, (m, row) => row.fold(m, (m, x) => if x.abs() > m { x.abs() } else { m }))
+    for col in 0..n {
+        let mut best = col
+        for row in col..n { if a[row][col].abs() > a[best][col].abs() { best = row } }
+        if a[best][col].abs() <= largest * 0.000000000001 { return none }
+        let top = a[best]
+        a[best] = a[col]
+        a[col] = top
+        for row in col + 1..n {
+            let by = a[row][col] / top[col]
+            if by != 0.0 { for k in col..=n { a[row][k] -= by * top[k] } }
+        }
+    }
+    let mut out = range(0, n).map(i => 0.0)
+    for back in 0..n {
+        let i = n - 1 - back
+        let mut sum = a[i][n]
+        for k in i + 1..n { sum -= a[i][k] * out[k] }
+        out[i] = sum / a[i][i]
+    }
+    some(out)
+}
+
+// Where `f` is zero between `low` and `high`. `none` if it has the same sign at both ends.
+fn find_zero(f: fn(float) -> float, low: float, high: float) -> float? {
+    let mut a = low
+    let mut b = high
+    let at_a = f(a)
+    if at_a == 0.0 { return some(a) }
+    if f(b) == 0.0 { return some(b) }
+    if (at_a > 0.0) == (f(b) > 0.0) { return none }
+    for i in 0..200 {
+        let middle = a + (b - a) / 2.0
+        if middle == a || middle == b { return some(middle) }
+        let y = f(middle)
+        if y == 0.0 { return some(middle) }
+        if (y > 0.0) == (at_a > 0.0) { a = middle } else { b = middle }
+    }
+    some(a)
+}
+
+// The area below `f` from `low` to `high`.
+fn area_below(f: fn(float) -> float, low: float, high: float) -> float {
+    // Simpson's rule, with many small steps.
+    let steps = 2000
+    let wide = (high - low) / steps.to_float()
+    let mut parts = [f(low), f(high)]
+    for i in 1..steps { parts.push(f(low + wide * i.to_float()) * if i % 2 == 1 { 4.0 } else { 2.0 }) }
+    total(parts) * wide / 3.0
+}

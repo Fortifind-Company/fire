@@ -1,0 +1,102 @@
+// The library `csv`: tables as text, the way spreadsheets save and open them.
+
+// All rows, each with its fields. Fields in quotes can contain commas, new lines and `""` for a quote.
+fn read_csv(text: str) -> Result<[[str]], str> { read_csv_with(text, ",") }
+
+// The same with another sign between the fields, such as ";" or "\t".
+fn read_csv_with(text: str, between: str) -> Result<[[str]], str> {
+    let data = text.to_bytes()
+    let sign = between.to_bytes()
+    if sign.len() != 1 || sign[0] == 34 || sign[0] == 10 || sign[0] == 13 { panic("read_csv_with: \"${between}\" can't be between fields") }
+    let comma = sign[0]
+    let end = data.len()
+    let mut rows: [[str]] = []
+    let mut row: [str] = []
+    // Some programs put three bytes in front that say that this is UTF-8.
+    let mut at = if end >= 3 && data[0] == 239 && data[1] == 187 && data[2] == 191 { 3 } else { 0 }
+    let mut line = 1
+    while at < end {
+        // One field, and the sign after it.
+        let mut field = ""
+        let quoted = data[at] == 34
+        if quoted {
+            let first = line
+            let mut start = at + 1
+            at += 1
+            let mut open = true
+            while open {
+                while at < end && data[at] != 34 {
+                    if data[at] == 10 { line += 1 }
+                    at += 1
+                }
+                if at >= end { return .Err("line ${first}: a quote is opened but never closed") }
+                field += part(data, start, at)
+                at += 1
+                if at < end && data[at] == 34 {
+                    field += "\""
+                    at += 1
+                    start = at
+                } else { open = false }
+            }
+            if at < end && data[at] != comma && data[at] != 10 && data[at] != 13 {
+                return .Err("line ${line}: there is text after a closing quote")
+            }
+        } else {
+            let start = at
+            while at < end && data[at] != comma && data[at] != 10 && data[at] != 13 { at += 1 }
+            field = part(data, start, at)
+        }
+        row.push(field)
+        if at < end && data[at] == comma {
+            at += 1
+            // A sign at the very end has an empty field after it.
+            if at >= end { row.push("") }
+        } else {
+            if at < end && data[at] == 13 { at += 1 }
+            if at < end && data[at] == 10 { at += 1 }
+            line += 1
+            // An empty line is no row.
+            if row.len() > 1 || row[0] != "" || quoted { rows.push(row) }
+            row = []
+        }
+    }
+    if row.len() > 0 { rows.push(row) }
+    .Ok(rows)
+}
+
+private fn part(data: bytes, from: int, to: int) -> str { data.slice(from, to).to_str() ?? "" }
+
+// A table whose first row has the names of the columns: `row["price"]` is a field.
+fn read_table(text: str) -> Result<[[str: str]], str> { read_table_with(text, ",") }
+
+fn read_table_with(text: str, between: str) -> Result<[[str: str]], str> {
+    let rows = read_csv_with(text, between)?
+    if rows.len() == 0 { return .Ok([]) }
+    let names = rows[0]
+    let mut out: [[str: str]] = []
+    for i in 1..rows.len() {
+        if rows[i].len() != names.len() {
+            return .Err("row ${i + 1} has ${rows[i].len()} fields, but there are ${names.len()} columns")
+        }
+        let mut row: [str: str] = [:]
+        for k, name in names { row[name] = rows[i][k] }
+        out.push(row)
+    }
+    .Ok(out)
+}
+
+fn to_csv(rows: [[str]]) -> str { to_csv_with(rows, ",") }
+
+fn to_csv_with(rows: [[str]], between: str) -> str {
+    let quoted = (field: str) => {
+        let special = field.contains(between) || field.contains("\"") || field.contains("\n") || field.contains("\r")
+        if special { "\"${field.replace("\"", "\"\"")}\"" } else { field }
+    }
+    // A row of one empty field would look like an empty line.
+    rows.map(row => if row == [""] { "\"\"\n" } else { row.map(quoted).join(between) + "\n" }).join("")
+}
+
+// The named columns of a table, with their names in the first row.
+fn table_to_csv(columns: [str], table: [[str: str]]) -> str {
+    to_csv([columns] + table.map(row => columns.map(name => row.get(name) ?? "")))
+}

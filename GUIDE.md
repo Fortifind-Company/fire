@@ -100,7 +100,7 @@ Also `Fs.read_text(path) -> str?`, `Fs.write_text(path, text) -> bool`, `Random.
 
 ## Topics
 
-`fire guide <topic>` tells more, `fire guide sort_by` finds where a word is explained, and `fire guide all` gives everything. With tools, call `fire_guide` with a `topic`: `types` (your own, generic ones), `errors`, `methods` (all of them), `lists` (and maps), `services` (files, tests without real ones), `json`, `pages` (websites and apps that look good, without HTML), `web` (servers and APIs), `ai` (ask AI models), `security`, `learning` (train models), `bits` (bytes, fast numbers), `cores` (use all processors), `tests` (tests, several files, making an `.exe`).
+`fire guide <topic>` tells more, `fire guide sort_by` finds where a word is explained, and `fire guide all` gives everything. With tools, call `fire_guide` with a `topic`: `types` (your own, generic ones), `errors`, `methods` (all of them), `lists` (and maps), `services` (files, tests without real ones), `json`, `libraries` (what comes with Fire), `dates`, `patterns` (search in text), `csv`, `math`, `collections` (sets, queues), `text`, `terminal`, `pages` (websites and apps that look good, without HTML), `web` (servers and APIs), `ai` (ask AI models), `security`, `learning` (train models), `bits` (bytes, fast numbers), `cores` (use all processors), `tests` (tests, several files, making an `.exe`).
 
 ## Types of your own
 
@@ -293,6 +293,194 @@ fn main() {
 ```
 
 Structs are objects. An optional field may be missing, and fields you didn't declare are ignored. A field that would be a keyword gets `_` at the end: `in_` is `"in"`. The type must be written down somewhere: in a `let`, a parameter or the result of the function. A function that reads any type says `fn load<T: Json>(text: str) -> Result<T, str> { from_json(text) }`.
+
+## Libraries: what comes with Fire
+
+Each needs its `import` at the top of the file. Their functions can be called like methods: `pad_left(text, 8)` or `text.pad_left(8)`. Nothing is changed in place: write `q = q.add(x)`.
+
+| Import | For |
+|---|---|
+| `import "dates"` | days, times, the calendar |
+| `import "patterns"` | finding parts of a text by their form (regular expressions) |
+| `import "csv"` | tables from and for spreadsheets |
+| `import "math"` | statistics, primes, equations |
+| `import "collections"` | sets, queues, groups, shortest ways |
+| `import "text"` | padding, wrapping, words, numbers with 2 places |
+| `import "terminal"` | command line options, colors, tables, questions |
+| `import "ui"` | pages and apps: topic `pages` |
+| `import "crypto"` | passwords, encryption: topic `security` |
+| `import "learn"` | training models: topic `learning` |
+
+If you use a name from a library without its import, `fire check` says which one to add. Your own functions can have the same names.
+
+## Dates and times
+
+```fire
+import "dates"
+
+fn main() {
+    let day = date(2026, 12, 31) ?? panic("no such day")
+    print(day.iso())                                        // 2026-12-31
+    print(day.plus_days(1).iso())                           // 2027-01-01. Also plus_months, plus_years
+    print("${day.weekday_name()}, week ${day.week_number()}") // Thursday, week 53
+    print(day.format_date("dddd, D MMMM YYYY"))             // Thursday, 31 December 2026
+    match read_date("2027-03-01") {                         // none if the text is no real day
+        some(d) => print(day.days_until(d))                 // 60
+        none => print("not a date")
+    }
+}
+
+test "today" {
+    provide { FixedClock(86400000) } { assert today().iso() == "1970-01-02" }
+}
+```
+
+- `Date { year: int, month: int, day: int }`: `date(year, month, day) -> Date?` `read_date(text) -> Date?` `today()` (needs `Clock`) `iso()` `plus_days(n)` `plus_months(n)` `plus_years(n)` `days_until(other)` `years_until(other)` (an age) `is_before(other)` `weekday()` (1 is Monday) `weekday_name()` `month_name()` `week_number()` `day_of_year()` `day_number()` (for sorting) `midnight()`, and `is_leap_year(year)` `days_in_month(year, month)`.
+- `Moment { date: Date, hour: int, minute: int, second: int }`: `now()` (needs `Clock`) `read_time("2026-12-31T23:59:00Z") -> Moment?` `iso_time()` `plus_minutes(n)` `plus_seconds(n)` `seconds_until(other)` `to_ms()` `moment_of_ms(ms)`.
+- `format_date(form)` for days and `format_time(form)` for moments, with `YYYY` `YY` `MMMM` `MMM` `MM` `M` `DD` `D` `dddd` `ddd` `HH` `H` `mm` `ss`, and text in `[ ]` as it is. `time_words(93784000)` is "1 day 2 h".
+
+All times are in UTC. For a place that is 2 hours ahead: `now().plus_minutes(120)`.
+
+## Patterns: find parts of a text
+
+```fire
+import "patterns"
+
+fn main() {
+    let time = pattern("(\\d+):(?<minutes>\\d\\d)")           // `\\` for each `\` of the pattern
+    match time.first_in("from 9:30 to 17:05") {
+        some(m) => print("${m.text} at ${m.start}: ${m.groups[1]} and ${m.names["minutes"]}") // 9:30 at 5: 9 and 30
+        none => print("no time")
+    }
+    print(time.all_in("from 9:30 to 17:05").map(m => m.text)) // ["9:30", "17:05"]
+    print(time.replace_in("at 9:30", "\$2 past \$1"))         // at 30 past 9
+    print(pattern("[,;] *").split_text("a, b;c"))             // ["a", "b", "c"]
+    print(pattern("[a-z]+@[a-z]+\\.com").fits("ada@fire.com")) // true: the whole text has this form
+}
+```
+
+- `pattern(form)` stops the program if the form has a mistake; `read_pattern(form) -> Result<Pattern, str>` is for forms that people type.
+- `p.is_in(text) -> bool` `p.fits(text) -> bool` `p.first_in(text) -> Match?` `p.all_in(text) -> [Match]` `p.replace_in(text, with)` `p.replace_each(text, m => m.text.upper())` `p.split_text(text)`
+- `Match { text: str, start: int, end: int, groups: [str], names: [str: str] }`. `groups[0]` is the whole match, and a group that found nothing is `""`.
+- Forms: `.` `[a-z]` `[^a-z]` `\\d` `\\w` (letters of all languages, digits and `_`) `\\s` `\\D` `\\W` `\\S` `\\b` `^` `$` `a|b` `( )` `(?: )` `(?<name> )` `*` `+` `?` `{2}` `{2,5}`, with `?` after them for as little as possible. At the start `(?i)` ignores case, and with `(?m)` `^` and `$` are for every line. There is no `(?= )` and no `\\1`.
+
+## Csv: tables as text
+
+```fire
+import "csv"
+
+fn main() {
+    let text = "name,price\ntea,2.50\n\"cake, large\",4\n"
+    match read_table(text) {
+        .Ok(rows) => for row in rows { print("${row["name"]}: ${parse_float(row["price"]) ?? 0.0}") }
+        .Err(why) => print(why)
+    }
+    print(to_csv([["a", "b"], ["say \"hi\"", "1,5"]]))
+}
+```
+
+`read_csv(text) -> Result<[[str]], str>` gives all rows with their fields. `read_table(text) -> Result<[[str: str]], str>` takes the names of the columns from the first row. `to_csv(rows)` and `table_to_csv(["name", "price"], table)` go the other way. With another sign than a comma: `read_csv_with(text, ";")` `read_table_with(text, ";")` `to_csv_with(rows, ";")`. Files come from `Fs.read_text(path)`.
+
+## Math
+
+```fire
+import "math"
+
+fn main() {
+    let xs = [2.0, 4.0, 4.0, 5.0]
+    print(mean(xs) ?? 0.0)                         // 3.75: `none` for an empty list
+    print(round_to(deviation(xs) ?? 0.0, 2))       // 1.26
+    print(prime_factors(84))                       // [2, 2, 3, 7]
+    print(solve([[2.0, 1.0], [1.0, 3.0]], [5.0, 10.0]) ?? []) // [1.0, 3.0]: 2x + y = 5 and x + 3y = 10
+    print(find_zero(x => x * x - 9.0, 0.0, 10.0) ?? 0.0)      // 3.0
+}
+```
+
+- For `[float]`: `total(xs)` `mean(xs) -> float?` `median(xs) -> float?` `percentile(xs, 90.0) -> float?` `variance(xs) -> float?` `deviation(xs) -> float?` (standard deviation of a sample) `correlation(xs, ys) -> float?` `fit_line(xs, ys) -> Trend?` with `slope` and `start`. Whole numbers: `xs.map(x => x.to_float())`.
+- For `int`: `gcd(a, b)` `lcm(a, b)` `power(2, 10)` `power_rest(base, exponent, by)` `is_prime(n)` `primes_below(n)` `prime_factors(n)` `factorial(n)` `combinations(n, k)`.
+- `clamp(x, low, high)` `round_to(x, 2)` `pi()` `e()` `to_radians(x)` `to_degrees(x)` `solve(table, right) -> [float]?` `find_zero(f, low, high) -> float?` `area_below(f, low, high)`.
+
+## Collections: sets, queues, networks
+
+```fire
+import "collections"
+
+fn main() {
+    let mut seen = set(["tea", "cake"])
+    seen = seen.with("tea").with("pie")
+    print("${seen.items()} ${seen.has("pie")} ${seen.count()}") // ["cake", "pie", "tea"] true 3
+
+    let mut jobs = queue(["wash"])            // first in, first out
+    jobs = jobs.add("dry").add_with("fire!", -1.0) // lower ranks come first; `add` has rank 0
+    while jobs.left_in() > 0 {
+        print(jobs.first() ?? "")             // fire!, wash, dry
+        jobs = jobs.rest()                    // the queue without the first one
+    }
+
+    print(group_by(["a", "bb", "c"], w => w.len()))      // [1: ["a", "c"], 2: ["bb"]]
+    print(counts(["x", "y", "x"]))                       // ["x": 2, "y": 1]
+    let roads = ["home": ["shop": 2.0, "park": 5.0], "shop": ["park": 1.0]]
+    match shortest_way(roads, "home", "park") {
+        some(way) => print("${way.stops} ${way.length}") // ["home", "shop", "park"] 3.0
+        none => print("no way")
+    }
+}
+```
+
+- Sets: `set(list)` `has(x)` `with(x)` `without(x)` `items()` `count()` `union(b)` `shared(b)` (in both) `except(b)` `is_part_of(b)`. Their type is `Set<str>`.
+- Queues: `queue(list)` `add(x)` `add_with(x, rank)` `first() -> T?` `first_rank() -> float?` `rest()` `left_in()`. Their type is `Queue<str>`.
+- Lists: `take(xs, 3)` (the first 3, or fewer) `skip(xs, 3)` `unique(xs)` `counts(xs)` `most_common(xs, 3)` `group_by(xs, f)` `chunks(xs, 10)` `joined_lists(lists)` `both_with(a, b, (x, y) => x + y)` `position_of(xs, x) -> int?` `sorted_place(sorted, x)` `shuffled(xs)` and `pick_one(xs) -> T?` (both need `Random`).
+- Networks: `shortest_way(links, from, to) -> Way?` and `in_order(["cake": ["eggs"]]) -> Result<[T], str>`, where everything comes after what it needs.
+
+## Text helpers
+
+```fire
+import "text"
+
+fn main() {
+    print("${pad_right("tea", 8)}${pad_left(fixed(2.5, 2), 6)}") // tea       2.50
+    print(words("  to be\nor not "))                       // ["to", "be", "or", "not"]
+    print(between("<b>hot</b>", "<b>", "</b>") ?? "")      // hot
+    print(slug("Hello, World!"))                           // hello-world
+    print(grouped(1234567, ","))                           // 1,234,567
+    print(closest_word("prnt", ["print", "panic"]) ?? "")  // print
+}
+```
+
+`pad_left(text, width)` `pad_right(text, width)` `centered(text, width)` `shortened(text, width)` `wrapped(text, width)` `indented(text, "  ")` `words(text)` `capitalized(text)` `title_case(text)` `slug(text)` `count_of(text, part)` `before(text, sign)` `after(text, sign)` `between(text, from, to) -> str?` `without_start(text, start)` `without_end(text, end)` `edit_distance(a, b)` `closest_word(word, list) -> str?` `fixed(x, places)` `grouped(n, ",")` `size_words(bytes)`
+
+## Terminal: programs for the command line
+
+```fire
+import "terminal"
+
+// What `fire run greet.fire Ada --times 2 --loud` prints.
+fn greet(args: [str]) -> Result<str, str> {
+    let given = read_options(args, ["loud"], ["times"])?   // options without and with a value
+    if given.words.len() == 0 { return .Err("say who") }
+    let times = parse_int(given.option("times") ?? "1") ?? 1
+    let text = "Hello ${given.words[0]}\n".repeat(times)
+    .Ok(if given.is_on("loud") { text.upper() } else { text })
+}
+
+fn start() needs { Env } {
+    match greet(Env.args()) {
+        .Ok(text) => print(text)
+        .Err(why) => print(why.paint(.Red))
+    }
+}
+
+fn main() {
+    print(text_table(["name", "price"], [["tea", "2.50"], ["cake", "14.00"]])) // numbers go to the right
+    print(progress_line(0.5, 10))                          // #####-----  50%
+}
+
+test "options" { assert greet(["Ada", "--times", "2"]) == .Ok("Hello Ada\nHello Ada\n") }
+```
+
+- `text.paint(.Red)` (`.Green` `.Yellow` `.Blue` `.Violet` `.Cyan` `.Gray` `.Bold` `.Underlined`) `text_table(columns, rows)` `progress_line(part, width)`
+- `read_options(args, switches, names) -> Result<Options, str>`, then `words` `is_on(name)` `option(name) -> str?`
+- Questions need `Console`: `ask_person("Name?") -> str?` `confirm("Delete it?") -> bool` `pick_from("Which one?", ["tea", "cake"]) -> int?`
 
 ## Pages and apps that look good
 

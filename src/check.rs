@@ -605,6 +605,11 @@ fn methods_of(t: &Type) -> &'static str {
     }
 }
 
+/// What to do about a name that only a library has.
+fn from_library(name: &str) -> Option<String> {
+    crate::library_with(name).map(|l| format!("write `import \"{l}\"` at the top of the file, which has it"))
+}
+
 fn is_method(name: &str) -> bool {
     let types = [Type::Str, Type::list(Type::Int), BYTES, FLOATS, Type::Int, Type::Float];
     types.iter().map(methods_of).chain([MAP_METHODS]).any(|all| all.split(' ').any(|m| m == name))
@@ -620,6 +625,9 @@ fn unknown<'a>(span: Span, what: &str, name: &str, options: impl Iterator<Item =
             true => Some(format!("it is a method: `x.{name}(...)`")),
             false => method_habit(name).map(String::from),
         };
+    }
+    if d.help.is_none() && what != "name" {
+        d.help = from_library(name);
     }
     d.help = d.help.or_else(|| closest(name, options));
     d
@@ -963,6 +971,7 @@ fn native(name: &str) -> Option<(Builtin, Vec<Type>, Type)> {
             let (size, turned) = (Type::Int, Type::Bool);
             (Builtin::Product, vec![FLOATS, turned.clone(), FLOATS, turned, size.clone(), size.clone(), size], FLOATS)
         }
+        "native_is_letter" => (Builtin::IsLetter, vec![Type::Int], Type::Bool),
         _ => return None,
     })
 }
@@ -2364,7 +2373,7 @@ impl<'a> Cx<'a> {
                                 _ => "the items must be `int`, `float` or `str`; for others, `sort_by(x => ...)` can sort by a part",
                             }));
                         }
-                        let help = help.or_else(|| closest(&m.text, known.split(' ')));
+                        let help = help.or_else(|| from_library(&m.text)).or_else(|| closest(&m.text, known.split(' ')));
                         match help {
                             Some(h) => d.help(h),
                             None if known.is_empty() => d,

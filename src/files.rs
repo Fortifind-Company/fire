@@ -152,6 +152,29 @@ pub fn own_app() -> Option<(String, Files)> {
     open(&std::env::current_exe().ok()?).ok()?
 }
 
+/// Lets a Windows console show colors, instead of the letters that ask for them.
+pub fn show_colors() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetStdHandle(which: u32) -> isize;
+            fn GetConsoleMode(console: isize, mode: *mut u32) -> i32;
+            fn SetConsoleMode(console: isize, mode: u32) -> i32;
+        }
+        const OUTPUT: u32 = -11i32 as u32;
+        const COLORS: u32 = 4;
+        let mut mode = 0;
+        unsafe {
+            let console = GetStdHandle(OUTPUT);
+            // It fails when the output goes to a file or another program, where nothing is to do.
+            if GetConsoleMode(console, &mut mode) != 0 && mode & COLORS == 0 {
+                SetConsoleMode(console, mode | COLORS);
+            }
+        }
+    }
+}
+
 /// Whether the console closes when this program ends, as after a double click.
 pub fn owns_console() -> bool {
     #[cfg(windows)]

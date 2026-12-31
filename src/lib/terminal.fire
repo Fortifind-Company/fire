@@ -1,0 +1,137 @@
+// The library `terminal`: programs for the command line, with options, colors, tables and questions.
+
+// ---- colors ----
+
+enum Paint { Red, Green, Yellow, Blue, Violet, Cyan, Gray, Bold, Underlined }
+
+// `print("done".paint(.Green))`
+fn paint(text: str, how: Paint) -> str {
+    let code = match how {
+        .Red => 31
+        .Green => 32
+        .Yellow => 33
+        .Blue => 34
+        .Violet => 35
+        .Cyan => 36
+        .Gray => 90
+        .Bold => 1
+        .Underlined => 4
+    }
+    "${escape()}[${code}m${text}${escape()}[0m"
+}
+
+private fn escape() -> str { [27].to_bytes().to_str() ?? "" }
+
+// How many places a text takes up on the screen, without its colors.
+private fn shown_width(text: str) -> int {
+    let parts = text.split(escape())
+    let mut out = parts[0].len()
+    for i in 1..parts.len() { out += parts[i].len() - 1 - (parts[i].find("m") ?? -1) }
+    out
+}
+
+// ---- tables ----
+
+// Columns with their names above, as wide as they need to be. Numbers go to the right.
+fn text_table(columns: [str], rows: [[str]]) -> str {
+    for row in rows { if row.len() != columns.len() { panic("text_table: a row has ${row.len()} fields, but there are ${columns.len()} columns") } }
+    let all = [columns] + rows
+    let widths = range(0, columns.len()).map(k => all.fold(0, (w, row) => if shown_width(row[k]) > w { shown_width(row[k]) } else { w }))
+    let numbers = range(0, columns.len()).map(k => rows.len() > 0 && rows.all(row => row[k] == "" || parse_float(row[k]).is_some()))
+    let line = (row: [str]) => {
+        let mut out: [str] = []
+        for k, field in row {
+            let space = " ".repeat(widths[k] - shown_width(field))
+            out.push(if numbers[k] { space + field } else { field + space })
+        }
+        without_spaces(out.join("  "))
+    }
+    ([line(columns), widths.map(w => "-".repeat(w)).join("  ")] + rows.map(line)).join("\n")
+}
+
+private fn without_spaces(line: str) -> str {
+    let mut end = line.len()
+    while end > 0 && line.slice(end - 1, end) == " " { end -= 1 }
+    line.slice(0, end)
+}
+
+// A bar such as "#####-----  50%". `part` goes from 0.0 to 1.0.
+fn progress_line(part: float, width: int) -> str {
+    let part = if part < 0.0 { 0.0 } else if part > 1.0 { 1.0 } else { part }
+    let full = (part * width.to_float()).round().to_int()
+    let percent = str((part * 100.0).round().to_int())
+    "${"#".repeat(full)}${"-".repeat(width - full)} ${" ".repeat(3 - percent.len())}${percent}%"
+}
+
+// ---- options ----
+
+// What came with the program on the command line: `convert photo.png --size 200 --quiet`.
+struct Options {
+    words: [str]
+    values: [str: str]
+}
+
+// `switches` are the options without a value, like ["quiet"], and `names` those with one, like ["size"].
+// Also understands `--size=200`, and after `--` everything is a word.
+fn read_options(args: [str], switches: [str], names: [str]) -> Result<Options, str> {
+    let mut out = Options { words: [], values: [:] }
+    let mut i = 0
+    let mut open = true
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if !open || !arg.starts_with("--") { out.words.push(arg) }
+        else if arg == "--" { open = false }
+        else {
+            let at = arg.find("=")
+            let name = arg.slice(2, at ?? arg.len())
+            if switches.contains(name) {
+                if at.is_some() { return .Err("--${name} has no value") }
+                out.values[name] = "yes"
+            } else if names.contains(name) {
+                match at {
+                    some(at) => out.values[name] = arg.slice(at + 1, arg.len())
+                    none => {
+                        if i >= args.len() { return .Err("--${name} needs a value") }
+                        out.values[name] = args[i]
+                        i += 1
+                    }
+                }
+            } else { return .Err("there is no option --${name}; there are: ${(switches + names).map(n => "--" + n).join(" ")}") }
+        }
+    }
+    .Ok(out)
+}
+
+fn is_on(o: Options, name: str) -> bool { o.values.has(name) }
+
+fn option(o: Options, name: str) -> str? { o.values.get(name) }
+
+// ---- questions ----
+
+// Waits for an answer. `none` if there is nobody to answer.
+fn ask_person(question: str) -> str? needs { Console } {
+    Console.write("${question} ")
+    Console.read_line()
+}
+
+// Asks until the answer is yes or no.
+fn confirm(question: str) -> bool needs { Console } {
+    while true {
+        let answer = (ask_person("${question} (y/n)") ?? "n").trim().lower()
+        if answer == "y" || answer == "yes" { return true }
+        if answer == "n" || answer == "no" { return false }
+    }
+    false
+}
+
+// Asks until the answer is one of these, by its number.
+fn pick_from(question: str, answers: [str]) -> int? needs { Console } {
+    let list = range(0, answers.len()).map(i => "  ${i + 1}. ${answers[i]}\n").join("")
+    Console.write("${question}\n${list}")
+    while true {
+        let n = parse_int(ask_person("Number:")?.trim()) ?? 0
+        if n >= 1 && n <= answers.len() { return some(n - 1) }
+    }
+    none
+}

@@ -1,0 +1,230 @@
+// The library `dates`: days, times and the calendar. All times are in UTC, the time in London
+// without summer time; `plus_minutes(60)` gives the time one hour further east.
+
+struct Date { year: int, month: int, day: int }
+
+struct Moment { date: Date, hour: int, minute: int, second: int }
+
+private fn month_names() -> [str] {
+    ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+}
+
+private fn day_names() -> [str] { ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"] }
+
+// These two round down, also below zero.
+private fn over(a: int, b: int) -> int { if a % b < 0 { a / b - 1 } else { a / b } }
+private fn left(a: int, b: int) -> int { a - over(a, b) * b }
+
+// ---- days ----
+
+// `none` if there is no such day, like the 30th of February.
+fn date(year: int, month: int, day: int) -> Date? {
+    if month < 1 || month > 12 || day < 1 || day > days_in_month(year, month) { return none }
+    some(Date { year: year, month: month, day: day })
+}
+
+fn is_leap_year(year: int) -> bool { year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) }
+
+fn days_in_month(year: int, month: int) -> int {
+    if month == 2 { if is_leap_year(year) { 29 } else { 28 } }
+    else if month == 4 || month == 6 || month == 9 || month == 11 { 30 }
+    else { 31 }
+}
+
+// The days since the 1st of January 1970. Good for sorting: `dates.sort_by(d => d.day_number())`.
+fn day_number(d: Date) -> int {
+    // The year starts in March here, so that the day of a leap year comes last.
+    let y = if d.month > 2 { d.year } else { d.year - 1 }
+    let m = if d.month > 2 { d.month - 3 } else { d.month + 9 }
+    let days = (153 * m + 2) / 5 + d.day - 1
+    y * 365 + over(y, 4) - over(y, 100) + over(y, 400) + days - 719468
+}
+
+fn date_of_number(number: int) -> Date {
+    let n = number + 719468
+    let part = left(n, 146097)             // days in this part of 400 years
+    let y = (part - part / 1460 + part / 36524 - part / 146096) / 365
+    let days = part - (365 * y + y / 4 - y / 100)
+    let m = (5 * days + 2) / 153
+    let month = if m < 10 { m + 3 } else { m - 9 }
+    let year = y + over(n, 146097) * 400
+    Date { year: if month > 2 { year } else { year + 1 }, month: month, day: days - (153 * m + 2) / 5 + 1 }
+}
+
+fn plus_days(d: Date, days: int) -> Date { date_of_number(d.day_number() + days) }
+
+// The last day of the month if the day doesn't exist there: a month after January 31 is February 28.
+fn plus_months(d: Date, months: int) -> Date {
+    let all = d.year * 12 + d.month - 1 + months
+    let year = over(all, 12)
+    let month = left(all, 12) + 1
+    let last = days_in_month(year, month)
+    Date { year: year, month: month, day: if d.day < last { d.day } else { last } }
+}
+
+fn plus_years(d: Date, years: int) -> Date { d.plus_months(years * 12) }
+
+// How many days `to` comes after `from`. Below zero if it comes before.
+fn days_until(from: Date, to: Date) -> int { to.day_number() - from.day_number() }
+
+fn is_before(a: Date, b: Date) -> bool { a.day_number() < b.day_number() }
+
+// Full years, such as the age of someone born on this day.
+fn years_until(from: Date, to: Date) -> int {
+    let early = to.month < from.month || to.month == from.month && to.day < from.day
+    to.year - from.year - if early { 1 } else { 0 }
+}
+
+// From 1 for Monday to 7 for Sunday.
+fn weekday(d: Date) -> int { left(d.day_number() + 3, 7) + 1 }
+
+fn weekday_name(d: Date) -> str { day_names()[d.weekday() - 1] }
+
+fn month_name(d: Date) -> str { month_names()[d.month - 1] }
+
+fn day_of_year(d: Date) -> int { d.day_number() - Date { year: d.year, month: 1, day: 1 }.day_number() + 1 }
+
+// The number of the week, from 1 to 53. Weeks start on Monday, and week 1 has the first Thursday.
+fn week_number(d: Date) -> int {
+    let thursday = d.plus_days(4 - d.weekday())
+    (thursday.day_of_year() - 1) / 7 + 1
+}
+
+// ---- times ----
+
+fn midnight(d: Date) -> Moment { Moment { date: d, hour: 0, minute: 0, second: 0 } }
+
+// The milliseconds since the start of 1970, like `Clock.now_ms()`.
+fn to_ms(m: Moment) -> int { (((m.date.day_number() * 24 + m.hour) * 60 + m.minute) * 60 + m.second) * 1000 }
+
+fn moment_of_ms(ms: int) -> Moment {
+    let all = over(ms, 1000)
+    let second = left(all, 86400)
+    Moment { date: date_of_number(over(all, 86400)), hour: second / 3600, minute: second / 60 % 60, second: second % 60 }
+}
+
+fn plus_minutes(m: Moment, minutes: int) -> Moment { moment_of_ms(m.to_ms() + minutes * 60000) }
+
+fn plus_seconds(m: Moment, seconds: int) -> Moment { moment_of_ms(m.to_ms() + seconds * 1000) }
+
+fn seconds_until(from: Moment, to: Moment) -> int { (to.to_ms() - from.to_ms()) / 1000 }
+
+fn now() -> Moment needs { Clock } { moment_of_ms(Clock.now_ms()) }
+
+fn today() -> Date needs { Clock } { now().date }
+
+// Such as "2 h 5 min" or "3 days 4 h": the two largest parts of a time in milliseconds.
+fn time_words(ms: int) -> str {
+    let s = ms.abs() / 1000
+    let days = s / 86400
+    let parts = [
+        if days == 0 { "" } else if days == 1 { "1 day" } else { "${days} days" },
+        if s / 3600 % 24 == 0 { "" } else { "${s / 3600 % 24} h" },
+        if s / 60 % 60 == 0 { "" } else { "${s / 60 % 60} min" },
+        if s % 60 == 0 { "" } else { "${s % 60} s" }
+    ]
+    let mut start = 0
+    while start < 3 && parts[start] == "" { start += 1 }
+    if s == 0 { return "0 s" }
+    let end = if start + 2 < 4 { start + 2 } else { 4 }
+    parts.slice(start, end).filter(p => p != "").join(" ")
+}
+
+// ---- text ----
+
+private fn two(n: int) -> str { if n < 10 { "0${n}" } else { str(n) } }
+
+private fn four(n: int) -> str { if n < 0 { "-${four(-n)}" } else { "0".repeat(if n < 1000 { 4 - str(n).len() } else { 0 }) + str(n) } }
+
+// Like "2026-12-31", which every computer understands.
+fn iso(d: Date) -> str { "${four(d.year)}-${two(d.month)}-${two(d.day)}" }
+
+// Like "2026-12-31T23:59:00Z".
+fn iso_time(m: Moment) -> str { "${m.date.iso()}T${two(m.hour)}:${two(m.minute)}:${two(m.second)}Z" }
+
+// In a form like "D MMMM YYYY" for "31 December 2026". The parts are `YYYY` `YY`, `MMMM` (name) `MMM`
+// (short name) `MM` `M`, `DD` `D`, `dddd` (weekday) `ddd` (short), `HH` `H`, `mm`, `ss`. Text in `[ ]` stays as it is.
+fn format_time(m: Moment, form: str) -> str {
+    let d = m.date
+    let parts = [
+        "YYYY": four(d.year), "YY": two(left(d.year, 100)),
+        "MMMM": d.month_name(), "MMM": d.month_name().slice(0, 3), "MM": two(d.month), "M": str(d.month),
+        "DD": two(d.day), "D": str(d.day), "dddd": d.weekday_name(), "ddd": d.weekday_name().slice(0, 3),
+        "HH": two(m.hour), "H": str(m.hour), "mm": two(m.minute), "ss": two(m.second)
+    ]
+    let chars = form.chars()
+    let mut out: [str] = []
+    let mut i = 0
+    while i < chars.len() {
+        if chars[i] == "[" {
+            i += 1
+            while i < chars.len() && chars[i] != "]" {
+                out.push(chars[i])
+                i += 1
+            }
+            i += 1
+        } else {
+            let mut end = i
+            while end < chars.len() && chars[end] == chars[i] && end - i < 4 { end += 1 }
+            // The longest part that there is.
+            let mut found = ""
+            while found == "" && end > i + 1 {
+                found = parts.get(chars.slice(i, end).join("")) ?? ""
+                if found == "" { end -= 1 }
+            }
+            out.push(if found == "" { parts.get(chars[i]) ?? chars[i] } else { found })
+            i = end
+        }
+    }
+    out.join("")
+}
+
+fn format_date(d: Date, form: str) -> str { d.midnight().format_time(form) }
+
+// A number with exactly this many digits.
+private fn digits(text: str, from: int, count: int) -> int? {
+    if text.len() < from + count { return none }
+    let part = text.slice(from, from + count)
+    if !part.to_bytes().to_list().all(b => b >= 48 && b <= 57) { return none }
+    parse_int(part)
+}
+
+// Reads "2026-12-31".
+fn read_date(text: str) -> Date? {
+    let t = text.trim()
+    if t.len() != 10 || t.slice(4, 5) != "-" || t.slice(7, 8) != "-" { return none }
+    date(digits(t, 0, 4)?, digits(t, 5, 2)?, digits(t, 8, 2)?)
+}
+
+// Reads "2026-12-31T23:59:00Z". The seconds, their fractions and the `Z` can be missing, a space can
+// take the place of the `T`, and a time zone like "+02:00" is worked in.
+fn read_time(text: str) -> Moment? {
+    let t = text.trim()
+    if t.len() < 16 || !["T", "t", " "].contains(t.slice(10, 11)) || t.slice(13, 14) != ":" { return none }
+    let day = read_date(t.slice(0, 10))?
+    let hour = digits(t, 11, 2)?
+    let minute = digits(t, 14, 2)?
+    let mut second = 0
+    let mut at = 16
+    if t.slice(at, t.len()).starts_with(":") {
+        second = digits(t, 17, 2)?
+        at = 19
+        if t.slice(at, t.len()).starts_with(".") {
+            at += 1
+            let start = at
+            while digits(t, at, 1).is_some() { at += 1 }
+            if at == start { return none }
+        }
+    }
+    if hour > 23 || minute > 59 || second > 59 { return none }
+    let m = Moment { date: day, hour: hour, minute: minute, second: second }
+    let zone = t.slice(at, t.len())
+    if zone == "" || zone.upper() == "Z" { return some(m) }
+    if zone.len() != 6 || zone.slice(3, 4) != ":" { return none }
+    let ahead = digits(zone, 1, 2)? * 60 + digits(zone, 4, 2)?
+    match zone.slice(0, 1) {
+        "+" => some(m.plus_minutes(-ahead))
+        "-" => some(m.plus_minutes(ahead))
+        _ => none
+    }
+}
