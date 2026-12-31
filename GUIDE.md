@@ -568,7 +568,7 @@ test "finds users" {
 
 ## Native: libraries in C, C++, Rust and other languages
 
-Every library that offers functions in the way of C works: the ones of Windows, `.dll` files of other projects, and your own in C, C++, Rust, Go, Zig or C#. A service says what you need from it, with the types and the order that its documentation gives. Then its functions are called like all others.
+Every library that offers functions in the way of C works: the ones of Windows, `.dll` files of other projects, and your own in C, C++ or Rust. A service says what you need from it, with the types and the order that its documentation gives. Then its functions are called like all others.
 
 ```fire
 service C from "c" {
@@ -605,13 +605,14 @@ fn main() needs { C } {
 | `const Point*`, `Point*` that C fills, `Point` | `ref Point`, `mut Point`, `Point` | a `Point`, declared in the service |
 | `int marks[3]` in a struct | `[i32; 3]` | `[int]` |
 | `int (*f)(int, void*)` | `fn(i32, Ptr) -> i32` | any function value |
-| may be `NULL` | `Ptr?` `str?` `ref Point?` `fn(i32)?` | `none` |
+| may be `NULL` | `Ptr?` `str?` `ref Point?` `fn(i32)?` `(fn(i32) -> i32)?` | `none` |
 
 - The name after `from`: `"kernel32"` and others of the system, `"mylib"` for a file next to the program, or a path from there like `"libs/mylib"`. `.dll` is added. `"c"` is the library of C itself. `fire build` puts libraries that lie next to the program next to the app.
 - `fire check` looks into the library and says which functions it doesn't have. It can't check the types, so take them from the documentation. When a wrong one makes a library crash, the error names the function.
 - `c_size(Time)` is the size of a struct in C, and `c_zero(Time)` one with zeros in it. Many functions of Windows want the size in the first field.
 - Functions with `...` in C, like `printf`, are declared with what you pass. Unions have no form: use `[u8; 16]`.
-- C may keep function values for later, but may only call them on the same thread.
+- C may keep function values for later, but may only call them on the same thread. In a long loop, make a function value once before it.
+- In tools of AI apps, libraries only work after the person allowed them with `fire mcp --allow C`.
 - `import "memory"` (and `needs { Memory }`) reads and writes at addresses: `p.text_at()` `p.wide_text_at()` `p.bytes_at(count)` `p.put_bytes(data)` `p.moved(8)` `p.is_null()` `null()`, `allocate(size)` and `p.release()`. `text_in(data)` and `wide_text_in(units)` give the text that C wrote into `mut bytes` or `mut [u16]`. When C returns a text that you must free, declare a `Ptr`, take `p.text_at()` and give it back with the function of that library.
 - A struct at an address: `fn read_time(to: mut Time, from: Ptr, count: u64) -> Ptr = "memcpy"` in a service from `"c"`.
 - Tests can use the real library with `provide { C } { ... }`, or a layer `layer Fake: C { ... }`. A layer isn't possible when a function has `mut`; then put a service of your own in between.
@@ -625,7 +626,7 @@ extern "C" __declspec(dllexport) int twice(int n) { return n * 2; }
 #[unsafe(no_mangle)] pub extern "C" fn twice(n: i32) -> i32 { n * 2 }
 ```
 
-Go does it with `//export twice` and `-buildmode=c-shared`, Zig with `export fn`, C# with `[UnmanagedCallersOnly(EntryPoint = "twice")]` and `PublishAot`.
+Not tried yet, but made for the same: Go with `//export twice` and `-buildmode=c-shared`, Zig with `export fn`, C# with `[UnmanagedCallersOnly(EntryPoint = "twice")]` and `PublishAot`.
 
 ## Python: use its libraries
 

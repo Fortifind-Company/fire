@@ -1,2 +1,7 @@
 /target
 /bin
+/examples/native/*.dll
+/examples/native/*.lib
+/examples/native/*.exp
+/examples/native/*.obj
+/examples/native/*.pdb

@@ -116,7 +116,7 @@ Thirteen libraries are part of `fire.exe`. `fire guide <name>` tells what each o
 
 ### Libraries in other languages
 
-Fire calls every library that offers functions in the way of C: the ones of Windows, and `.dll` files made with C, C++, Rust, Go, Zig or C#. A service says what it has, and that is all there is to do:
+Fire calls libraries that offer functions in the way of C: the ones of Windows, and your own `.dll` files. C, C++ and Rust are tested; Go, Zig and C# can make such files too, but nobody has tried them with Fire yet. A service says what the library has, and that is all there is to do:
 
 ```
 service Kernel from "kernel32" {
@@ -126,7 +126,9 @@ service Kernel from "kernel32" {
 fn main() needs { Kernel } { print("On for ${Kernel.GetTickCount64() / 3600000} hours") }
 ```
 
-`fire check` looks into the library and finds wrong names, and if a library crashes, the error says in which function. `fire guide native` tells more.
+`fire check` looks into the library and finds wrong names, and if a library crashes, the error says in which function. `fire guide native` tells more. An AI app that is connected to Fire can only use libraries after you allow it with `fire mcp --allow C`.
+
+`import "python"` runs the Python that is installed on the computer inside the program, with everything from `pip install`.
 
 ## Speed
 
@@ -142,6 +144,15 @@ fn main() needs { Kernel } { print("On for ${Kernel.GetTickCount64() / 3600000} 
 | Float arithmetic | 28 | 1739 | 31 |
 
 These are small tests that measure one thing each, so a whole program can turn out differently. With floats, the processor itself is the limit.
+
+Calls into the library of C (`bench/library.fire`), in nanoseconds for each, the middle of 3 runs. Python uses `ctypes`, which comes with it; packages written in C for Python are faster than that. Node has nothing built in to compare with:
+
+| | Fire | Python |
+|---|---|---|
+| Numbers (`abs`) | 4 | 515 |
+| Texts (`strlen`) | 69 | 479 |
+| Structs (`div`) | 145 | 833 |
+| `qsort` that calls back, for one item | 2445 | 14830 |
 
 <details>
 <summary><b>Where the speed comes from</b></summary>

@@ -12,7 +12,8 @@ use std::sync::OnceLock;
 fn folder() -> &'static PathBuf {
     static MADE: OnceLock<PathBuf> = OnceLock::new();
     MADE.get_or_init(|| {
-        let folder = std::env::temp_dir().join(format!("fire-native-{}", std::process::id()));
+        // In the folder of the build, so that every run uses the same one.
+        let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("native");
         std::fs::create_dir_all(&folder).unwrap();
         for source in ["tests/native/shapes.rs", "examples/native/fractal.rs"] {
             let mut rustc = Command::new("rustc");
@@ -150,6 +151,8 @@ fn callbacks() {
     with(all, "let mut t = 0.0\nfor i in 0..1000 { t += S.visit(1, (j, x, n) => i.to_float()) }\nprint(t)", "499500.0");
     fails(all, "for i in 0..200000 { S.visit(1, (j, x, n) => i.to_float()) }", &["too many function values"]);
     fails(all, "let xs = [1.0]\nprint(\"first\")\nS.visit(3, (i, x, name) => xs[i])\nprint(\"never\")", &["index 1 is out of range"]);
+    // The second `use_kept` goes directly from machine code, which has to see the error too.
+    fails(all, "S.keep(none)\nS.use_kept()\nS.keep(some((i, x, name) => [1.0][i]))\nprint(S.use_kept())\nprint(\"never\")", &["index 7 is out of range"]);
     let (ok, out, err) = on("run", &format!("{}fn main() needs {{ S }} {{ print(S.on_thread(x => x + 1)) }}", service(all)));
     assert!(ok && out == "0\n" && err.contains("from a thread of its own"), "{out}{err}");
 }
