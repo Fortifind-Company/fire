@@ -1,0 +1,221 @@
+// Reads Markdown, as far as GUIDE.md and docs.md use it, and makes parts of a page from it.
+
+import "ui"
+import "text"
+import "colors.fire"
+
+enum Block {
+    // How large the title is, from 1, and its words.
+    Title(int, str)
+    Words(str)
+    Points([str])
+    Rows([[str]])
+    // What follows the ``` and the lines up to the next one.
+    Code(str, str)
+}
+
+// ---- reading ----
+
+private fn starts_block(line: str) -> bool {
+    line.trim() == "" || ["```", "#", "- ", "|"].any(sign => line.starts_with(sign))
+}
+
+// `| a | b |` as its cells. A `|` inside of `code` is part of the cell.
+private fn cells(line: str) -> [str] {
+    let mut out: [str] = []
+    let mut cell = ""
+    for i, piece in line.trim().split("`") {
+        if i > 0 { cell += "`" }
+        let parts = if i % 2 == 0 { piece.split("|") } else { [piece] }
+        for n, part in parts {
+            if n > 0 {
+                out.push(cell.trim())
+                cell = ""
+            }
+            cell += part
+        }
+    }
+    out.slice(1, out.len())
+}
+
+fn read_markdown(text: str) -> [Block] {
+    let lines = text.replace("\r\n", "\n").lines()
+    let mut out: [Block] = []
+    let mut i = 0
+    while i < lines.len() {
+        let line = lines[i]
+        let mut taken: [str] = []
+        if line.starts_with("```") {
+            i += 1
+            while i < lines.len() && !lines[i].starts_with("```") {
+                taken.push(lines[i])
+                i += 1
+            }
+            i += 1
+            out.push(.Code(line.slice(3, line.len()).trim(), taken.join("\n")))
+        } else if line.starts_with("#") {
+            let words = line.split(" ")
+            out.push(.Title(words[0].len(), words.slice(1, words.len()).join(" ")))
+            i += 1
+        } else if line.starts_with("- ") {
+            while i < lines.len() && lines[i].starts_with("- ") {
+                taken.push(lines[i].slice(2, lines[i].len()))
+                i += 1
+            }
+            out.push(.Points(taken))
+        } else if line.starts_with("|") {
+            while i < lines.len() && lines[i].starts_with("|") {
+                if !lines[i].starts_with("|--") { taken.push(lines[i]) }
+                i += 1
+            }
+            out.push(.Rows(taken.map(row => cells(row))))
+        } else if line.trim() == "" {
+            i += 1
+        } else {
+            while i < lines.len() && !starts_block(lines[i]) {
+                taken.push(lines[i])
+                i += 1
+            }
+            out.push(.Words(taken.join(" ")))
+        }
+    }
+    out
+}
+
+// The part of a text from one `## title` to the next.
+fn chapter(all: [Block], title: str) -> [Block] {
+    let mut out: [Block] = []
+    let mut inside = false
+    for block in all {
+        match block {
+            .Title(2, words) => { inside = words == title }
+            _ => {}
+        }
+        if inside { out.push(block) }
+    }
+    out
+}
+
+// ---- showing ----
+
+// Words with `code`, **bold** and [links](url). After "topic", the name of a page in `pages` becomes a link to it.
+fn rich(text: str, pages: [str: str]) -> [Ui] {
+    let mut out: [Ui] = []
+    let pieces = text.split("`")
+    for i, piece in pieces {
+        if i % 2 == 0 {
+            for n, part in piece.split("**") {
+                if n % 2 == 0 { out += with_links(part) } else { out.push(bold(part)) }
+            }
+        } else {
+            let code = tag("code", [Ui.Text(piece)])
+            match pages.get(piece) {
+                some(url) => out.push(if pieces[i - 1].ends_with("topic ") { tag("a", [code]).attr("href", url) } else { code })
+                none => out.push(code)
+            }
+        }
+    }
+    out
+}
+
+private fn with_links(text: str) -> [Ui] {
+    let mut out: [Ui] = []
+    let mut rest = text
+    while rest.contains("](") {
+        let words = before(rest, "](")
+        let start = words.split("[")
+        let after_words = after(rest, "](")
+        out.push(Ui.Text(start.slice(0, start.len() - 1).join("[")))
+        out.push(link(start[start.len() - 1], before(after_words, ")")))
+        rest = after(after_words, ")")
+    }
+    if rest != "" { out.push(Ui.Text(rest)) }
+    out
+}
+
+// Lines for a terminal: notes start with `#`, and what Fire writes in front of what you type is not yours.
+private fn lines_of(code: str) -> Ui {
+    let mut inside: [Ui] = []
+    for i, line in code.lines() {
+        if i > 0 { inside.push(Ui.Text("\n")) }
+        let sign = "fire> "
+        if line.trim().starts_with("#") {
+            inside.push(tag("span", [Ui.Text(line)]).class("note"))
+        } else if line.starts_with(sign) {
+            inside += [tag("span", [Ui.Text(sign)]).class("key"), Ui.Text(without_start(line, sign))]
+        } else {
+            inside.push(Ui.Text(line))
+        }
+    }
+    tag("pre", [tag("code", inside)]).attr("tabindex", "0").class("code")
+}
+
+private fn box(title: str, inside: Ui, copied: str) -> Ui {
+    let strip = [Ui.Text(title)] + if copied == "" { [] } else { [copy_button("Copy this code", copied)] }
+    tag("figure", [tag("figcaption", strip), inside]).class("box")
+}
+
+// The word after ``` says what it is: a language, the name of a file, `terminal`, `prompt`, `output` or `usage`.
+private fn show_code(kind: str, code: str) -> Ui {
+    match kind {
+        "output" => tag("pre", [Ui.Text(code)]).attr("tabindex", "0").class("said")
+        "usage" => tag("pre", [Ui.Text(code)]).attr("tabindex", "0").class("usage")
+        "terminal" => box("Terminal", lines_of(code), code)
+        "prompt" => box("Terminal", lines_of(code), "")
+        "" => box("Fire", colored(code), code)
+        "fire" => box("Fire", colored(code), code)
+        "cpp" => box("C++", colored(code), code)
+        "rust" => box("Rust", colored(code), code)
+        _ => box(kind, if kind.ends_with(".fire") { colored(code) } else { lines_of(code) }, code)
+    }
+}
+
+private fn row_of(name: str, row: [str], pages: [str: str]) -> Ui {
+    tag("tr", row.map(cell => {
+        let inside = tag(name, rich(cell, pages))
+        if name == "th" { inside.attr("scope", "col") } else { inside }
+    }))
+}
+
+fn show_block(block: Block, pages: [str: str]) -> Ui {
+    match block {
+        // A title is a link to itself, so that people can copy its address.
+        .Title(size, words) => {
+            let name = slug(words)
+            tag("h${size}", [tag("a", rich(words, pages)).attr("href", "#${name}")]).id(name)
+        }
+        .Words(text) => tag("p", rich(text, pages))
+        .Points(all) => tag("ul", all.map(text => tag("li", rich(text, pages))))
+        .Rows(rows) => {
+            let body = rows.slice(1, rows.len()).map(row => row_of("td", row, pages))
+            // On a small screen a wide table scrolls by itself, also with the keyboard.
+            tag("div", [tag("table", [tag("thead", [row_of("th", rows[0], pages)]), tag("tbody", body)])])
+                .class("table").attr("tabindex", "0")
+        }
+        .Code(kind, code) => show_code(kind, code)
+    }
+}
+
+// ---- tests ----
+
+test "reads all kinds of blocks" {
+    let all = read_markdown("## A title\nSome words\nover two lines.\n- one\n- two\n\n| a | b |\n|---|---|\n| `x|y` | z |\n\n```fire\nlet x = 1\n\n# 2\n```\nend")
+    assert all == [
+        .Title(2, "A title"), .Words("Some words over two lines."), .Points(["one", "two"])
+        , .Rows([["a", "b"], ["`x|y`", "z"]]), .Code("fire", "let x = 1\n\n# 2"), .Words("end")
+    ]
+    assert chapter(read_markdown("# T\n## A\none\n## B\ntwo\n### C\nthree"), "B") == [.Title(2, "B"), .Words("two"), .Title(3, "C"), .Words("three")]
+}
+
+test "shows words" {
+    let html = rich("A **bold** `x < 1` and [a link](https://a.com/), topic `web`, `web`.", ["web": "../web/"]).map(u => to_html(u)).join("")
+    assert html == "A <strong>bold</strong> <code>x &lt; 1</code> and <a href='https://a.com/'>a link</a>, topic <a href='../web/'><code>web</code></a>, <code>web</code>."
+    assert to_html(show_block(.Title(3, "Your `own` types"), [:])) == "<h3 id='your-own-types'><a href='#your-own-types'>Your <code>own</code> types</a></h3>"
+}
+
+test "code can be copied as it is" {
+    let code = "print(\"a < b\") // yes"
+    assert to_html(show_block(.Code("fire", code), [:])).contains("data-copy='${html_escape(code)}'")
+    assert to_html(show_block(.Code("prompt", "fire> 1 + 1\n2: int"), [:])).contains("<span class='key'>fire&gt; </span>1 + 1\n2: int")
+    assert !to_html(show_block(.Code("output", "3"), [:])).contains("data-copy")
+}

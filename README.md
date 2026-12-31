@@ -4,6 +4,7 @@
 
 <p align="center">
   <a href="https://fortifind-company.github.io/fire/"><b>Website</b></a> &nbsp;·&nbsp;
+  <a href="https://fortifind-company.github.io/fire/docs/"><b>Docs</b></a> &nbsp;·&nbsp;
   <a href="#start"><b>Start</b></a> &nbsp;·&nbsp;
   <a href="#what-you-can-make"><b>What you can make</b></a> &nbsp;·&nbsp;
   <a href="#libraries"><b>Libraries</b></a> &nbsp;·&nbsp;
@@ -265,6 +266,8 @@ Your program answers one web request at a time, so `handle` never has to think a
 `lexer.rs` → `parser.rs` → `check.rs` (types and services, with `exhaustive.rs` for `match`) → `jit.rs` (machine code, made in memory each time a program starts, with [Cranelift](https://cranelift.dev); `moves.rs` finds the last use of each variable, so that its value moves on instead of being copied) → `runtime.rs` (what that code calls for text, maps, services and errors), with the containers for structs and maps in `values.rs`, texts in `text.rs` and the allocator in `memory.rs`. Small functions that only use numbers become part of the code that calls them. `parallel.rs` gives every processor core the whole program for itself, so nothing is shared while they work. The built-in services and layers are declared in `prelude.fire`. JSON is in `json.rs`, bytes in `bytes.rs`, files, programs and connections in `system.rs`, the library `crypto` in `crypto.fire` and `crypto.rs`, the library `learn` in `learn.fire` and `matrix.rs`, the library `database` in `lib/database.fire` and `database.rs`, the libraries for everyday work in `lib/`, libraries in other languages in `check/library.rs` (their declarations), `dll.rs` (finding and loading), `foreign.rs` (calls there and back) and `crash.rs`, the web client and server in `web.rs`, app windows in `window.rs`, pages and apps in `ui/` (most of it is Fire), apps made by `fire build` in `files.rs`, the connection for AI apps in `mcp.rs`, and the guide by topic in `guide.rs`.
 
 `cargo test` runs everything.
+
+The [docs](https://fortifind-company.github.io/fire/docs/) are a part of the website: `website/docs.md` is the page about installing and commands, and the others are made from `GUIDE.md`.
 
 `fire run website/main.fire` shows the website on this computer, and `fire run website/main.fire build <folder>` writes its files. The branch `gh-pages` holds the files that are online.
 

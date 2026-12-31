@@ -1,0 +1,33 @@
+// What the front page and the docs both need.
+
+import "ui"
+import "style.fire"
+
+fn repository() -> str { "https://github.com/Fortifind-Company/fire" }
+fn file_link(words: str, path: str) -> Ui { link(words, "${repository()}/blob/main/${path}") }
+
+fn read(path: str) -> str needs { Fs } {
+    match Fs.read_text(path) {
+        some(text) => text.replace("\r\n", "\n")
+        none => panic("can't read ${path}; start this from the folder of Fire: fire run website/main.fire")
+    }
+}
+
+// The bar at the top. `root` leads to the front page: "" on the page itself, and "../" one folder below.
+fn top(logo: str, root: str, more: [Ui]) -> Ui {
+    let home = tag("a", [Ui.Html(logo), Ui.Text("Fire")]).attr("href", if root == "" { "#main" } else { root }).class("brand")
+    let docs = link("Docs", "${root}docs/")
+    let links = [
+        if root == "" { docs } else { docs.attr("aria-current", "true") }, link("Examples", "${root}#programs"), link("Speed", "${root}#speed")
+        , link("Libraries", "${root}#libraries"), link("GitHub", repository())
+    ]
+    let bar = tag("nav", [home, tag("div", links).class("links")] + more).attr("aria-label", "Main")
+    tag("header", [bar]).class("top")
+}
+
+fn footer(root: str) -> [Ui] {
+    [
+        line([Ui.Text("This website is a Fire program, and so is the fire. "), link("See how it is made", "${repository()}/tree/main/website")])
+        , line([link("Docs", "${root}docs/"), Ui.Text("  "), link("Examples", "${repository()}/tree/main/examples"), Ui.Text("  "), link("Releases", "${repository()}/releases")])
+    ]
+}

@@ -5,17 +5,9 @@
 import "ui"
 import "blaze.fire"
 import "colors.fire"
+import "docs.fire"
+import "shared.fire"
 import "style.fire"
-
-fn repository() -> str { "https://github.com/Fortifind-Company/fire" }
-fn file_link(words: str, path: str) -> Ui { link(words, "${repository()}/blob/main/${path}") }
-
-fn read(path: str) -> str needs { Fs } {
-    match Fs.read_text(path) {
-        some(text) => text.replace("\r\n", "\n")
-        none => panic("can't read ${path}; start this from the folder of Fire: fire run website/main.fire")
-    }
-}
 
 fn sample(name: str) -> str needs { Fs } { read("website/samples/${name}") }
 
@@ -137,13 +129,6 @@ fn shelf() -> Ui {
 
 // ---- the page ----
 
-fn top(logo: str) -> Ui {
-    let home = tag("a", [Ui.Html(logo), Ui.Text("Fire")]).attr("href", "#main").class("brand")
-    let links = [link("Examples", "#programs"), link("Speed", "#speed"), link("Libraries", "#libraries"), link("GitHub", repository())]
-    let bar = tag("nav", [home, tag("div", links).class("links")]).attr("aria-label", "Main")
-    tag("header", [bar]).class("top")
-}
-
 fn coal_part(title: str, blocks: [Ui]) -> Ui { tag("section", [heading(title).reveal(.Up)] + blocks).class("coal") }
 
 fn website() -> Page needs { Fs } {
@@ -186,7 +171,7 @@ fn website() -> Page needs { Fs } {
             text("Connect an app such as Claude, Codex or Cursor, and it can check, test and run its own Fire code. It can't touch your files or the web unless you allow it.")
         ]), stack([
             colored("fire guide     // the language on two pages\nfire mcp       // how to connect AI apps"),
-            line([file_link("Read the guide", "GUIDE.md")])
+            line([link("Read the docs", "docs/")])
         ]))
     ])
 
@@ -210,11 +195,8 @@ fn website() -> Page needs { Fs } {
     let page = page("Fire, a small language that runs fast", look(), [
         start, touches, section("What you can write with it", chooser(all)).id("programs"), speed, inside, models, begin
     ])
-    Page { ..page, top: [top(read("assets/logo.svg"))] }
-        .with_footer([
-            line([Ui.Text("This website is a Fire program, and so is the fire. "), link("See how it is made", "${repository()}/tree/main/website")])
-            , line([file_link("Guide", "GUIDE.md"), Ui.Text("  "), link("Examples", "${repository()}/tree/main/examples"), Ui.Text("  "), link("Releases", "${repository()}/releases")])
-        ])
+    Page { ..page, top: [top(read("assets/logo.svg"), "", [])] }
+        .with_footer(footer(""))
         .with_icon("🔥")
         .with_about("Fire is a small programming language for Windows. One program makes websites, desktop apps, databases and models that learn.")
         .with_css(styles())
@@ -245,18 +227,26 @@ fn handle(request: Request, blaze: bytes) -> Response needs { Fs } {
         "/" => page_reply(200, website())
         "/blaze.png" => file_reply("image/png", blaze)
         "/coffee.png" => folder_reply("website", "coffee.png")
-        _ => text_reply(404, "not found")
+        _ => match docs_reply(request.path()) {
+            some(reply) => reply
+            none => text_reply(404, "not found")
+        }
     }
 }
 
-// Writes every file that a web host needs. The first one that fails is named.
+// Writes every file that a web host needs, and says how many. The first one that fails is named.
 fn write_all(folder: str) -> Result<int, str> needs { Fs } {
     Fs.make_folder(folder)
     let picture = Fs.read_bytes("website/coffee.png") ?? return .Err("can't read website/coffee.png")
-    if !Fs.write_text("${folder}/index.html", page_html(website())) { return .Err("can't write ${folder}/index.html") }
     if !Fs.write_bytes("${folder}/blaze.png", to_png(blaze_picture(ash(), coal()))) { return .Err("can't write ${folder}/blaze.png") }
     if !Fs.write_bytes("${folder}/coffee.png", picture) { return .Err("can't write ${folder}/coffee.png") }
-    .Ok(3)
+    let mut pages = docs_pages()
+    pages[""] = website()
+    for path, page in pages {
+        Fs.make_folder("${folder}/${path}")
+        if !Fs.write_text("${folder}/${path}index.html", page_html(page)) { return .Err("can't write ${folder}/${path}index.html") }
+    }
+    .Ok(pages.len() + 2)
 }
 
 fn main() needs { Env, Fs, Server } {

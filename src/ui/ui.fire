@@ -33,6 +33,8 @@ enum Hover { Still, Lift, Glow, Tilt, Grow }
 struct Page {
     title: str
     theme: Theme
+    // The theme for people whose computer is set to dark.
+    dark: Theme?
     backdrop: Backdrop
     // A sentence for search engines and shared links.
     about: str
@@ -90,7 +92,7 @@ fn theme(look: Look) -> Theme {
 
 fn page(title: str, look: Theme, body: [Ui]) -> Page {
     Page {
-        title: title, theme: look, backdrop: .Plain, about: "", language: "en", icon: ""
+        title: title, theme: look, dark: none, backdrop: .Plain, about: "", language: "en", icon: ""
         top: [], body: body, bottom: [], styles: [], scripts: [], timers: [], keys: []
     }
 }
@@ -105,6 +107,9 @@ fn with_nav(page: Page, name: str, links: [Ui]) -> Page {
 fn with_footer(page: Page, blocks: [Ui]) -> Page {
     Page { ..page, bottom: [tag("footer", blocks).class("bottom")] }
 }
+
+// A second theme for people whose computer is set to dark. `look_button` lets everybody choose.
+fn with_dark(page: Page, look: Theme) -> Page { Page { ..page, dark: some(look) } }
 
 fn with_backdrop(page: Page, backdrop: Backdrop) -> Page { Page { ..page, backdrop: backdrop } }
 fn with_icon(page: Page, icon: str) -> Page { Page { ..page, icon: icon } }
@@ -262,7 +267,7 @@ fn ticker(items: [str]) -> Ui {
 
 enum Icon {
     Arrow, Back, Check, Cross, Plus, Minus, Search, Star, Heart, Bolt, Flame, Shield, Lock, Clock, Calendar, Mail
-    Person, Home, Gear, Chart, Code, Globe, Play, Pause, Trash, Pencil, Download, Sun, Moon, Cloud, Warning, Eye
+    Person, Home, Gear, Chart, Code, Globe, Play, Pause, Trash, Pencil, Download, Sun, Moon, Cloud, Warning, Eye, Copy
 }
 
 fn icon(which: Icon) -> Ui {
@@ -299,6 +304,7 @@ fn icon(which: Icon) -> Ui {
         .Cloud => "M7 18a4 4 0 0 1 0-8 5.500 5.500 0 0 1 10.500 1A3.500 3.500 0 0 1 17 18z"
         .Warning => "M12 4l9 16H3zM12 10v4M12 17v.1"
         .Eye => "M3 12c3-5 6-6 9-6s6 1 9 6c-3 5-6 6-9 6s-6-1-9-6zM12 9.500a2.500 2.500 0 1 1 0 5 2.500 2.500 0 0 1 0-5z"
+        .Copy => "M9 9h11v11H9zM6 15H4V4h11v2"
     }
     let shape = tag("path", []).attr("d", path)
     tag("svg", [shape]).attr("viewBox", "0 0 24 24").attr("aria-hidden", "true").class("icon")
@@ -316,6 +322,17 @@ fn icon_button<M>(which: Icon, words: str, message: M) -> Ui {
     tag("button", [icon(which)]).attr("type", "button").attr("data-do", to_json(message))
         .attr("aria-label", words).attr("title", words).class("button icon-only")
 }
+
+// A button that is only for the browser. The page's own script knows what it does.
+private fn tool(words: str, icons: [Ui]) -> Ui {
+    tag("button", icons).attr("type", "button").attr("aria-label", words).attr("title", words).class("button icon-only two")
+}
+
+// Puts `what` on the clipboard. `words` are for people who can't see the icon.
+fn copy_button(words: str, what: str) -> Ui { tool(words, [icon(.Copy), icon(.Check)]).attr("data-copy", what) }
+
+// Switches between the two themes of a page that has `with_dark`, also for the next visit.
+fn look_button(words: str) -> Ui { tool(words, [icon(.Moon), icon(.Sun)]).attr("data-look-button", "") }
 
 // A link that looks like a button.
 fn go(words: str, url: str) -> Ui { link(words, url).class("button") }
@@ -559,9 +576,20 @@ private fn on_accent(t: Theme) -> str {
 }
 
 private fn look_css(page: Page) -> str {
-    let t = page.theme
+    let one = ":root{${theme_css(page.theme)}}"
+    match page.dark {
+        some(dark) => {
+            let other = theme_css(dark)
+            // On paper, everybody gets the first one.
+            "${one}@media screen{:root[data-look=dark]{${other}}}@media screen and (prefers-color-scheme:dark){:root:not([data-look=light]){${other}}}"
+        }
+        none => one
+    }
+}
+
+private fn theme_css(t: Theme) -> str {
     let scheme = if light(t.ground) < 0.2 { "dark" } else { "light" }
-    ":root{color-scheme:${scheme};--on-color:${on_accent(t)};--ground:${t.ground};--raised:${t.raised};--ink:${t.ink};--soft:${t.soft};--accent-color:${t.accent};--title-font:${t.title_font};--text-font:${t.text_font};--round:${t.round}px}"
+    "color-scheme:${scheme};--on-color:${on_accent(t)};--ground:${t.ground};--raised:${t.raised};--ink:${t.ink};--soft:${t.soft};--accent-color:${t.accent};--title-font:${t.title_font};--text-font:${t.text_font};--round:${t.round}px"
 }
 
 private fn motion_name(motion: Motion) -> str {
@@ -600,7 +628,12 @@ private fn whole_html(page: Page, live: bool) -> str {
     let title = html_escape(page.title)
     let about = html_escape(page.about)
     let mut head = "<meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>${title}</title>"
-    head += "<meta property='og:title' content='${title}'><meta name='theme-color' content='${html_escape(page.theme.ground)}'>"
+    head += "<meta property='og:title' content='${title}'>"
+    match page.dark {
+        some(dark) => { head += "<meta name='theme-color' media='(prefers-color-scheme: dark)' content='${html_escape(dark.ground)}'>" }
+        none => {}
+    }
+    head += "<meta name='theme-color' content='${html_escape(page.theme.ground)}'>"
     if about != "" { head += "<meta name='description' content='${about}'><meta property='og:description' content='${about}'>" }
     let letter = if page.icon == "" { page.title.slice(0, if page.title == "" { 0 } else { 1 }) } else { page.icon }
     let back = if page.icon == "" { "<rect width='32' height='32' rx='7' fill='${page.theme.accent}'/>" } else { "" }
