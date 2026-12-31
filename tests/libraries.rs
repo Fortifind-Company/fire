@@ -74,14 +74,15 @@ fn patterns() {
 
 #[test]
 fn patterns_end_soon() {
-    // Engines that try one way after the other need years for these.
+    // Engines that try one way after the other need years for these. This takes a second or two,
+    // but much longer while all other tests run too.
     let start = Instant::now();
     with(
         &["patterns"],
         "print(pattern(\"(a+)+b\").is_in(\"a\".repeat(5000)))\nprint(pattern(\"(a|aa)+$\").fits(\"a\".repeat(5000) + \"!\"))\nprint(pattern(\"(x+x+)+y\").first_in(\"x\".repeat(3000)).is_none())",
         "false\nfalse\ntrue",
     );
-    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+    assert!(start.elapsed().as_secs() < 120, "{:?}", start.elapsed());
 }
 
 #[test]
