@@ -108,6 +108,7 @@ impl Parser {
             (_, _, ";") if wanted == "`]`" => "[int; 2]",
             (_, _, ";") if wanted == "`,` or `]`" => "[0; 5]",
             (_, _, "0") if wanted == "a field or method name" => "x.0",
+            (_, ".", "none") => ".none",
             (_, "f" | "F" | "r" | "b" | "u", "\"") => "f\"",
             (_, "print" | "println" | "echo" | "puts", "\"" | "0") => "println",
             (_, "vec", "!") => "Vec",

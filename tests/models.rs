@@ -65,6 +65,15 @@ const HABITS: &[(&str, &str, &str)] = &[
     ("let m: [str: int] = []", "an empty map is `[:]`", "let m: [str: int] = [:]\nif m.len() == 0 { print(\"ok\") }"),
     ("let n = 3\nprint(n.to_int())", "already `int`; leave `.to_int()` out", "let n = 3\nif n == 3 { print(\"ok\") }"),
     ("print(total)", "exists only in the function or test that makes it", "let total = 1\nif total == 1 { print(\"ok\") }"),
+    ("let a: int? = .none", "write `none` without the point", "let x: int? = none\nif x == none { print(\"ok\") }"),
+    ("let a: int? = .some(1)", "`some(x)` for a value", "let a: int? = some(1)\nif a != none { print(\"ok\") }"),
+    ("let a: int? = .None", "write `none` without the point", "print(\"ok\")"),
+    ("let a: int? = none\nif a.none { }", "`x == none` asks", "let x: int? = none\nif x == none { print(\"ok\") }"),
+    ("let a: int? = none\nmatch a { .Some(x) => {}, .None => {} }", "`some(x)` and `none`, without a point", "let a: int? = none\nmatch a { some(x) => {}, none => print(\"ok\") }"),
+    ("print([\"a\"].max_by(x => x.len()))", "`list.sort_by(x => -x.len())[0]` for the item with the largest", "let list = [\"z\", \"ok\", \"y\"]\nprint(list.sort_by(x => -x.len())[0])"),
+    ("print([\"a\"].max(x => x.len()))", "`list.sort_by(x => -x.len())[0]`", "let list = [\"abc\", \"ok\"]\nprint(list.sort_by(x => x.len())[0])"),
+    ("print([\"a\"].sort(x => x.len()))", "write `list.sort_by(x => x.len())`", "let list = [\"bcd\", \"a\"]\nif list.sort_by(x => x.len()) == [\"a\", \"bcd\"] { print(\"ok\") }"),
+    ("let m = [\"a\": 1]\nprint(m.max_by(x => x))", "`map.keys().sort_by(key => -map[key])[0]`", "let map = [\"a\": 1, \"ok\": 5, \"z\": 3]\nprint(map.keys().sort_by(key => -map[key])[0])"),
     ("let m = [\"a\": 2]\nif m.get(\"a\") ?? \"\" == 2 { }", "expected", "let m = [\"a\": 2]\nif m.get(\"a\") ?? 0 == 2 && m.get(\"b\") ?? 1 + 1 > 1 { print(\"ok\") }"),
 ];
 
@@ -102,6 +111,7 @@ fn hints_for_habits() {
         ("use std::fs;", "needs no import"),
         ("fn main(args: [str]) { }", "Env.args()"),
         ("fn main() {\nlet inputs = [1]\nprint(input)\n}", "did you mean `inputs`?"),
+        ("enum Maybe { Some(int), None }\nfn main() { let m = .Some(1) }", "write the enum's name first, like `Shape.Some`"),
     ] {
         rejects(bad, hint);
     }

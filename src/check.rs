@@ -2073,8 +2073,12 @@ impl<'a> Cx<'a> {
     fn dot_variant(&mut self, v: &Name, args: &[Expr], span: Span, want: Option<&Type>) -> Res<Typed> {
         match want {
             Some(Type::Enum(id, _)) => self.variant(*id, v, args, span, want),
-            _ => Err(Diag::new(span, format!("can't tell which enum `.{}` belongs to", v.text))
-                .help(format!("write the enum's name first, like `Shape.{}`", v.text))),
+            _ => Err(Diag::new(span, format!("can't tell which enum `.{}` belongs to", v.text)).help(match v.text.as_str() {
+                "some" | "Some" | "None" if !self.defs.enums.iter().any(|(_, variants, _)| variants.iter().any(|x| x.0 == v.text)) => {
+                    habit(".none").unwrap_or_default().to_string()
+                }
+                name => format!("write the enum's name first, like `Shape.{name}`"),
+            })),
         }
     }
 
@@ -2341,6 +2345,9 @@ impl<'a> Cx<'a> {
                             (Type::Map(..), "map" | "filter" | "fold" | "any" | "all" | "find" | "forEach" | "for_each" | "each") => {
                                 Some("go through it with `for key, value in map { ... }`, or use the lists `map.keys()` and `map.values()`".to_string())
                             }
+                            (Type::Map(..), "max" | "min" | "max_by" | "min_by" | "max_by_key" | "min_by_key") => Some(
+                                "the key with the largest value is `map.keys().sort_by(key => -map[key])[0]`, and without `-` the one with the smallest".to_string(),
+                            ),
                             (Type::Int, "to_int") | (Type::Float, "to_float") => {
                                 Some(format!("it is already `{}`; leave `.{}()` out", self.show(t), m.text))
                             }
@@ -2368,6 +2375,13 @@ impl<'a> Cx<'a> {
             }
         };
         let params: Vec<_> = params.into_iter().map(|t| ("value".to_string(), t)).collect();
+        if let (Type::List(_), "sort" | "min" | "max", [_]) = (&t, m.text.as_str(), args) {
+            let help = match m.text.as_str() {
+                "sort" => "to sort by something else, write `list.sort_by(x => x.len())`; `x => -x.len()` puts the largest first",
+                _ => method_habit("max_by").unwrap_or_default(),
+            };
+            return Err(Diag::new(span, format!("`{}` takes 0 arguments, not 1", m.text)).help(help));
+        }
         let args = self.args(&m.text, &params, args, span)?;
         if method == Method::ListParallelMap {
             let uses = match &args[0].kind {
@@ -2471,7 +2485,13 @@ impl<'a> Cx<'a> {
         if matches!((ty, &p.kind), (Type::Var(_), PatternKind::Variant(..))) {
             return Err(self.unknown_type(p.span));
         }
-        let wrong = |cx: &Self| Diag::new(p.span, format!("this pattern can't match `{}`", cx.show(ty)));
+        let wrong = |cx: &Self| {
+            let mut d = Diag::new(p.span, format!("this pattern can't match `{}`", cx.show(ty)));
+            if let (PatternKind::Variant(..), Type::Opt(_)) = (&p.kind, ty) {
+                d.help = Some("the patterns for a value that may be missing are `some(x)` and `none`, without a point".into());
+            }
+            d
+        };
         Ok(match (&p.kind, ty) {
             (PatternKind::Wild, _) => Pat::Wild,
             (PatternKind::Bind(n), _) => {

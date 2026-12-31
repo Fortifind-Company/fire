@@ -104,6 +104,7 @@ pub fn habit(word: &str) -> Option<&'static str> {
         "[int; 2]" => "a list type has no length: write `[int]`",
         "[0; 5]" => "write `range(0, 5).map(i => 0)`",
         "x.0" => "there are no tuples: list items are `xs[0]`, and a map is `for key, value in map { ... }`, in the order of its keys",
+        ".none" => "write `none` without the point, and `some(x)` for a value; `x == none` asks whether it is missing",
         "fn(x)" => "every parameter needs its type: `fn name(x: int)`",
         "do" => "write `while true { ... if done { break } }`",
         "!==" => "write `!=`",
@@ -185,6 +186,9 @@ pub fn method_habit(word: &str) -> Option<&'static str> {
         "padStart" | "ljust" | "rjust" | "padEnd" | "zfill" => "write `\" \".repeat(width - text.len()) + text`",
         "items" | "entries" => "write `for key, value in map { ... }`",
         "sorted" => "write `list.sort()`",
+        "max_by" | "min_by" | "max_by_key" | "min_by_key" | "maxBy" | "minBy" => {
+            "write `list.sort_by(x => -x.len())[0]` for the item with the largest `x.len()`, and without `-` for the smallest, after checking `list.len()`"
+        }
         "reversed" | "rev" => "write `x.reverse()` on a list; for text, `text.chars().reverse().join(\"\")`",
         "zip" => "go over the positions: `for i in 0..a.len() { ... }`",
         "flat" | "flatten" | "flat_map" | "flatMap" => "write `list.fold([], (all, x) => all + x)`",
