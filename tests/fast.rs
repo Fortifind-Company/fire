@@ -18,7 +18,7 @@ fn lists() {
 
 #[test]
 fn loops() {
-    passes("tests/loops.fire", "15");
+    passes("tests/loops.fire", "20");
     // The steps of a list share one loop, but the first error is the one that comes first when each
     // step is done for the whole list.
     let steps = "xs.map(x => 10 / x).filter(x => 9223372036854775807 + x > 0)";
@@ -89,6 +89,40 @@ fn checks_at_the_edges() {
     }
     // Code that can never run is compiled too.
     prints("let n = 5\nfor i in 0..n { if i > 3 && i < 2 { print(7 / (i % 1)) } }\nprint(\"fine\")", "fine");
+}
+
+/// Loops are tested once before they start. When something in the middle would fail, everything until
+/// there still happens, and the error is the exact one.
+#[test]
+fn errors_in_the_middle_of_loops() {
+    for (code, out, want) in [
+        ("let xs = [1, 2, 3, 4, 5]\nfor i in 0..9 { print(xs[i]) }", "1 2 3 4 5", "index 5 is out of range: the list has 5 items"),
+        ("let xs = [1, 2, 3, 4, 5]\nfor i in 0..5 { print(xs[4 - i * 2]) }", "5 3 1", "index -2 is out of range"),
+        ("let most = 9223372036854775807\nlet xs = [0].repeat(9)\nfor i in 0..9 { print(xs[i] + (most / 6) * i) }", "0 1537228672809129301 3074457345618258602 4611686018427387903 6148914691236517204 7686143364045646505 9223372036854775806", "too large for `int`"),
+        ("let xs = [0].repeat(9)\nfor i in 0..9 { print(xs[i * 4611686018427387904]) }", "0", "index 4611686018427387904 is out of range"),
+        ("let rows = [[1, 2, 3, 4, 5], [6, 7]]\nlet mut y = 1\nfor x in 0..5 { print(rows[y][x]) }", "6 7", "index 2 is out of range: the list has 2 items"),
+        ("let mut rows = [[1, 2, 3, 4, 5], [6, 7]]\nfor x in 0..5 { rows[1][x] = 0\nprint(x) }", "0 1", "index 2 is out of range: the list has 2 items"),
+        ("let mut rows = [[1, 2, 3, 4]]\nlet y = 1\nfor x in 0..4 { print(x)\nrows[y][x] = 0 }", "0", "index 1 is out of range: the list has 1 item"),
+        ("let mut xs = [4, 3, 2, 1, 0]\nfor i in 0..5 { if i == 2 { xs = [7, 8] }\nprint(xs[i]) }", "4 3", "index 2 is out of range: the list has 2 items"),
+        // The items are inside the first list, but not the numbers in them inside the second.
+        ("let at = [1, 0, -5, 1, 0]\nlet mut xs = [0].repeat(5)\nfor i in 0..5 { print(i)\nxs[at[i]] = 1 }", "0 1 2", "index -5 is out of range: the list has 5 items"),
+        ("let at = [1, 0, 5, 1, 0]\nlet mut xs = [true].repeat(5)\nfor i in 0..5 { print(i)\nxs[at[i]] = false }", "0 1 2", "index 5 is out of range: the list has 5 items"),
+        ("let at = [[1, 0, 5, 1, 0]]\nlet mut xs = [[0].repeat(5)]\nfor i in 0..5 { print(i)\nxs[0][at[0][i]] = 1 }", "0 1 2", "index 5 is out of range: the list has 5 items"),
+    ] {
+        let (ok, got, err) = on("run", &format!("fn main() {{\n{code}\n}}"));
+        assert!(!ok && got.split_whitespace().eq(out.split(' ')) && err.contains(want), "{code}\n{got}{err}");
+    }
+}
+
+/// Short choices are made without a jump, but only when nothing in them can fail.
+#[test]
+fn choices_that_could_fail() {
+    let next = "let next = if n % 2 == 0 { n / 2 } else { 3 * n + 1 }\nprint(next)";
+    prints(&format!("for n in [3074457345618258601, 6148914691236517206] {{ {next} }}"), "9223372036854775804\n3074457345618258603");
+    stops(&format!("for n in [3074457345618258603] {{ {next} }}"), "too large for `int`");
+    stops("let mut x = 9223372036854775807\nfor i in 0..3 { if i < 5 { x += i } }", "too large for `int`");
+    prints("let mut x = 9223372036854775807\nfor i in 0..3 { if i > 5 { x += i } }\nprint(x)", "9223372036854775807");
+    prints("let xs = [1, 2]\nlet i = 7\nlet n = 0\nprint(if i < 2 { xs[i] } else { 5 })\nprint(if n == 0 { 4 } else { 9 / n })", "5\n4");
 }
 
 #[test]

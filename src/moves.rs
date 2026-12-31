@@ -189,8 +189,8 @@ impl Moves<'_> {
     }
 }
 
-/// The variables with lists of numbers or bools that the parts of a loop only use item by item, or
-/// for their length. Such a list keeps its length, and its items stay where they are, except that
+/// The variables with lists that the parts of a loop only use item by item, or for their length.
+/// Only items that are numbers or bools can change. Such a list keeps its length, and its items stay where they are, except that
 /// the first change makes a copy when something else has the same list. The loop itself sets `own`
 /// in every round.
 pub fn steady(f: &Func, own: &[usize], parts: &[&Node]) -> Vec<usize> {
@@ -209,7 +209,7 @@ pub fn steady(f: &Func, own: &[usize], parts: &[&Node]) -> Vec<usize> {
 fn by_item(f: &Func, n: &Node, items: &mut Slots, other: &mut Slots) {
     let numbers = |t| matches!(f.repr(t), Repr::Int | Repr::Float | Repr::Bool);
     match &n.kind {
-        Kind::Index(list, i) | Kind::Item(_, list, i) if numbers(n.ty) => {
+        Kind::Index(list, i) | Kind::Item(_, list, i) if !f.is_open(n.ty) => {
             if let Kind::Load(Loc::Local(slot)) = list.kind {
                 items.add(slot);
                 return by_item(f, i, items, other);
@@ -280,7 +280,7 @@ pub fn changes<'a>(n: &'a Node, change: &mut dyn FnMut(usize, Option<(BinOp, &'a
     parts(n, &mut |x, _| changes(x, change), &mut |_| {});
 }
 
-fn binds(p: &Pat, made: &mut dyn FnMut(usize)) {
+pub fn binds(p: &Pat, made: &mut dyn FnMut(usize)) {
     match p {
         Pat::Bind(i) => made(*i),
         Pat::Some(p) => binds(p, made),
@@ -290,7 +290,7 @@ fn binds(p: &Pat, made: &mut dyn FnMut(usize)) {
 }
 
 /// Whether this can leave a loop around it.
-fn jumps(n: &Node) -> bool {
+pub fn jumps(n: &Node) -> bool {
     let mut found = matches!(n.kind, Kind::Break | Kind::Continue);
     parts(n, &mut |x, _| found |= jumps(x), &mut |_| {});
     found

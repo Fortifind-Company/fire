@@ -11,12 +11,14 @@
 //! When something fails, the helper in `runtime::rt` has stored the error. The code then jumps to
 //! the end of the function, which drops everything in the frame and returns 1.
 
+use crate::ahead::{self, List, Plan, User};
 use crate::ast::BinOp;
 use crate::crash::Table;
 use crate::diag::Diag;
 use crate::foreign::{self, Word};
-use crate::known::{self, Known, ANY, LENGTH};
+use crate::known::{Known, ANY, LENGTH};
 use crate::moves;
+use crate::state::{calm, same, State};
 use crate::runtime::{rt, Failure, Value, MAX_CALLS, MAX_FRAME};
 use crate::ir::*;
 use cranelift_codegen::entity::SecondaryMap;
@@ -30,6 +32,7 @@ use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{default_libcall_names, FuncId, Module};
+use crate::text::Text;
 use crate::values::Fields;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -220,6 +223,26 @@ struct Held {
     len: V,
 }
 
+/// What a test before the loop around this code has shown.
+#[derive(Default)]
+struct Proof<'p> {
+    /// Calculations that fit in an int in every round.
+    fits: HashSet<*const Node>,
+    /// The nodes that ask for items with an index that is always inside.
+    inside: HashSet<User>,
+    /// The variable and the index of rows that stay the same, with their items and their length.
+    rows: Vec<(usize, &'p Node, V, V)>,
+}
+
+/// A loop over a range, with what is known about its variable in every round.
+struct Range {
+    slot: usize,
+    low: V,
+    high: V,
+    inclusive: bool,
+    known: Known,
+}
+
 struct Loop {
     exit: ir::Block,
     next: ir::Block,
@@ -404,11 +427,86 @@ fn quiet(n: &Node) -> bool {
     }
 }
 
-/// Whether evaluating this leaves every variable as it is.
-fn calm(n: &Node) -> bool {
-    let mut calm = true;
-    moves::changes(n, &mut |_, _| calm = false);
-    calm
+/// The texts that this one is put together from.
+fn texts(n: &Node) -> Option<&[Node]> {
+    match &n.kind {
+        Kind::Str(_) => Some(std::slice::from_ref(n)),
+        Kind::Interp(xs) | Kind::CallBuiltin(Builtin::Str, xs) => Some(xs),
+        _ => None,
+    }
+}
+
+/// Whether the machine code itself adds this to the end of a text.
+fn is_short(s: &str) -> bool {
+    (1..=8).contains(&s.len())
+}
+
+/// The most work that is done for nothing to save a jump.
+const MOST_BOTH: usize = 4;
+
+/// The only thing in a block.
+fn one(n: &Node) -> &Node {
+    match &n.kind {
+        Kind::Block(xs, _) if xs.len() == 1 => one(&xs[0]),
+        _ => n,
+    }
+}
+
+/// Finds the calculations and items in a condition that is always evaluated as a whole.
+fn always<'a>(n: &'a Node, found: &mut Vec<&'a Node>) {
+    match &n.kind {
+        Kind::Binary(op, a, b) if !matches!(op, BinOp::And | BinOp::Or | BinOp::Coalesce) => {
+            if !op.is_comparison() {
+                found.push(n);
+            }
+            always(a, found);
+            always(b, found);
+        }
+        Kind::Index(list, i) | Kind::Item(_, list, i) => {
+            found.push(n);
+            always(list, found);
+            always(i, found);
+        }
+        _ => {}
+    }
+}
+
+/// For a number that is some variable times `a` plus `b`: the variable, `a`, `b`, and between which
+/// numbers the variable has to be so that everything on the way fits in an int.
+fn line(n: &Node) -> Option<(usize, i128, i128, i64, i64)> {
+    let whole = |n: &Node| if let Kind::Int(i) = n.kind { Some(i as i128) } else { None };
+    let (slot, a, b, low, high) = match &n.kind {
+        Kind::Load(Loc::Local(i)) => return Some((*i, 1, 0, i64::MIN, i64::MAX)),
+        Kind::Binary(op @ (BinOp::Add | BinOp::Sub | BinOp::Mul), x, y) => {
+            let (x, by) = match (whole(x), whole(y)) {
+                (_, Some(by)) => (x, by),
+                (Some(by), _) if *op != BinOp::Sub => (y, by),
+                _ => return None,
+            };
+            let (slot, a, b, low, high) = line(x)?;
+            match op {
+                BinOp::Add => (slot, a, b + by, low, high),
+                BinOp::Sub => (slot, a, b - by, low, high),
+                _ if (1..=1 << 32).contains(&by) => (slot, a.checked_mul(by)?, b.checked_mul(by)?, low, high),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    // `a` is at least 1.
+    let least = (i64::MIN as i128 - b).div_euclid(a) + ((i64::MIN as i128 - b).rem_euclid(a) != 0) as i128;
+    let most = (i64::MAX as i128 - b).div_euclid(a);
+    let (low, high) = (least.max(low as i128), most.min(high as i128));
+    (low <= high && a < 1 << 64).then_some((slot, a, b, low as i64, high as i64))
+}
+
+/// Adds everything that is calculated in here.
+fn mark(n: &Node, all: &mut HashSet<*const Node>) {
+    if let Kind::Binary(_, a, b) = &n.kind {
+        all.insert(n);
+        mark(a, all);
+        mark(b, all);
+    }
 }
 
 /// Whether this only reads something that is already there.
@@ -458,8 +556,6 @@ fn simple(f: &Func) -> Option<usize> {
 /// A function with at most this much code is put in the place of a call, and only so much in one function.
 const SMALL: usize = 40;
 const MOST_INLINE: usize = 4000;
-/// In functions with more variables, nothing is known about them, so that compiling stays fast.
-const MOST_KNOWN: usize = 400;
 /// The size of functions of which a loop over a list does several in each round.
 const SMALL_ROUND: usize = 16;
 
@@ -722,8 +818,13 @@ struct Gen<'a, 'p> {
     held: Vec<Held>,
     /// Of these, the ones that nothing else shares while the loop runs.
     owned: Vec<usize>,
+    proof: Proof<'p>,
+    /// Nodes in a condition whose values the code after it can use again.
+    seen: Vec<(&'p Node, Val)>,
+    /// Set while such a condition is evaluated.
+    noted: Option<Vec<(&'p Node, Val)>>,
     /// What is known here about the ints in variables, and about values.
-    known: Vec<Known>,
+    known: State,
     facts: SecondaryMap<V, Known>,
     /// Where to go when something fails, for each `provide` around this code.
     fails: Vec<ir::Block>,
@@ -784,7 +885,10 @@ impl<'a, 'p> Gen<'a, 'p> {
             loops: vec![],
             held: vec![],
             owned: vec![],
-            known: vec![ANY; if f.slots.len() <= MOST_KNOWN { f.slots.len() } else { 0 }],
+            proof: Proof::default(),
+            seen: vec![],
+            noted: None,
+            known: State::new(f.slots.len()),
             facts: SecondaryMap::with_default(ANY),
             fails: vec![fail],
             leaves: vec![],
@@ -1188,7 +1292,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             Loc::Local(i) => match self.slots[i] {
                 Slot::Var(var, r) => {
                     let x = self.b.use_var(var);
-                    self.facts[x] = self.known_of(i);
+                    self.facts[x] = self.known.of(i);
                     Self::of_scalar(r, x)
                 }
                 Slot::Flat(vars, f) => {
@@ -1206,7 +1310,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             Slot::Var(var, r) => {
                 let x = self.scalar(v, r);
                 self.b.def_var(var, x);
-                self.learn(i, x);
+                self.known.set(i, self.facts[x]);
             }
             Slot::Flat(vars, f) => {
                 let parts = self.in_pieces(v, Repr::Flat(f));
@@ -1219,127 +1323,13 @@ impl<'a, 'p> Gen<'a, 'p> {
                 let offset = (i as i64 * SIZE) as i32;
                 self.drop_at(self.base, offset);
                 self.put(self.base, offset, pair);
-                self.changed(i);
+                self.known.changed(i);
             }
             Slot::Nothing => self.free(v),
         }
     }
 
     // ---- what is known about ints ----
-
-    fn known_of(&self, slot: usize) -> Known {
-        self.known.get(slot).copied().unwrap_or(ANY)
-    }
-
-    /// This variable has a new value.
-    fn learn(&mut self, slot: usize, v: V) {
-        let known = self.facts[v];
-        self.changed(slot);
-        if let Some(k) = self.known.get_mut(slot) {
-            *k = known;
-        }
-    }
-
-    /// Nothing is known anymore about this variable, or about the length of the list in it.
-    fn changed(&mut self, slot: usize) {
-        for k in &mut self.known {
-            k.len_of = k.len_of.filter(|list| *list as usize != slot);
-            k.inside = k.inside.filter(|(list, _)| *list as usize != slot);
-        }
-        if let Some(k) = self.known.get_mut(slot) {
-            *k = ANY;
-        }
-    }
-
-    /// Something in here may have run or not.
-    fn unsure(&mut self, n: &Node) {
-        let mut slots = vec![];
-        moves::changes(n, &mut |i, _| slots.push(i));
-        slots.into_iter().for_each(|i| self.changed(i));
-    }
-
-    /// Before a loop: these parts run any number of times. A variable that only grows stays at
-    /// least what it was. Returns what is known in every round, and after the loop.
-    fn every_round(&mut self, parts: &[&'p Node]) -> Vec<Known> {
-        let mut all = vec![];
-        parts.iter().for_each(|n| moves::changes(n, &mut |i, how| all.push((i, how))));
-        // First forget everything that changes, because a step can depend on it too.
-        let before = self.known.clone();
-        all.iter().for_each(|(slot, _)| self.changed(*slot));
-        let mut stays: Vec<(usize, bool, bool)> = vec![];
-        for (slot, how) in &all {
-            let (up, down) = match how {
-                Some((op @ (BinOp::Add | BinOp::Sub), x)) => {
-                    let by = self.about(x);
-                    let (up, down) = (by.low >= 0, by.high <= 0);
-                    if *op == BinOp::Add { (up, down) } else { (down, up) }
-                }
-                _ => (false, false),
-            };
-            match stays.iter_mut().find(|s| s.0 == *slot) {
-                Some(s) => (s.1, s.2) = (s.1 && up, s.2 && down),
-                None => stays.push((*slot, up, down)),
-            }
-        }
-        for (slot, up, down) in stays {
-            if let (Some(k), Some(before)) = (self.known.get_mut(slot), before.get(slot)) {
-                k.low = if up { before.low } else { k.low };
-                k.high = if down { before.high } else { k.high };
-            }
-        }
-        self.known.clone()
-    }
-
-    /// What is known about a node without evaluating it.
-    fn about(&self, n: &Node) -> Known {
-        match &n.kind {
-            Kind::Int(i) => Known::between(*i, *i),
-            Kind::Load(Loc::Local(i)) => self.known_of(*i),
-            Kind::Neg(x) => match x.kind {
-                Kind::Int(i) if i > i64::MIN => Known::between(-i, -i),
-                _ => ANY,
-            },
-            Kind::Method(Method::ListLen, x, _) => self.length_of(x),
-            Kind::Binary(op, a, b) => Known::result(*op, self.about(a), self.about(b)).0,
-            _ => ANY,
-        }
-    }
-
-    fn length_of(&self, list: &Node) -> Known {
-        match list.kind {
-            Kind::Load(Loc::Local(i)) if !self.known.is_empty() => Known { len_of: Some(i as u32), ..LENGTH },
-            _ => LENGTH,
-        }
-    }
-
-    /// Goes on with what is known when this condition was true, or when it was false.
-    fn assume(&mut self, c: &'p Node, truth: bool) {
-        if calm(c) {
-            self.narrow(c, truth);
-        }
-    }
-
-    fn narrow(&mut self, c: &'p Node, truth: bool) {
-        match &c.kind {
-            Kind::Not(x) => self.narrow(x, !truth),
-            Kind::Binary(op @ (BinOp::And | BinOp::Or), l, r) if truth == (*op == BinOp::And) => {
-                self.narrow(l, truth);
-                self.narrow(r, truth);
-            }
-            Kind::Binary(op, l, r) if op.is_comparison() && self.f.repr(l.ty) == Repr::Int && self.f.repr(r.ty) == Repr::Int => {
-                let op = if truth { *op } else { known::opposite(*op) };
-                let (a, b) = (self.about(l), self.about(r));
-                for (n, k) in [(l, a.when(op, b)), (r, b.when(known::turned(op), a))] {
-                    if let Kind::Load(Loc::Local(i)) = n.kind {
-                        if let Some(old) = self.known.get_mut(i) {
-                            *old = k;
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
 
     /// In a build for tests, what is known has to be right.
     fn sure(&mut self, wrong: V) {
@@ -1349,13 +1339,6 @@ impl<'a, 'p> Gen<'a, 'p> {
     }
 
     // ---- control flow ----
-
-    /// Two branches come together: only what is known in both still is.
-    fn meet(&mut self, other: Option<Vec<Known>>) {
-        for (k, other) in self.known.iter_mut().zip(other.unwrap_or_default()) {
-            *k = k.or(other);
-        }
-    }
 
     /// Ends one of the branches that come together in `join`. `tmp` is what it was before them.
     fn end_branch(&mut self, v: Val, r: Repr, join: ir::Block, tmp: usize) {
@@ -1409,10 +1392,10 @@ impl<'a, 'p> Gen<'a, 'p> {
                 }
                 self.b.switch_to_block(more);
                 let before = self.known.clone();
-                self.assume(l, *op == BinOp::And);
+                self.known.assume(self.f, l, *op == BinOp::And);
                 self.cond(r, yes, no);
                 self.known = before;
-                self.unsure(r);
+                self.known.unsure(r);
             }
             Kind::Not(x) => self.cond(x, no, yes),
             _ => {
@@ -1548,7 +1531,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             let outer = self.go_into(callee, regs);
             if truth { self.cond(c, here, there) } else { self.cond(c, there, here) }
             self.b.switch_to_block(here);
-            self.assume(c, truth);
+            self.known.assume(self.f, c, truth);
             let v = self.eval(short);
             let parts = self.in_pieces(v, ret);
             self.jump(end, &parts);
@@ -1617,16 +1600,16 @@ impl<'a, 'p> Gen<'a, 'p> {
     }
 
     /// Starts with the code of a function in place of a call. Returns what `come_back` needs.
-    fn go_into(&mut self, callee: &'p Func, regs: &[V]) -> (&'p Func, Vec<Slot>, Vec<Known>) {
+    fn go_into(&mut self, callee: &'p Func, regs: &[V]) -> (&'p Func, Vec<Slot>, State) {
         let slots: Vec<Slot> = callee.slots.iter().map(|t| slot(&mut self.b, callee.repr(*t))).collect();
-        let mut known = vec![ANY; if self.known.is_empty() { 0 } else { callee.slots.len() }];
+        let mut known = self.known.inside(callee.slots.len());
         let mut rest = regs.iter();
         for (i, r) in filled(callee) {
             for var in variables(&slots[i]) {
                 let x = *rest.next().expect("one for each register");
                 self.b.def_var(*var, x);
-                if let (Repr::Int, Some(k)) = (r, known.get_mut(i)) {
-                    *k = self.facts[x];
+                if r == Repr::Int {
+                    known.set(i, self.facts[x]);
                 }
             }
         }
@@ -1635,7 +1618,7 @@ impl<'a, 'p> Gen<'a, 'p> {
         (outer, std::mem::replace(&mut self.slots, slots), std::mem::replace(&mut self.known, known))
     }
 
-    fn come_back(&mut self, outer: (&'p Func, Vec<Slot>, Vec<Known>)) {
+    fn come_back(&mut self, outer: (&'p Func, Vec<Slot>, State)) {
         self.inline.pop();
         (self.f, self.slots, self.known) = outer;
     }
@@ -1651,7 +1634,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 for (block, x, truth) in [(yes, t, true), (no, e, false)] {
                     self.b.switch_to_block(block);
                     self.known.clone_from(&before);
-                    self.assume(c, truth);
+                    self.known.assume(self.f, c, truth);
                     self.last(x);
                 }
             }
@@ -1994,6 +1977,7 @@ impl<'a, 'p> Gen<'a, 'p> {
         }
         let (x, y) = (self.facts[a], self.facts[b]);
         let (known, fits) = Known::result(op, x, y);
+        let fits = fits || self.proof.fits.contains(&std::ptr::from_ref(n));
         let v = self.int_arith(op, n, (a, x), (b, y), by, fits);
         self.facts[v] = known;
         v
@@ -2035,7 +2019,15 @@ impl<'a, 'p> Gen<'a, 'p> {
             match op {
                 BinOp::Add => return self.b.ins().iadd(a, b),
                 BinOp::Sub => return self.b.ins().isub(a, b),
-                BinOp::Mul => return self.b.ins().imul(a, b),
+                BinOp::Mul => {
+                    // A shift and an addition in one step take less time than a multiplication.
+                    let small = |k: Known| (k.low == k.high && matches!(k.low, 3 | 5 | 9)).then_some(k.low);
+                    let Some((a, by)) = small(y).map(|by| (a, by)).or(small(x).map(|by| (b, by))) else {
+                        return self.b.ins().imul(a, b);
+                    };
+                    let more = self.b.ins().ishl_imm_u(a, (by - 1).trailing_zeros() as i64);
+                    return self.b.ins().iadd(a, more);
+                }
                 _ => {}
             }
         }
@@ -2108,7 +2100,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 self.b.switch_to_block(no);
                 self.free(v);
                 let x = self.eval(r);
-                self.unsure(r);
+                self.known.unsure(r);
                 self.end_branch(x, r_out, join, tmp);
                 return self.joined(r_out, join);
             }
@@ -2152,7 +2144,7 @@ impl<'a, 'p> Gen<'a, 'p> {
         self.b.switch_to_block(no);
         self.free(whole);
         let x = self.eval(other);
-        self.unsure(other);
+        self.known.unsure(other);
         self.end_branch(x, r, join, tmp);
         self.joined(r, join)
     }
@@ -2203,17 +2195,56 @@ impl<'a, 'p> Gen<'a, 'p> {
         if let Kind::Load(Loc::Local(slot)) = n.kind { self.held(slot) } else { None }
     }
 
-    /// The address of an item in a list that stays where it is, after checking the index.
-    fn held_item(&mut self, slot: usize, (_, data, len): (Variable, Variable, V), i: V, n: &Node, t: Tight) -> V {
+    /// The address of an item in a list that stays where it is, after checking the index. Without a
+    /// `Tight` the items are values.
+    fn held_item(&mut self, slot: usize, (_, data, len): (Variable, Variable, V), i: V, n: &Node, changes: bool, t: Option<Tight>) -> V {
+        self.check_index(i, len, n, changes, self.facts[i].is_index_of(slot));
+        let data = self.b.use_var(data);
+        self.item_at(data, i, t)
+    }
+
+    /// `n` is what a `User` has.
+    fn check_index(&mut self, i: V, len: V, n: &Node, changes: bool, known: bool) {
         let c = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, i, len);
-        let known = self.facts[i];
-        if known.low >= 0 && known.inside.is_some_and(|(list, _)| list as usize == slot) {
+        if known || self.proof.inside.contains(&(std::ptr::from_ref(n), changes)) {
             self.sure(c);
         } else {
             self.fail_if(c, n, Failure::Index, Some(i), Some(len));
         }
-        let data = self.b.use_var(data);
-        self.tight_at(data, i, t)
+    }
+
+    fn item_at(&mut self, data: V, i: V, t: Option<Tight>) -> V {
+        if let Some(t) = t { self.tight_at(data, i, t) } else { self.scaled(data, i, 4) }
+    }
+
+    /// The address `data + (i << shift)`. For `xs[i - 1]` and the like the processor can take away
+    /// the 1 itself while it reads the item.
+    fn scaled(&mut self, data: V, mut i: V, shift: i64) -> V {
+        let mut by = 0i64;
+        for _ in 0..3 {
+            let dfg = &self.b.func.dfg;
+            let Some(inst) = dfg.value_def(i).inst().filter(|inst| dfg.first_result(*inst) == i) else { break };
+            let ir::InstructionData::Binary { opcode, args: [x, y] } = dfg.insts[inst] else { break };
+            let fixed = dfg.value_def(y).inst().map(|i| dfg.insts[i]);
+            let Some(ir::InstructionData::UnaryImm { opcode: ir::Opcode::Iconst, imm }) = fixed else { break };
+            let more = match opcode {
+                ir::Opcode::Iadd | ir::Opcode::SaddOverflow => imm.bits(),
+                ir::Opcode::Isub | ir::Opcode::SsubOverflow => imm.bits().wrapping_neg(),
+                _ => break,
+            };
+            if !(-1000..1000).contains(&(by.saturating_add(more))) {
+                break;
+            }
+            (i, by) = (x, by + more);
+        }
+        let offset = if shift == 0 { i } else { self.b.ins().ishl_imm_u(i, shift) };
+        let at = self.b.ins().iadd(data, offset);
+        if by == 0 { at } else { self.b.ins().iadd_imm_s(at, by << shift) }
+    }
+
+    /// The items and the length of a row that the loop around this looked up before it started.
+    fn row(&self, slot: usize, index: &Node) -> Option<(V, V)> {
+        self.proof.rows.iter().find(|r| r.0 == slot && same(r.1, index)).map(|r| (r.2, r.3))
     }
 
     /// Does `own_held` once before a loop, for the lists that every round changes. In the loop they
@@ -2261,8 +2292,7 @@ impl<'a, 'p> Gen<'a, 'p> {
     }
 
     fn tight_at(&mut self, data: V, i: V, t: Tight) -> V {
-        let offset = if t.size() == 1 { i } else { self.b.ins().ishl_imm_u(i, 3) };
-        self.b.ins().iadd(data, offset)
+        self.scaled(data, i, if t.size() == 1 { 0 } else { 3 })
     }
 
     fn load_tight(&mut self, at: V, t: Tight) -> Val {
@@ -2308,12 +2338,32 @@ impl<'a, 'p> Gen<'a, 'p> {
 
     /// `whole[index]`, for lists, maps and packed lists.
     fn index(&mut self, n: &'p Node, whole: &'p Node, index: &'p Node, kind: Whole) -> Val {
-        if let (Whole::Tight(t), Kind::Load(Loc::Local(slot))) = (kind, &whole.kind) {
-            if let Some(held) = self.held(*slot) {
+        let row = match &whole.kind {
+            Kind::Index(list, row) => match list.kind {
+                Kind::Load(Loc::Local(slot)) => self.row(slot, row),
+                _ => None,
+            },
+            _ => None,
+        };
+        let slot = if let Kind::Load(Loc::Local(slot)) = whole.kind { slot } else { usize::MAX };
+        if let Whole::Tight(_) | Whole::List = kind {
+            let held = self.held(slot);
+            if held.is_some() || row.is_some() {
                 let i = self.eval(index);
                 let i = self.scalar(i, Repr::Int);
-                let at = self.held_item(*slot, held, i, n, t);
-                return self.load_tight(at, t);
+                let t = if let Whole::Tight(t) = kind { Some(t) } else { None };
+                let at = if let Some((data, len)) = row {
+                    self.check_index(i, len, n, false, false);
+                    self.item_at(data, i, t)
+                } else {
+                    let at = self.held_item(slot, held.expect("one of the two"), i, n, false, t);
+                    self.known.checked(slot, index);
+                    at
+                };
+                return match t {
+                    Some(t) => self.load_tight(at, t),
+                    None => self.part(Val::Borrow(at, 0), at, 0, self.f.repr(n.ty)),
+                };
             }
         }
         let is_map = kind == Whole::Map;
@@ -2458,7 +2508,13 @@ impl<'a, 'p> Gen<'a, 'p> {
                 if !self.owned.contains(&slot) {
                     self.own_held(slot, held);
                 }
-                return (self.held_item(slot, held, *i, n, *t), 0);
+                return (self.held_item(slot, held, *i, n, true, Some(*t)), 0);
+            }
+        }
+        if let (Loc::Local(slot), [Stepped::Index(_, row), Stepped::Item(t, i, n)]) = (place.root, steps) {
+            if let Some((data, len)) = self.row(slot, row) {
+                self.check_index(*i, len, n, true, false);
+                return (self.tight_at(data, *i, *t), 0);
             }
         }
         let Val::Borrow(mut at, mut offset) = self.read(place.root) else {
@@ -2503,11 +2559,11 @@ impl<'a, 'p> Gen<'a, 'p> {
                 let mut v = self.scalar(v, r);
                 if let Some(op) = op {
                     let old = self.b.use_var(var);
-                    self.facts[old] = self.known_of(i);
+                    self.facts[old] = self.known.of(i);
                     v = self.arith(op, n, r, old, v, by);
                 }
                 self.b.def_var(var, v);
-                return self.learn(i, v);
+                return self.known.set(i, self.facts[v]);
             }
             if let Slot::Nothing = self.slots[i] {
                 let v = self.eval(x);
@@ -2525,10 +2581,16 @@ impl<'a, 'p> Gen<'a, 'p> {
                 return self.b.def_var(var, v);
             }
         }
+        if let (Some(BinOp::Add), Some(texts)) = (op, texts(x)) {
+            // Looking up a place can fail, and then there may be nothing in the frame that isn't counted.
+            if place.steps.is_empty() || matches!(texts, [Node { kind: Kind::Str(s), .. }] if is_short(s)) {
+                return self.append_texts(n, place, texts);
+            }
+        }
         // Indexes are worked out before the value, in reading order.
         let steps = self.steps(place);
         let v = self.eval(x);
-        self.unsure(n);
+        self.known.unsure(n);
         if let (Some((Stepped::Index(i, at), outer)), true) = (steps.split_last(), self.f.is_open(place.ty)) {
             // The list can have any kind of items.
             let t = self.to_temp(v);
@@ -2553,6 +2615,9 @@ impl<'a, 'p> Gen<'a, 'p> {
         if let Some(Stepped::Item(t, ..)) = steps.last() {
             let mut v = self.scalar(v, r);
             let (at, _) = self.walk(place, &steps, false);
+            if let (Loc::Local(slot), [Stepped::Item(_, _, i)], true) = (place.root, steps.as_slice(), calm(x)) {
+                self.known.checked(slot, i);
+            }
             if let Some(op) = op {
                 let old = self.load_tight(at, *t);
                 let old = self.scalar(old, r);
@@ -2594,6 +2659,75 @@ impl<'a, 'p> Gen<'a, 'p> {
             }
         }
         self.tmp = tmp;
+    }
+
+    /// `text += ...`, without making the text on the right first.
+    fn append_texts(&mut self, n: &'p Node, place: &'p Place, texts: &'p [Node]) {
+        let tmp = self.tmp;
+        let steps = self.steps(place);
+        let first = self.tmp;
+        let short = match texts {
+            [Node { kind: Kind::Str(s), .. }] if is_short(s) => Some(s),
+            _ => None,
+        };
+        let lent = if short.is_some() { 0 } else { self.texts(texts) };
+        self.known.unsure(n);
+        let (at, offset) = self.walk(place, &steps, false);
+        let end = self.b.create_block();
+        if let Some(s) = short {
+            // There is room, and nothing else shares it.
+            let text = self.load(at, offset + PAYLOAD);
+            let (count, len, room) = (self.load(text, 0), self.load(text, Text::LEN), self.load(text, Text::ROOM));
+            let a = self.b.ins().icmp_imm_u(IntCC::Equal, count, 1);
+            let more = self.b.ins().iadd_imm_s(len, 8);
+            let c = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, more, room);
+            let c = self.b.ins().band(a, c);
+            let (fits, other) = (self.b.create_block(), self.b.create_block());
+            self.b.set_cold_block(other);
+            self.branch(c, fits, other);
+            self.b.switch_to_block(fits);
+            let mut bytes = [0; 8];
+            bytes[..s.len()].copy_from_slice(s.as_bytes());
+            let bytes = self.int(i64::from_le_bytes(bytes));
+            let to = self.b.ins().iadd(text, len);
+            self.b.ins().store(FLAGS, bytes, to, Text::BYTES);
+            let len = self.b.ins().iadd_imm_s(len, s.len() as i64);
+            self.b.ins().store(FLAGS, len, text, Text::LEN);
+            let zero = self.int(0);
+            self.b.ins().store(FLAGS, zero, text, Text::HASH);
+            self.jump(end, &[]);
+            self.b.switch_to_block(other);
+            let args = [self.address(at, offset), self.pin(s)];
+            self.rt(rt::append_text as *const u8, &args, None);
+        } else {
+            let args = [self.vm, self.address(at, offset), self.temp_address(first), self.int(texts.len() as i64), self.int(lent)];
+            self.rt(rt::append as *const u8, &args, None);
+        }
+        self.jump(end, &[]);
+        self.b.switch_to_block(end);
+        self.tmp = tmp;
+    }
+
+    /// Puts the parts of a text in temporaries. Returns which ones aren't counted, as bits.
+    fn texts(&mut self, xs: &'p [Node]) -> i64 {
+        // Texts in the code are there for good, so they don't have to be counted. They only
+        // go into the frame when nothing can fail anymore, because then all of it is dropped.
+        let (mut lent, mut fixed) = (0, vec![]);
+        for (i, x) in xs.iter().enumerate() {
+            let v = self.eval(x);
+            if let (Kind::Str(_), Val::Borrow(at, offset), true) = (&x.kind, v, i < 64) {
+                lent |= 1 << i;
+                fixed.push((self.tmp, at, offset));
+                self.set_tmp(self.tmp + 1);
+            } else {
+                self.to_temp(v);
+            }
+        }
+        for (t, at, offset) in fixed {
+            let pair = (self.load(at, offset), self.load(at, offset + PAYLOAD));
+            self.put(self.base, self.offset(t), pair);
+        }
+        lent
     }
 
     /// Puts a struct in a place, which has another one or is new. The memory of a struct that
@@ -2714,8 +2848,24 @@ impl<'a, 'p> Gen<'a, 'p> {
 
     // ---- patterns ----
 
-    /// Goes to `no` when the value doesn't match. Binds variables on the way.
-    fn pattern(&mut self, p: &'p Pat, v: Val, no: ir::Block) {
+    /// Which variant this is, if the patterns ask for that.
+    fn variant(&mut self, p: &Pat, v: Val) -> Option<V> {
+        match (p, v) {
+            (Pat::Variant(..), Val::Borrow(at, offset)) => {
+                if cfg!(debug_assertions) {
+                    let c = self.has_tag(at, offset, VARIANT);
+                    self.b.ins().trapz(c, TrapCode::unwrap_user(2));
+                }
+                // The processor needs longer to read comparisons of 16 bits.
+                Some(self.b.ins().uload16(ir::types::I32, FLAGS, at, offset + 2))
+            }
+            _ => None,
+        }
+    }
+
+    /// Goes to `no` when the value doesn't match. Binds variables on the way. `variant` is known
+    /// when an earlier pattern asked for it.
+    fn pattern(&mut self, p: &'p Pat, v: Val, variant: Option<V>, no: ir::Block) {
         let tag = |g: &mut Self, tag| {
             let Val::Borrow(at, offset) = v else { unreachable!("not a scalar") };
             let c = g.has_tag(at, offset, tag);
@@ -2748,11 +2898,12 @@ impl<'a, 'p> Gen<'a, 'p> {
             Pat::Some(p) => {
                 let (at, offset) = tag(self, SOME);
                 let inner = self.load(at, offset + PAYLOAD);
-                self.pattern(p, Val::Borrow(inner, self.layout.inner), no);
+                let v = Val::Borrow(inner, self.layout.inner);
+                let variant = self.variant(p, v);
+                self.pattern(p, v, variant, no);
             }
             Pat::Variant(i, ps) => {
-                let (at, offset) = tag(self, VARIANT);
-                let found = self.b.ins().load(ir::types::I16, FLAGS, at, offset + 2);
+                let (Val::Borrow(at, offset), Some(found)) = (v, variant) else { unreachable!("not a scalar") };
                 let c = self.b.ins().icmp_imm_u(IntCC::Equal, found, *i as i64);
                 self.need(c, no);
                 if ps.is_empty() {
@@ -2760,7 +2911,9 @@ impl<'a, 'p> Gen<'a, 'p> {
                 }
                 let parts = self.load(at, offset + PAYLOAD);
                 for (i, p) in ps.iter().enumerate() {
-                    self.pattern(p, Val::Borrow(parts, field_offset(i)), no);
+                    let v = Val::Borrow(parts, field_offset(i));
+                    let variant = self.variant(p, v);
+                    self.pattern(p, v, variant, no);
                 }
             }
         }
@@ -2775,6 +2928,9 @@ impl<'a, 'p> Gen<'a, 'p> {
     // ---- nodes ----
 
     fn eval(&mut self, n: &'p Node) -> Val {
+        if let Some((_, v)) = self.seen.iter().find(|(seen, _)| same(seen, n)) {
+            return *v;
+        }
         let tmp = self.tmp;
         let v = match &n.kind {
             // Parts of `"..."` have no type of their own.
@@ -2783,11 +2939,21 @@ impl<'a, 'p> Gen<'a, 'p> {
             _ => self.node(n),
         };
         let v = self.fit(v, self.f.repr(n.ty));
+        self.note(n, v);
         debug_assert!(self.tmp == tmp + matches!(v, Val::Temp(_)) as usize || matches!(v, Val::Never));
         if let Val::Never = v {
             self.tmp = tmp;
         }
         v
+    }
+
+    /// Remembers what a node is while a condition is evaluated.
+    fn note(&mut self, n: &'p Node, v: Val) {
+        if let Some(noted) = &mut self.noted {
+            if matches!(v, Val::Int(_) | Val::Float(_) | Val::Bool(_)) {
+                noted.push((n, v));
+            }
+        }
     }
 
     fn node(&mut self, n: &'p Node) -> Val {
@@ -2853,23 +3019,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             }
             Kind::List(xs) => self.op_with(n, xs),
             Kind::Interp(xs) => {
-                // Texts in the code are there for good, so they don't have to be counted. They only
-                // go into the frame when nothing can fail anymore, because then all of it is dropped.
-                let (mut lent, mut fixed) = (0, vec![]);
-                for (i, x) in xs.iter().enumerate() {
-                    let v = self.eval(x);
-                    if let (Kind::Str(_), Val::Borrow(at, offset), true) = (&x.kind, v, i < 64) {
-                        lent |= 1 << i;
-                        fixed.push((self.tmp, at, offset));
-                        self.set_tmp(self.tmp + 1);
-                    } else {
-                        self.to_temp(v);
-                    }
-                }
-                for (t, at, offset) in fixed {
-                    let pair = (self.load(at, offset), self.load(at, offset + PAYLOAD));
-                    self.put(self.base, self.offset(t), pair);
-                }
+                let lent = self.texts(xs);
                 let args = [self.vm, self.temp_address(tmp), self.int(xs.len() as i64), self.int(lent)];
                 self.rt(rt::interp as *const u8, &args, None);
                 self.set_tmp(tmp + 1);
@@ -2978,48 +3128,10 @@ impl<'a, 'p> Gen<'a, 'p> {
                 self.b.switch_to_block(go);
                 self.part(v, inner, 0, r)
             }
-            Kind::If(c, t, e) => {
-                let (yes, no) = (self.b.create_block(), self.b.create_block());
-                let join = if e.is_some() { self.join_block(r) } else { no };
-                self.cond(c, yes, no);
-                self.b.switch_to_block(yes);
-                let before = self.known.clone();
-                self.assume(c, true);
-                let v = self.eval(t);
-                // After a branch that jumps away, only the other one counts.
-                let first = (!matches!(v, Val::Never)).then(|| std::mem::take(&mut self.known));
-                self.known = before;
-                self.assume(c, false);
-                let Some(e) = e else {
-                    self.end_branch(v, Repr::Unit, join, tmp);
-                    self.meet(first);
-                    return self.joined(Repr::Unit, join);
-                };
-                let of = |g: &Self, v: &Val| if let Val::Int(v) = v { Some(g.facts[*v]) } else { None };
-                let mut value = of(self, &v);
-                self.end_branch(v, r, join, tmp);
-                self.b.switch_to_block(no);
-                let v = self.eval(e);
-                match (value, of(self, &v)) {
-                    (Some(a), Some(b)) => value = Some(a.or(b)),
-                    _ => value = None,
-                }
-                let left = first.is_none() && matches!(v, Val::Never);
-                if let Val::Never = v {
-                    self.known = first.unwrap_or_default();
-                } else {
-                    self.meet(first);
-                }
-                self.end_branch(v, r, join, tmp);
-                let v = self.joined(r, join);
-                if left {
-                    return Val::Never;
-                }
-                if let (Val::Int(v), Some(known)) = (&v, value) {
-                    self.facts[*v] = known;
-                }
-                v
-            }
+            Kind::If(c, t, e) => match self.choose(n, c, t, e.as_deref()) {
+                Some(v) => v,
+                None => self.branches(c, t, e.as_deref(), r),
+            },
             Kind::Match(x, arms) => {
                 let join = self.join_block(r);
                 let v = self.eval(x);
@@ -3032,18 +3144,26 @@ impl<'a, 'p> Gen<'a, 'p> {
                     }
                 };
                 let used = self.tmp;
-                self.unsure(n);
                 let before = self.known.clone();
+                let mut after: Option<State> = None;
+                let variant = arms.iter().find_map(|(pat, _)| self.variant(pat, look));
                 for (pat, body) in arms {
                     let next = self.b.create_block();
-                    self.pattern(pat, look, next);
+                    self.pattern(pat, look, variant, next);
                     self.free(whole);
                     let v = self.eval(body);
-                    self.known.clone_from(&before);
+                    // After an arm that jumps away, only the other ones count.
+                    let known = std::mem::replace(&mut self.known, before.clone());
+                    match &mut after {
+                        _ if matches!(v, Val::Never) => {}
+                        Some(after) => after.meet(&known),
+                        None => after = Some(known),
+                    }
                     self.end_branch(v, r, join, tmp);
                     self.tmp = used;
                     self.b.switch_to_block(next);
                 }
+                self.known = after.unwrap_or(before);
                 // The checker makes sure every case is handled.
                 self.b.ins().trap(TrapCode::unwrap_user(1));
                 self.tmp = tmp;
@@ -3064,7 +3184,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             }
             Kind::Push(place, x) => {
                 self.push(place, x);
-                self.unsure(n);
+                self.known.unsure(n);
                 Val::Tag(UNIT)
             }
             Kind::Pop(place) => {
@@ -3073,7 +3193,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 self.set_tmp(tmp + 1);
                 let args = [self.address(at, offset), self.temp_address(tmp)];
                 self.rt(rt::pop as *const u8, &args, None);
-                self.unsure(n);
+                self.known.unsure(n);
                 Val::Temp(tmp)
             }
             Kind::Remove(place, key) => {
@@ -3083,7 +3203,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 let (at, offset) = self.walk(place, &steps, false);
                 let args = [self.address(at, offset), self.temp_address(t)];
                 self.rt(rt::remove as *const u8, &args, None);
-                self.unsure(n);
+                self.known.unsure(n);
                 self.tmp = tmp + 1;
                 Val::Temp(t)
             }
@@ -3110,7 +3230,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                     self.check_byte(v, n);
                 }
                 self.push_tight(place, t, v);
-                self.unsure(n);
+                self.known.unsure(n);
                 Val::Tag(UNIT)
             }
             Kind::Provide(layers, body) => {
@@ -3165,7 +3285,8 @@ impl<'a, 'p> Gen<'a, 'p> {
             Kind::While(c, body) => {
                 let (head, inside, exit) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
                 let held = self.hold(&[], &[&**c, &**body]);
-                let round = self.every_round(&[&**c, &**body]);
+                let after = self.known.every_round(self.f, Some(&**c), body, &[]);
+                let round = self.known.clone();
                 if quiet(c) {
                     // Testing at the end of each round takes one jump less.
                     let start = self.b.create_block();
@@ -3174,7 +3295,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                     let owned = self.own_first(body);
                     self.jump(inside, &[]);
                     self.b.switch_to_block(inside);
-                    self.assume(c, true);
+                    self.known.assume(self.f, c, true);
                     self.body(body, head, exit);
                     self.owned.truncate(owned);
                     self.b.switch_to_block(head);
@@ -3185,10 +3306,10 @@ impl<'a, 'p> Gen<'a, 'p> {
                     self.b.switch_to_block(head);
                     self.cond(c, inside, exit);
                     self.b.switch_to_block(inside);
-                    self.assume(c, true);
+                    self.known.assume(self.f, c, true);
                     self.body(body, head, exit);
                 }
-                self.known = round;
+                self.known = after;
                 self.held.truncate(held);
                 self.b.switch_to_block(exit);
                 Val::Tag(UNIT)
@@ -3199,41 +3320,33 @@ impl<'a, 'p> Gen<'a, 'p> {
                 let high = self.eval(high);
                 let high = self.scalar(high, Repr::Int);
                 let held = self.hold(&[*slot], &[&**body]);
-                let round = self.every_round(&[&**body]);
                 // The number of rounds stays the same, but the body may change the list that it came from.
                 let mut most = self.facts[high];
-                moves::changes(body, &mut |i, _| {
-                    most.len_of = most.len_of.filter(|list| *list as usize != i);
-                    most.inside = most.inside.filter(|(list, _)| *list as usize != i);
-                });
-                let i = self.b.declare_var(I64);
-                self.b.def_var(i, low);
-                let (inside, next, exit) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
-                let cc = if *inclusive { IntCC::SignedLessThanOrEqual } else { IntCC::SignedLessThan };
+                moves::changes(body, &mut |i, _| most = most.without(i));
+                let (op, cc) = match inclusive {
+                    true => (BinOp::Le, IntCC::SignedLessThanOrEqual),
+                    false => (BinOp::Lt, IntCC::SignedLessThan),
+                };
+                let known = Known::between(self.facts[low].low, i64::MAX).when(op, most);
+                let after = self.known.every_round(self.f, None, body, &[(*slot, known)]);
                 let c = self.b.ins().icmp(cc, low, high);
-                let start = self.b.create_block();
+                let (start, exit) = (self.b.create_block(), self.b.create_block());
                 self.branch(c, start, exit);
                 self.b.switch_to_block(start);
-                let owned = self.own_first(body);
-                self.jump(inside, &[]);
-                self.b.switch_to_block(inside);
-                let x = self.b.use_var(i);
-                let op = if *inclusive { BinOp::Le } else { BinOp::Lt };
-                self.facts[x] = Known::between(self.facts[low].low, i64::MAX).when(op, most);
-                self.set_slot(*slot, Val::Int(x));
-                self.body(body, next, exit);
-                self.known = round;
-                self.changed(*slot);
-                self.owned.truncate(owned);
+                let range = Range { slot: *slot, low, high, inclusive: *inclusive, known };
+                let mut round = self.known.clone();
+                round.set(*slot, known);
+                if let Some(plan) = ahead::plan(self.f, *slot, body, round, &|slot| self.held(slot).is_some()) {
+                    let normal = self.b.create_block();
+                    let proof = self.prove(&range, &plan, normal);
+                    let outer = std::mem::replace(&mut self.proof, proof);
+                    self.rounds(&range, body, exit);
+                    self.proof = outer;
+                    self.b.switch_to_block(normal);
+                }
+                self.rounds(&range, body, exit);
+                self.known = after;
                 self.held.truncate(held);
-                self.b.switch_to_block(next);
-                // Testing before the last step means that `i` can't overflow.
-                let x = self.b.use_var(i);
-                let after = self.b.ins().iadd_imm_s(x, 1);
-                self.b.def_var(i, after);
-                let c = if *inclusive { x } else { after };
-                let c = self.b.ins().icmp(IntCC::SignedLessThan, c, high);
-                self.branch(c, inside, exit);
                 self.b.switch_to_block(exit);
                 Val::Tag(UNIT)
             }
@@ -3263,6 +3376,366 @@ impl<'a, 'p> Gen<'a, 'p> {
                 Val::Tag(UNIT)
             }
         }
+    }
+
+    /// An `if` with a jump to one of its two parts.
+    fn branches(&mut self, c: &'p Node, t: &'p Node, e: Option<&'p Node>, r: Repr) -> Val {
+        let tmp = self.tmp;
+        let (yes, no) = (self.b.create_block(), self.b.create_block());
+        let join = if e.is_some() { self.join_block(r) } else { no };
+        self.cond(c, yes, no);
+        self.b.switch_to_block(yes);
+        let before = self.known.clone();
+        self.known.assume(self.f, c, true);
+        let v = self.eval(t);
+        // After a branch that jumps away, only the other one counts.
+        let first = (!matches!(v, Val::Never)).then(|| std::mem::take(&mut self.known));
+        self.known = before;
+        self.known.assume(self.f, c, false);
+        let Some(e) = e else {
+            self.end_branch(v, Repr::Unit, join, tmp);
+            first.iter().for_each(|s| self.known.meet(s));
+            return self.joined(Repr::Unit, join);
+        };
+        let of = |g: &Self, v: &Val| if let Val::Int(v) = v { Some(g.facts[*v]) } else { None };
+        let mut value = of(self, &v);
+        self.end_branch(v, r, join, tmp);
+        self.b.switch_to_block(no);
+        let v = self.eval(e);
+        match (value, of(self, &v)) {
+            (Some(a), Some(b)) => value = Some(a.or(b)),
+            _ => value = None,
+        }
+        let left = first.is_none() && matches!(v, Val::Never);
+        if let Val::Never = v {
+            self.known = first.unwrap_or_default();
+        } else {
+            first.iter().for_each(|s| self.known.meet(s));
+        }
+        self.end_branch(v, r, join, tmp);
+        let v = self.joined(r, join);
+        if left {
+            return Val::Never;
+        }
+        if let (Val::Int(v), Some(known)) = (&v, value) {
+            self.facts[*v] = known;
+        }
+        v
+    }
+
+    /// An `if` between two numbers that are easy to work out, or that gives a variable such a
+    /// number. Both are worked out and one is taken, because a jump that the processor doesn't
+    /// expect takes far longer. Returns none when this isn't one.
+    fn choose(&mut self, n: &'p Node, c: &'p Node, t: &'p Node, e: Option<&'p Node>) -> Option<Val> {
+        let changes = match (&one(t).kind, e) {
+            (Kind::Assign(Place { root: Loc::Local(slot), steps, .. }, op, x), None) if steps.is_empty() => Some((*slot, *op, &**x)),
+            (_, None) => return None,
+            _ => None,
+        };
+        let (yes, no) = (changes.map_or(one(t), |(_, _, x)| one(x)), e.map(one));
+        let r = self.f.repr(yes.ty);
+        if !matches!(r, Repr::Int | Repr::Bool) || changes.is_some_and(|c| !matches!(self.slots[c.0], Slot::Var(..))) {
+            return None;
+        }
+        let easy = match &c.kind {
+            Kind::Binary(op, a, b) if op.is_comparison() => {
+                let number = |n: &Node| matches!(self.f.repr(n.ty), Repr::Int | Repr::Float | Repr::Bool);
+                quiet(c) && number(a) && number(b)
+            }
+            Kind::Index(..) | Kind::Load(Loc::Local(_)) => quiet(c),
+            _ => false,
+        };
+        if !easy {
+            return None;
+        }
+        let mut seen = vec![];
+        always(c, &mut seen);
+        let arms = [Some((yes, true)), no.map(|no| (no, false))];
+        let mut cost = changes.is_some_and(|(_, op, _)| op.is_some()) as usize;
+        // What the variables have to be so that nothing overflows.
+        let mut limits: Vec<(usize, i64, i64)> = vec![];
+        for (x, truth) in arms.into_iter().flatten() {
+            cost += self.effort(x, &seen)?;
+            let mut known = self.known.clone();
+            known.assume(self.f, c, truth);
+            if !self.fits(x, &known, &seen) {
+                let (slot, _, _, low, high) = line(x)?;
+                limits.push((slot, low, high));
+            }
+            if let Some((slot, Some(op), _)) = changes {
+                let by = known.about(x);
+                if !Known::result(op, known.of(slot), by).1 {
+                    // Only steps like `count += 1`.
+                    let by = if by.low == by.high { by.low as i128 } else { return None };
+                    let by = match op {
+                        BinOp::Add => by,
+                        BinOp::Sub => -by,
+                        _ => return None,
+                    };
+                    let (low, high) = ((i64::MIN as i128 - by).max(i64::MIN as i128), (i64::MAX as i128 - by).min(i64::MAX as i128));
+                    limits.push((slot, low as i64, high as i64));
+                }
+            }
+        }
+        if cost > MOST_BOTH || limits.iter().any(|l| !matches!(self.slots[l.0], Slot::Var(..))) {
+            return None;
+        }
+        let before = self.known.clone();
+        let mut other = None;
+        for (slot, low, high) in limits {
+            let known = self.known.of(slot);
+            if known.low >= low && known.high <= high {
+                continue;
+            }
+            let v = self.read(Loc::Local(slot));
+            let v = self.scalar(v, Repr::Int);
+            let bad = if known.low >= low {
+                self.b.ins().icmp_imm_s(IntCC::SignedGreaterThan, v, high)
+            } else if known.high <= high {
+                self.b.ins().icmp_imm_s(IntCC::SignedLessThan, v, low)
+            } else {
+                let v = self.b.ins().iadd_imm_s(v, low.wrapping_neg());
+                self.b.ins().icmp_imm_u(IntCC::UnsignedGreaterThan, v, high.wrapping_sub(low))
+            };
+            let other = *other.get_or_insert_with(|| self.b.create_block());
+            self.b.set_cold_block(other);
+            self.unless(bad, other);
+            let known = known.when(BinOp::Ge, Known::between(low, low)).when(BinOp::Le, Known::between(high, high));
+            self.known.learn(slot, known);
+        }
+        let outer = self.noted.replace(vec![]);
+        let v = self.eval(c);
+        let truth = self.scalar(v, Repr::Bool);
+        // These are worked out already, and nothing has changed since.
+        let noted = std::mem::replace(&mut self.noted, outer).unwrap_or_default();
+        let mut values = vec![];
+        let start = self.known.clone();
+        for (x, is) in arms.into_iter().flatten() {
+            self.known.assume(self.f, c, is);
+            let again = noted.iter().filter(|(n, _)| seen.iter().any(|x| std::ptr::eq(*x, *n))).copied().collect();
+            let outer = std::mem::replace(&mut self.seen, again);
+            let v = self.eval(x);
+            let mut v = self.scalar(v, r);
+            self.seen = outer;
+            if let Some((slot, Some(op), _)) = changes {
+                let old = self.read(Loc::Local(slot));
+                let old = self.scalar(old, r);
+                v = self.arith(op, n, r, old, v, None);
+            }
+            values.push(v);
+            self.known.clone_from(&start);
+        }
+        if let Some((slot, ..)) = changes {
+            let old = self.read(Loc::Local(slot));
+            values.push(self.scalar(old, r));
+        }
+        let v = self.b.ins().select(truth, values[0], values[1]);
+        self.facts[v] = self.facts[values[0]].or(self.facts[values[1]]);
+        if let Some((slot, ..)) = changes {
+            self.set_slot(slot, Self::of_scalar(r, v));
+        }
+        let Some(other) = other else {
+            return Some(if changes.is_some() { Val::Tag(UNIT) } else { Self::of_scalar(r, v) });
+        };
+        let r = if changes.is_some() { Repr::Unit } else { r };
+        let join = self.join_block(r);
+        let tmp = self.tmp;
+        let mut known = self.facts[v];
+        self.end_branch(if changes.is_some() { Val::Tag(UNIT) } else { Self::of_scalar(r, v) }, r, join, tmp);
+        self.b.switch_to_block(other);
+        let after = std::mem::replace(&mut self.known, before);
+        let first = self.b.func.dfg.num_blocks();
+        let v = self.branches(c, t, e, r);
+        for i in first..self.b.func.dfg.num_blocks() {
+            self.b.set_cold_block(ir::Block::from_u32(i as u32));
+        }
+        if let Val::Int(v) = v {
+            known = known.or(self.facts[v]);
+        }
+        self.known.meet(&after);
+        self.end_branch(v, r, join, tmp);
+        let v = self.joined(r, join);
+        if let Val::Int(v) = v {
+            self.facts[v] = known;
+        }
+        Some(v)
+    }
+
+    /// How much work this number is, if it is little and nothing can go wrong except that it
+    /// overflows. The nodes in `seen` are worked out already.
+    fn effort(&self, n: &Node, seen: &[&Node]) -> Option<usize> {
+        if seen.iter().any(|x| same(x, n)) {
+            return Some(0);
+        }
+        match &n.kind {
+            Kind::Int(_) | Kind::Bool(_) => Some(0),
+            Kind::Load(Loc::Local(i)) => matches!(self.slots[*i], Slot::Var(..)).then_some(0),
+            Kind::Field(x, _) => match x.kind {
+                Kind::Load(Loc::Local(i)) => matches!(self.slots[i], Slot::Flat(..)).then_some(0),
+                _ => None,
+            },
+            Kind::Binary(op, a, b) if self.f.repr(a.ty) == Repr::Int && self.f.repr(b.ty) == Repr::Int => {
+                let by = if let Kind::Int(i) = b.kind { i } else { 0 };
+                let own = match op {
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => 1,
+                    BinOp::Shl | BinOp::Shr if (1..64).contains(&by) => 1,
+                    BinOp::Div | BinOp::Rem if by > 0 && by.count_ones() == 1 => 1,
+                    op if op.is_comparison() => 1,
+                    _ => return None,
+                };
+                Some(own + self.effort(a, seen)? + self.effort(b, seen)?)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether nothing in here overflows, for a node that has an `effort`.
+    fn fits(&self, n: &Node, known: &State, seen: &[&Node]) -> bool {
+        match &n.kind {
+            _ if seen.iter().any(|x| same(x, n)) => true,
+            Kind::Binary(op, a, b) => {
+                let fine = !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
+                    || Known::result(*op, known.about(a), known.about(b)).1;
+                fine && self.fits(a, known, seen) && self.fits(b, known, seen)
+            }
+            _ => true,
+        }
+    }
+
+    /// The rounds of a loop over a range that isn't empty.
+    fn rounds(&mut self, r: &Range, body: &'p Node, exit: ir::Block) {
+        let before = self.known.clone();
+        let i = self.b.declare_var(I64);
+        self.b.def_var(i, r.low);
+        let owned = self.own_first(body);
+        let (inside, next) = (self.b.create_block(), self.b.create_block());
+        self.jump(inside, &[]);
+        self.b.switch_to_block(inside);
+        let x = self.b.use_var(i);
+        self.facts[x] = r.known;
+        self.set_slot(r.slot, Val::Int(x));
+        self.body(body, next, exit);
+        self.known = before;
+        self.owned.truncate(owned);
+        self.b.switch_to_block(next);
+        // Testing before the last step means that `i` can't overflow.
+        let x = self.b.use_var(i);
+        let after = self.b.ins().iadd_imm_s(x, 1);
+        self.b.def_var(i, after);
+        let c = if r.inclusive { x } else { after };
+        let c = self.b.ins().icmp(IntCC::SignedLessThan, c, r.high);
+        self.branch(c, inside, exit);
+    }
+
+    /// Goes on when this isn't so, and to another block when it is.
+    fn unless(&mut self, c: V, other: ir::Block) {
+        let next = self.b.create_block();
+        self.branch(c, other, next);
+        self.b.switch_to_block(next);
+    }
+
+    /// Tests everything in the plan for the first round and the last, and goes to `normal` when
+    /// something isn't right.
+    fn prove(&mut self, r: &Range, plan: &Plan<'p>, normal: ir::Block) -> Proof<'p> {
+        let last = if r.inclusive { r.high } else { self.b.ins().iadd_imm_s(r.high, -1) };
+        self.facts[last] = Known::between(r.known.low, r.known.high);
+        // For fewer rounds the tests take longer than they save.
+        let more = self.b.ins().isub(last, r.low);
+        let few = self.b.ins().icmp_imm_u(IntCC::UnsignedLessThan, more, 3);
+        self.unless(few, normal);
+        let mut proof = Proof::default();
+        let mut done = vec![];
+        // First everything that changes gets rows of its own, because that can move them.
+        let mut places = vec![];
+        for row in &plan.rows {
+            let i = self.at(r, plan, row.index, r.low, normal, &mut done);
+            mark(row.index, &mut proof.fits);
+            let offset = (row.slot as i64 * SIZE) as i32;
+            let mut list = self.load(self.base, offset + PAYLOAD);
+            let len = self.load(list, self.layout.len);
+            let c = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, i, len);
+            self.unless(c, normal);
+            if row.changes {
+                list = self.own(self.base, offset);
+                let data = self.load(list, self.layout.data);
+                let at = self.item_at(data, i, None);
+                self.own(at, 0);
+            }
+            places.push(i);
+        }
+        for (row, i) in plan.rows.iter().zip(places) {
+            let list = self.load(self.base, (row.slot as i64 * SIZE) as i32 + PAYLOAD);
+            let data = self.load(list, self.layout.data);
+            let at = self.item_at(data, i, None);
+            let items = self.load(at, PAYLOAD);
+            let (data, len) = (self.load(items, self.layout.data), self.load(items, self.layout.len));
+            proof.rows.push((row.slot, row.index, data, len));
+        }
+        for n in &plan.fits {
+            for x in [r.low, last] {
+                self.at(r, plan, n, x, normal, &mut done);
+            }
+            mark(n, &mut proof.fits);
+        }
+        for (list, n, user) in &plan.inside {
+            let len = match list {
+                List::Variable(slot) => self.held(*slot).expect("the plan asked").2,
+                List::Row(i) => proof.rows[*i].3,
+            };
+            let ends = [r.low, last].map(|x| self.at(r, plan, n, x, normal, &mut done));
+            for (k, i) in ends.iter().enumerate() {
+                if k == 0 || ends[0] != *i {
+                    let c = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, *i, len);
+                    self.unless(c, normal);
+                }
+            }
+            mark(n, &mut proof.fits);
+            proof.inside.insert(*user);
+        }
+        proof
+    }
+
+    /// What this node is in the round where the loop's variable is `x`.
+    fn at(&mut self, r: &Range, plan: &Plan<'p>, n: &'p Node, x: V, normal: ir::Block, done: &mut Vec<(&'p Node, V, V)>) -> V {
+        if let Some((_, _, v)) = done.iter().find(|(m, y, _)| *y == x && same(m, n)) {
+            return *v;
+        }
+        let v = match &n.kind {
+            Kind::Load(Loc::Local(i)) if *i == r.slot => x,
+            Kind::Load(Loc::Local(i)) => match plan.lets.iter().find(|(slot, _)| slot == i) {
+                Some((_, n)) => self.at(r, plan, n, x, normal, done),
+                None => {
+                    let v = self.read(Loc::Local(*i));
+                    self.scalar(v, Repr::Int)
+                }
+            },
+            Kind::Binary(op, a, b) => {
+                let (a, b) = (self.at(r, plan, a, x, normal, done), self.at(r, plan, b, x, normal, done));
+                let (known, fits) = Known::result(*op, self.facts[a], self.facts[b]);
+                let v = match op {
+                    BinOp::Add if fits => self.b.ins().iadd(a, b),
+                    BinOp::Sub if fits => self.b.ins().isub(a, b),
+                    BinOp::Mul if fits => self.b.ins().imul(a, b),
+                    _ => {
+                        let (v, too_large) = match op {
+                            BinOp::Add => self.b.ins().sadd_overflow(a, b),
+                            BinOp::Sub => self.b.ins().ssub_overflow(a, b),
+                            _ => self.b.ins().smul_overflow(a, b),
+                        };
+                        self.unless(too_large, normal);
+                        v
+                    }
+                };
+                self.facts[v] = known;
+                v
+            }
+            _ => {
+                let v = self.eval(n);
+                self.scalar(v, Repr::Int)
+            }
+        };
+        done.push((n, x, v));
+        v
     }
 
     fn some(&mut self, pair: (V, V)) -> (V, V) {
@@ -3316,7 +3789,9 @@ impl<'a, 'p> Gen<'a, 'p> {
             data.push(self.load(list, self.layout.data));
         }
         let held = self.hold(slots, &[body]);
-        let round = self.every_round(&[body]);
+        let begin: Vec<(usize, Known)> =
+            index.map(|i| (i, LENGTH)).into_iter().chain(slots.iter().map(|i| (*i, ANY))).collect();
+        let after = self.known.every_round(self.f, None, body, &begin);
         let i = self.b.declare_var(I64);
         let zero = self.int(0);
         self.b.def_var(i, zero);
@@ -3342,8 +3817,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             self.set_slot(*slot, item);
         }
         self.body(body, next, exit);
-        self.known = round;
-        slots.iter().chain(&index).for_each(|i| self.changed(*i));
+        self.known = after;
         self.held.truncate(held);
         self.b.switch_to_block(next);
         let x = self.b.use_var(i);
@@ -3754,7 +4228,7 @@ impl<'a, 'p> Gen<'a, 'p> {
         match m {
             Method::ListLen => {
                 if let Some((_, _, len)) = self.held_by(x) {
-                    self.facts[len] = self.length_of(x);
+                    self.facts[len] = self.known.length_of(x);
                     return Val::Int(len);
                 }
                 let v = self.eval(x);
@@ -3762,7 +4236,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 let list = self.load(at, offset + PAYLOAD);
                 let len = self.load(list, self.layout.len);
                 self.free(v);
-                self.facts[len] = self.length_of(x);
+                self.facts[len] = self.known.length_of(x);
                 Val::Int(len)
             }
             Method::StrLen | Method::MapLen => {

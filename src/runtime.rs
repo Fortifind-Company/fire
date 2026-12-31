@@ -1193,7 +1193,29 @@ pub mod rt {
         if lent == 0 && matches!(parts, [Value::Str(_)]) {
             return;
         }
-        let text = short(parts).unwrap_or_else(|| long(vm, parts));
+        let text = together(vm, parts, |s| Text::from(s));
+        release(parts, lent);
+        args.write(Value::Str(text));
+    }
+
+    /// The same, but adds them to the end of a text.
+    pub unsafe extern "C" fn append(vm: &mut Vm, text: &mut Value, args: *mut Value, n: usize, lent: u64) {
+        let parts = std::slice::from_raw_parts_mut(args, n);
+        let Value::Str(text) = text else { unreachable!("the checker said text") };
+        if let [Value::Str(s)] = parts {
+            text.push_str(s);
+        } else {
+            together(vm, parts, |s| text.push_str(s));
+        }
+        release(parts, lent);
+    }
+
+    pub extern "C" fn append_text(text: &mut Value, more: &Text) {
+        let Value::Str(text) = text else { unreachable!("the checker said text") };
+        text.push_str(more);
+    }
+
+    unsafe fn release(parts: &mut [Value], lent: u64) {
         for (i, v) in parts.iter_mut().enumerate() {
             if i < 64 && lent >> i & 1 == 1 {
                 std::ptr::write(v, Value::Unit);
@@ -1201,33 +1223,32 @@ pub mod rt {
                 *v = Value::Unit;
             }
         }
-        args.write(Value::Str(text));
     }
 
     /// Most texts that are put together are short, from other texts and whole numbers.
-    fn short(parts: &[Value]) -> Option<Text> {
+    fn together<T>(vm: &mut Vm, parts: &[Value], then: impl FnOnce(&str) -> T) -> T {
         let mut out = Short::new();
         let fits = parts.iter().rev().all(|v| match v {
             Value::Str(s) => out.text(s),
             Value::Int(i) => out.int(*i),
             _ => false,
         });
-        fits.then(|| Text::from(out.as_str()))
+        if fits { then(out.as_str()) } else { long(vm, parts, then) }
     }
 
     #[inline(never)]
-    fn long(vm: &mut Vm, parts: &[Value]) -> Text {
+    fn long<T>(vm: &mut Vm, parts: &[Value], then: impl FnOnce(&str) -> T) -> T {
         let mut out = std::mem::take(&mut vm.scratch);
         for v in parts {
             show(vm.p, v, false, &mut out);
         }
-        let text = Text::from(out.as_str());
+        let result = then(&out);
         // The memory is used again, unless that would hold on to a lot of it.
         if out.capacity() <= 1 << 16 {
             out.clear();
             vm.scratch = out;
         }
-        text
+        result
     }
 
     pub unsafe extern "C" fn drop(v: *mut Value) {

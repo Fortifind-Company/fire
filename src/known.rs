@@ -10,8 +10,7 @@ pub struct Known {
     pub high: i64,
     /// It is the length of the list in this variable.
     pub len_of: Option<u32>,
-    /// With this number added, it is still less than the length of the list in this variable. The
-    /// number isn't negative.
+    /// With this number added, it is less than the length of the list in this variable.
     pub inside: Option<(u32, i64)>,
 }
 
@@ -29,13 +28,49 @@ impl Known {
         (self.low..=self.high).contains(&i)
     }
 
+    /// The same as `inside`, which the length itself is too when 1 is taken away.
+    pub fn within(self) -> Option<(u32, i64)> {
+        self.len_of.map(|list| (list, -1)).or(self.inside)
+    }
+
+    /// Whether it is an index of the list in this variable.
+    pub fn is_index_of(self, slot: usize) -> bool {
+        self.low >= 0 && self.within().is_some_and(|(list, room)| list as usize == slot && room >= 0)
+    }
+
+    /// The list in this variable is another one, or has another length.
+    pub fn without(self, slot: usize) -> Known {
+        let len_of = self.len_of.filter(|list| *list as usize != slot);
+        Known { len_of, inside: self.inside.filter(|(list, _)| *list as usize != slot), ..self }
+    }
+
+    /// Whether the other says at least as much.
+    pub fn covers(self, other: Known) -> bool {
+        let inside = |(list, room)| other.within().is_some_and(|o| o.0 == list && o.1 >= room);
+        self.low <= other.low
+            && self.high >= other.high
+            && self.len_of.is_none_or(|_| self.len_of == other.len_of)
+            && self.inside.is_none_or(inside)
+    }
+
+    /// Something that both fit in. If the bounds go on moving, they soon don't move anymore.
+    pub fn wider(self, other: Known, first: bool) -> Known {
+        let both = self.or(other);
+        if first || both == self {
+            return both;
+        }
+        let low = if both.low == self.low { both.low } else { [1, 0].into_iter().find(|i| *i <= both.low).unwrap_or(i64::MIN) };
+        let high = if both.high == self.high { both.high } else { i64::MAX };
+        Known { low, high, inside: both.inside.filter(|_| both.inside == self.inside), ..both }
+    }
+
     /// What is known when it is one of the two.
     pub fn or(self, other: Known) -> Known {
         Known {
             low: self.low.min(other.low),
             high: self.high.max(other.high),
             len_of: self.len_of.filter(|_| self.len_of == other.len_of),
-            inside: self.inside.zip(other.inside).filter(|(a, b)| a.0 == b.0).map(|(a, b)| (a.0, a.1.min(b.1))),
+            inside: self.within().zip(other.within()).filter(|(a, b)| a.0 == b.0).map(|(a, b)| (a.0, a.1.min(b.1))),
         }
     }
 
@@ -44,12 +79,12 @@ impl Known {
         match op {
             BinOp::Lt => {
                 self.high = self.high.min(right.high.saturating_sub(1));
-                let below = right.inside.map(|(list, room)| (list, room.saturating_add(1)));
-                self.inside = right.len_of.map(|list| (list, 0)).or(below).or(self.inside);
+                let below = right.within().and_then(|(list, room)| Some((list, room.checked_add(1)?)));
+                self.inside = closest(below, self.inside);
             }
             BinOp::Le => {
                 self.high = self.high.min(right.high);
-                self.inside = right.inside.or(self.inside);
+                self.inside = closest(right.within(), self.inside);
             }
             BinOp::Gt => self.low = self.low.max(right.low.saturating_add(1)),
             BinOp::Ge => self.low = self.low.max(right.low),
@@ -57,7 +92,7 @@ impl Known {
                 self.low = self.low.max(right.low);
                 self.high = self.high.min(right.high);
                 self.len_of = self.len_of.or(right.len_of);
-                self.inside = self.inside.or(right.inside);
+                self.inside = closest(self.inside, right.inside);
             }
             BinOp::Ne if right.low == right.high && self.low == right.low => self.low = self.low.saturating_add(1),
             BinOp::Ne if right.low == right.high && self.high == right.low => self.high = self.high.saturating_sub(1),
@@ -93,15 +128,26 @@ impl Known {
         // A result that doesn't fit stops the program, so what goes on is always an int.
         let mut known = Known::between(low.max(i64::MIN as i128) as i64, high.min(i64::MAX as i128) as i64);
         known.inside = match op {
-            BinOp::Add if b.high > i64::MIN => a.inside.map(|(list, room)| (list, room.saturating_sub(b.high))),
-            BinOp::Sub => (a.inside.map(|(list, room)| (list, room.saturating_add(b.low))))
-                .or(a.len_of.map(|list| (list, b.low.saturating_sub(1)))),
-            BinOp::Rem if b.low >= 0 && b.len_of.is_some() => b.len_of.map(|list| (list, 0)),
-            BinOp::Div | BinOp::Rem | BinOp::BitAnd | BinOp::Shr if a.low >= 0 && b.low >= 0 => a.inside,
+            BinOp::Add => {
+                let less = |k: Known, by: Known| k.within().and_then(|(list, room)| Some((list, room.checked_sub(by.high)?)));
+                closest(less(a, b), less(b, a))
+            }
+            BinOp::Sub => a.within().and_then(|(list, room)| Some((list, room.checked_add(b.low)?))),
+            BinOp::Rem if b.low >= 0 && b.within().is_some() => {
+                b.within().and_then(|(list, room)| Some((list, room.checked_add(1)?)))
+            }
+            BinOp::Div | BinOp::Rem | BinOp::BitAnd | BinOp::Shr if a.low >= 0 && b.low >= 0 => a.within(),
             _ => None,
         };
-        known.inside = known.inside.filter(|(_, room)| *room >= 0);
         (known, fits)
+    }
+}
+
+/// Both are right, but only one can be kept.
+fn closest(a: Option<(u32, i64)>, b: Option<(u32, i64)>) -> Option<(u32, i64)> {
+    match (a, b) {
+        (Some(a), Some(b)) if a.0 == b.0 => Some((a.0, a.1.max(b.1))),
+        _ => a.or(b),
     }
 }
 
@@ -189,12 +235,12 @@ mod tests {
     #[test]
     fn inside_a_list() {
         let inside = |k: Known, v: i64, len: i64| {
-            k.has(v) && k.len_of.is_none_or(|_| v == len) && k.inside.is_none_or(|(_, room)| room >= 0 && v + room < len)
+            k.has(v) && k.len_of.is_none_or(|_| v == len) && k.inside.is_none_or(|(_, room)| v + room < len)
         };
         for (len, x) in (0..6i64).flat_map(|len| (-3..8i64).map(move |x| (len, x))) {
             let whole = Known { len_of: Some(1), ..LENGTH };
             let mut all = vec![(whole, len)];
-            for room in (0..4).filter(|room| x + room < len) {
+            for room in (-4..4).filter(|room| x + room < len) {
                 all.push((Known { inside: Some((1, room)), ..Known::between(x.min(0), 9) }, x));
             }
             for ((k, v), (low, high)) in all.iter().flat_map(|a| (-3..5).flat_map(|l| (l..5).map(move |h| (l, h))).map(move |b| (*a, b))) {

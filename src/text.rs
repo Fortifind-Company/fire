@@ -3,7 +3,7 @@
 use std::alloc::{alloc, dealloc, handle_alloc_error, realloc, Layout};
 use std::cell::Cell;
 use std::hash::{BuildHasher, Hash, Hasher};
-use std::mem::MaybeUninit;
+use std::mem::{offset_of, MaybeUninit};
 use std::ops::Deref;
 use std::ptr::NonNull;
 use std::sync::OnceLock;
@@ -147,6 +147,12 @@ fn layout(room: usize) -> Layout {
 }
 
 impl Text {
+    /// Where the parts are. The count is at 0.
+    pub const LEN: i32 = offset_of!(Head, len) as i32;
+    pub const ROOM: i32 = offset_of!(Head, room) as i32;
+    pub const HASH: i32 = offset_of!(Head, hash) as i32;
+    pub const BYTES: i32 = size_of::<Head>() as i32;
+
     /// The text `s`, with space to grow to `room` bytes.
     fn with_room(s: &str, room: usize) -> Text {
         debug_assert!(room >= s.len());

@@ -1,5 +1,6 @@
 //! The `fire` command.
 
+mod ahead;
 mod ast;
 mod bytes;
 mod check;
@@ -26,6 +27,7 @@ mod parallel;
 mod parser;
 mod repl;
 mod runtime;
+mod state;
 mod system;
 mod text;
 mod values;
