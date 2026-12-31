@@ -6,7 +6,7 @@
 //! The code comes from an AI, so each job runs in a process of its own (`fire mcp-job`) with limits,
 //! and only with the services the person allowed.
 
-use crate::check::{ALWAYS_SAFE, REAL_NAMES};
+use crate::check::{ALWAYS_SAFE, LIBRARIES, REAL_NAMES};
 use crate::files::Files;
 use crate::json::{parse, quote, Json};
 use std::collections::HashMap;
@@ -100,7 +100,7 @@ pub fn serve(args: &[&str]) -> ExitCode {
         }
     };
     if let Err(name) = allowed(&allow) {
-        eprintln!("error: `{name}` isn't a service that can be allowed\n  help: these are: Fs, Env, Http, Server, Window, Process, Net");
+        eprintln!("error: `{name}` isn't a service that can be allowed\n  help: these are: Fs, Env, Http, Server, Window, Process, Net, and C for libraries in other languages");
         return ExitCode::from(2);
     }
     if std::io::stdin().is_terminal() {
@@ -344,7 +344,10 @@ fn finish(job: &Mutex<Child>) -> (String, bool) {
 fn allowed(list: &str) -> Result<u32, String> {
     let mut bits = ALWAYS_SAFE;
     for name in list.split(',').map(str::trim).filter(|n| !n.is_empty()) {
-        bits |= 1 << REAL_NAMES.iter().position(|n| *n == name).ok_or(name)?;
+        bits |= match name {
+            "C" => LIBRARIES,
+            _ => 1 << REAL_NAMES.iter().position(|n| *n == name).ok_or(name)?,
+        };
     }
     Ok(bits)
 }
@@ -374,7 +377,7 @@ pub fn job() -> ExitCode {
     let files = Files::given(files);
     let ok = match text("do") {
         "run" => crate::run(&files, main, &[], allowed(text("allow")).unwrap_or(ALWAYS_SAFE)),
-        "test" => crate::test(&files, main, text("filter")),
+        "test" => crate::test(&files, main, text("filter"), allowed(text("allow")).unwrap_or(0) & LIBRARIES),
         _ => crate::check(&files, main),
     };
     if ok {

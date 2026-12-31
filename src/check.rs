@@ -8,7 +8,7 @@ use crate::gen::Gen;
 use crate::json::{Shape, JSON};
 use crate::ir::{self, Builtin, DbCall, Flat, Kind, Loc, Math, Method, Node, Packed, Pat, Place, Program, Repr, Step, TypeId};
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::text::Text;
 use std::rc::Rc;
 
@@ -171,6 +171,8 @@ struct Sig {
     needs: Vec<usize>,
 }
 
+mod library;
+
 struct ServiceDef {
     name: String,
     methods: Vec<Sig>,
@@ -212,6 +214,11 @@ pub struct Defs {
     queries: RefCell<Vec<(Query, Span)>>,
     /// How many texts of SQL make or change tables. The ones in `queries` are taken off again.
     unseen_tables: Cell<usize>,
+    /// Services from libraries in other languages.
+    libraries: BTreeMap<usize, Rc<ir::Library>>,
+    /// Structs that were declared in them.
+    in_c: HashSet<usize>,
+    c_structs: Rc<BTreeMap<usize, ir::CStruct>>,
 }
 
 /// What the checker needs to know of the library `database`.
@@ -232,7 +239,7 @@ pub struct Var {
 
 const BUILTIN_FNS: &[&str] = &[
     "print", "panic", "str", "parse_int", "parse_float", "some", "to_json", "from_json", "url_encode", "url_decode",
-    "to_png", "new_bytes", "new_floats",
+    "to_png", "new_bytes", "new_floats", "c_size", "c_zero",
 ];
 const BUILTIN_TYPES: &[&str] = &["int", "float", "bool", "str", "bytes", "floats"];
 
@@ -245,11 +252,20 @@ pub const REAL_NAMES: [&str; REAL_SERVICES] =
     ["Console", "Fs", "Clock", "Random", "Env", "Http", "Server", "Window", "Process", "Net"];
 /// `Console`, `Clock` and `Random` can do no harm. One bit for each service.
 pub const ALWAYS_SAFE: u32 = 0b1101;
+/// The bit for libraries in other languages, which can do anything.
+pub const LIBRARIES: u32 = 1 << REAL_SERVICES;
+
+/// The bit for a service that `main` can need.
+pub fn service_bit(service: usize) -> u32 {
+    if service < REAL_SERVICES { 1 << service } else { LIBRARIES }
+}
 
 /// `Result` is the first enum of the prelude.
 const RESULT: usize = 0;
 /// `Picture` is the third struct.
 const PICTURE: usize = 2;
+/// `Ptr` is the seventh struct.
+pub const POINTER: usize = 6;
 
 /// Checks a whole program. On failure it reports the first error in each item.
 pub fn check(items: &[Item]) -> Result<(Program, Defs), Vec<Diag>> {
@@ -264,6 +280,8 @@ pub fn check(items: &[Item]) -> Result<(Program, Defs), Vec<Diag>> {
         defs.structs.iter().map(|(n, fs, _)| (n.clone(), fs.iter().map(|f| f.0.clone()).collect())).collect();
     p.enums =
         defs.enums.iter().map(|(n, vs, _)| (n.clone(), vs.iter().map(|v| v.0.clone()).collect())).collect();
+    p.libraries = defs.libraries.clone();
+    p.c_structs = defs.c_structs.clone();
     for item in items {
         let r = match item {
             Item::Fn(f) => {
@@ -291,10 +309,14 @@ pub fn check(items: &[Item]) -> Result<(Program, Defs), Vec<Diag>> {
                     let body = node(Kind::Unit, Span::default());
                     p.fns.push(Rc::new(Cx::new(&defs, None, &[]).func("", 0, body, &Type::Unit)));
                 }
-                Item::Layer(_) => p.layers.push(ir::Layer { service: 0, state: vec![], methods: vec![] }),
+                Item::Layer(_) => p.layers.push(ir::Layer { service: 0, is_library: false, state: vec![], methods: vec![] }),
                 _ => {}
             }
         }
+    }
+    // The libraries themselves come after the layers, in the order of their services.
+    for service in defs.library_order() {
+        p.layers.push(ir::Layer { service, is_library: true, state: vec![], methods: vec![] });
     }
     if errs.is_empty() {
         p.lambdas = defs.lambdas.take();
@@ -454,7 +476,7 @@ fn check_main(defs: &Defs, f: &FnDecl, sig: &Sig) -> Res<()> {
         };
         return Err(Diag::new(f.sig.name.span, "`main` can't take parameters or return a value").help(help));
     }
-    if let Some(i) = sig.needs.iter().position(|s| *s >= REAL_SERVICES) {
+    if let Some(i) = sig.needs.iter().position(|s| *s >= REAL_SERVICES && !defs.libraries.contains_key(s)) {
         let name = &defs.services[sig.needs[i]].name;
         return Err(Diag::new(f.sig.needs[i].span, format!("nothing can provide `{name}` to `main`"))
             .help(format!("remove it from `needs` and use `provide {{ ... }}` inside `main` with a layer for `{name}`")));
@@ -527,6 +549,9 @@ fn check_layer(defs: &Defs, l: &LayerDecl, def: &LayerDef) -> Res<ir::Layer> {
     }
     cx.finish()?;
     let service = &defs.services[def.service];
+    if let Some(d) = defs.no_layer(def.service, l.service.span) {
+        return Err(d);
+    }
     for (i, m) in l.methods.iter().enumerate() {
         let name = &m.sig.name;
         if !service.methods.iter().any(|s| s.name == name.text) {
@@ -553,12 +578,12 @@ fn check_layer(defs: &Defs, l: &LayerDecl, def: &LayerDef) -> Res<ir::Layer> {
         }
         methods.push(check_fn(defs, m, &sig, &vars, &def.needs)?);
     }
-    Ok(ir::Layer { service: def.service, state, methods })
+    Ok(ir::Layer { service: def.service, is_library: false, state, methods })
 }
 
 /// Checks a line typed into the REPL. Returns its code, the variables afterwards and its type.
 pub fn check_repl(defs: &Defs, body: &Block, vars: &[Var], slots: usize) -> Res<(ir::Func, Vec<Var>, Type)> {
-    let real: Vec<usize> = (0..REAL_SERVICES).collect();
+    let real: Vec<usize> = (0..REAL_SERVICES).chain(defs.library_order()).collect();
     let mut cx = Cx::new(defs, None, &real);
     cx.f.slots = vec![0; slots];
     cx.f.scopes[0] = vars.to_vec();
@@ -579,7 +604,7 @@ pub fn check_repl(defs: &Defs, body: &Block, vars: &[Var], slots: usize) -> Res<
     Ok((func, vars, cx.resolve(&ty)))
 }
 
-fn closest<'a>(name: &str, options: impl Iterator<Item = &'a str>) -> Option<String> {
+pub fn closest<'a>(name: &str, options: impl Iterator<Item = &'a str>) -> Option<String> {
     fn distance(a: &str, b: &str) -> usize {
         let b: Vec<char> = b.chars().collect();
         let mut row: Vec<usize> = (0..=b.len()).collect();
@@ -656,6 +681,9 @@ impl Defs {
                 *n += 1;
                 *n - 1
             };
+            if let Item::Struct { in_c: true, .. } = item {
+                d.in_c.insert(structs);
+            }
             let (name, id) = match item {
                 Item::Struct { name, .. } => (name, TypeName::Struct(count(&mut structs))),
                 Item::Enum { name, .. } => (name, TypeName::Enum(count(&mut enums))),
@@ -686,6 +714,9 @@ impl Defs {
             }
         }
         d.db = d.find_db();
+        if errs.is_empty() {
+            d.finish_libraries(items, errs);
+        }
         d
     }
 
@@ -727,7 +758,8 @@ impl Defs {
 
     fn collect_item(&mut self, item: &Item) -> Res<()> {
         match item {
-            Item::Struct { name, tparams, fields } => {
+            Item::Struct { name, tparams, fields, in_c: true } => self.collect_c_struct(name, tparams, fields)?,
+            Item::Struct { name, tparams, fields, .. } => {
                 let tparams = self.tparams(tparams)?;
                 let fields = self.params(fields, &tparams)?;
                 self.structs.push((name.text.clone(), fields, tparams));
@@ -749,7 +781,8 @@ impl Defs {
                 }
                 self.enums.push((name.text.clone(), out, tparams));
             }
-            Item::Service { name, methods } => {
+            Item::Service { name, methods, library: Some(l) } => self.collect_library(name, methods, l)?,
+            Item::Service { name, methods, .. } => {
                 let mut out: Vec<Sig> = Vec::new();
                 for m in methods {
                     if let Some(n) = m.needs.first() {
@@ -874,6 +907,7 @@ impl Defs {
                 return Ok(Type::func(all(ps)?, ret));
             }
             TypeKind::Name(n, args) => (n, Rc::new(all(args)?)),
+            TypeKind::Array(..) | TypeKind::Ref(_) | TypeKind::Mut(_) => unreachable!("only read in a service from a library"),
         };
         let builtin = match n.as_str() {
             "int" => Some(Type::Int),
@@ -1358,6 +1392,8 @@ impl<'a> Cx<'a> {
             (Type::Bool, Type::Str) => "write `x != \"\"`",
             (Type::Bool, Type::List(_) | Type::Map(..) | Type::Packed(_)) => "write `x.len() > 0`",
             (Type::Bool, Type::Opt(_)) => "write `x.is_some()`",
+            (Type::Struct(POINTER, _), Type::Int) => "write `Ptr { address: x }`",
+            (Type::Int, Type::Struct(POINTER, _)) => "write `x.address`",
             (Type::Unit, _) => "to return a value, say its type: `fn name(a: int) -> int { ... }`. `main` returns nothing",
             (_, Type::Unit) => "the last expression is the result; without one, or after an `if` without `else`, there is none",
             (Type::List(_), Type::Map(..)) => "an empty list is `[]`; `[:]` is an empty map",
@@ -1942,6 +1978,10 @@ impl<'a> Cx<'a> {
                 (kind, item)
             }
             ExprKind::Call(callee, args) => return self.call(callee, args, span, want),
+            ExprKind::Mut(_) => {
+                return Err(Diag::new(span, "`mut` here is only for functions from libraries that change a value")
+                    .help("a function of Fire returns what it changes: `x = f(x)`"));
+            }
             ExprKind::Not(x) => (Kind::Not(Box::new(self.check(x, &Type::Bool)?)), Type::Bool),
             ExprKind::Neg(x) => {
                 let (n, t) = self.infer(x, None)?;
@@ -2230,6 +2270,12 @@ impl<'a> Cx<'a> {
             return Ok(());
         };
         let name = &self.defs.services[*s].name;
+        if self.defs.libraries.contains_key(s) {
+            return Err(Diag::new(span, format!("{who} needs `{name}`, which isn't available here")).help(match self.in_test {
+                true => format!("wrap this in `provide {{ {name} }} {{ ... }}` to use the library itself"),
+                false => format!("add `needs {{ {name} }}` to this function and the ones that call it, up to `main`"),
+            }));
+        }
         let layer = self.defs.layers.iter().find(|l| l.service == *s);
         let example = layer.map_or("a layer for it".to_string(), |l| format!("`provide {{ {} }} {{ ... }}`", l.name));
         let in_fn = if self.f.ret.is_some() && !self.in_test { format!("add `needs {{ {name} }}` to this function, or ") } else { String::new() };
@@ -2329,6 +2375,9 @@ impl<'a> Cx<'a> {
             let x = self.args(n, &text, args, span)?.remove(0);
             let kind = Kind::FromJson(Box::new(x), self.shape_later(&ty, span), self.shape_args(span));
             return Ok((node(kind, span), Type::Enum(RESULT, Rc::new(vec![ty, Type::Str]))));
+        }
+        if let "c_size" | "c_zero" = n {
+            return self.c_struct_fn(n, args, span);
         }
         let any = [("value".to_string(), self.fresh())];
         let count = [("count".to_string(), Type::Int)];
@@ -2430,6 +2479,9 @@ impl<'a> Cx<'a> {
             return Err(d);
         };
         let sig = &service.methods[i];
+        if let Some(l) = self.defs.libraries.get(&id) {
+            return self.call_library(id, i, &l.functions[i], args, span);
+        }
         let nodes = self.args(&sig.name, &sig.params, args, span)?;
         if self.defs.db.as_ref().is_some_and(|db| db.service == id) && sig.name == "run" {
             self.note_sql(args, None);
@@ -2638,6 +2690,15 @@ impl<'a> Cx<'a> {
         for (name, args) in layers {
             let id = match self.defs.type_names.get(&name.text, name.span) {
                 Some(TypeName::Layer(i)) => *i,
+                Some(TypeName::Service(s)) if self.defs.libraries.contains_key(s) => {
+                    self.args(&name.text, &[], args, name.span)?;
+                    if !self.avail.contains(s) {
+                        self.avail.push(*s);
+                    }
+                    self.f.own.push(*s);
+                    out.push((self.defs.libraries[s].layer, vec![]));
+                    continue;
+                }
                 Some(_) => return Err(Diag::new(name.span, format!("`{}` is not a layer", name.text))),
                 None => {
                     let names = self.defs.layers.iter().map(|l| l.name.as_str());

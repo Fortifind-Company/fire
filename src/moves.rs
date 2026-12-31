@@ -242,7 +242,7 @@ fn parts<'a>(n: &'a Node, node: &mut dyn FnMut(&'a Node, bool), slot: &mut dyn F
         }
     };
     match &n.kind {
-        Kind::Load(Loc::Local(i)) => slot(*i),
+        Kind::Load(Loc::Local(i)) | Kind::Take(i, _) => slot(*i),
         Kind::Int(_) | Kind::Float(_) | Kind::Bool(_) | Kind::Str(_) | Kind::Unit | Kind::None => {}
         Kind::Load(Loc::State(_)) | Kind::FnValue(_) | Kind::Break | Kind::Continue => {}
         Kind::Lambda(_, captures) => {

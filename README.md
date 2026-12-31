@@ -86,6 +86,9 @@ On Windows, linking fails if this folder's full path is very long. Point the bui
 | **Security tools** | `fire run examples/guard.fire` notices changed files, reads logs for attacks, checks the open ports of this computer, and locks files with a password |
 | **Reports from spreadsheets** | `fire run examples/report.fire` reads sales, groups them and adds up the months |
 | **Automation** | `fire run examples/tidy.fire` sorts a messy folder, and can undo it |
+| **Windows itself** | `fire run examples/computer.fire` asks for memory, disk and battery, and `fire run examples/piano.fire` plays a tune |
+| **Libraries of Python** | `fire run examples/python.fire`, with Python installed |
+| **Your own library in C or Rust** | [`examples/native`](examples/native) draws a fractal with one |
 | **Low-level work** | `fire run examples/sha256.fire`: bits and bytes, as fast as the same code in JavaScript |
 | **All of it on one page** | [Campfire](Campfire/new%20test/main.fire), a live website with a zoomable fractal, a race against JavaScript, the weather and saved messages. Double-click `Campfire/new test/start.cmd` |
 
@@ -93,7 +96,7 @@ On Windows, linking fails if this folder's full path is very long. Point the bui
 
 ## Libraries
 
-Eleven libraries are part of `fire.exe`. `fire guide <name>` tells what each one has.
+Thirteen libraries are part of `fire.exe`. `fire guide <name>` tells what each one has.
 
 | Import | For |
 |---|---|
@@ -108,6 +111,22 @@ Eleven libraries are part of `fire.exe`. `fire guide <name>` tells what each one
 | `"collections"` | sets, queues, groups, shortest ways |
 | `"text"` | padding, wrapping, words, similar words, numbers with fixed places |
 | `"terminal"` | command line options, colors, tables, questions |
+| `"python"` | everything that is installed for Python, such as numpy and pandas |
+| `"memory"` | reading and writing at addresses, for libraries in C |
+
+### Libraries in other languages
+
+Fire calls every library that offers functions in the way of C: the ones of Windows, and `.dll` files made with C, C++, Rust, Go, Zig or C#. A service says what it has, and that is all there is to do:
+
+```
+service Kernel from "kernel32" {
+    fn GetTickCount64() -> u64
+}
+
+fn main() needs { Kernel } { print("On for ${Kernel.GetTickCount64() / 3600000} hours") }
+```
+
+`fire check` looks into the library and finds wrong names, and if a library crashes, the error says in which function. `fire guide native` tells more.
 
 ## Speed
 
@@ -220,7 +239,7 @@ Your program answers one web request at a time, so `handle` never has to think a
 
 ## Not there yet
 
-- **Packages:** there is no store of ready-made libraries like npm or PyPI, only the eleven libraries that come with Fire and your own files.
+- **Packages:** there is no store of ready-made libraries like npm or PyPI, only the thirteen libraries that come with Fire, your own files, and libraries of other languages.
 - **Editors:** no colors, hints or debugger in editors such as VS Code yet.
 - **Models:** they train on the processor. Large ones need graphics cards, which Fire can't use.
 - **Waiting for several things at once:** `parallel_map` shares calculations, but services such as `Http` do one thing at a time. Answers from AI models come in one piece.
@@ -229,7 +248,7 @@ Your program answers one web request at a time, so `handle` never has to think a
 
 ## How it works
 
-`lexer.rs` → `parser.rs` → `check.rs` (types and services, with `exhaustive.rs` for `match`) → `jit.rs` (machine code, made in memory each time a program starts, with [Cranelift](https://cranelift.dev); `moves.rs` finds the last use of each variable, so that its value moves on instead of being copied) → `runtime.rs` (what that code calls for text, maps, services and errors), with the containers for structs and maps in `values.rs`, texts in `text.rs` and the allocator in `memory.rs`. Small functions that only use numbers become part of the code that calls them. `parallel.rs` gives every processor core the whole program for itself, so nothing is shared while they work. The built-in services and layers are declared in `prelude.fire`. JSON is in `json.rs`, bytes in `bytes.rs`, files, programs and connections in `system.rs`, the library `crypto` in `crypto.fire` and `crypto.rs`, the library `learn` in `learn.fire` and `matrix.rs`, the library `database` in `lib/database.fire` and `database.rs`, the libraries for everyday work in `lib/`, the web client and server in `web.rs`, app windows in `window.rs`, pages and apps in `ui/` (most of it is Fire), apps made by `fire build` in `files.rs`, the connection for AI apps in `mcp.rs`, and the guide by topic in `guide.rs`.
+`lexer.rs` → `parser.rs` → `check.rs` (types and services, with `exhaustive.rs` for `match`) → `jit.rs` (machine code, made in memory each time a program starts, with [Cranelift](https://cranelift.dev); `moves.rs` finds the last use of each variable, so that its value moves on instead of being copied) → `runtime.rs` (what that code calls for text, maps, services and errors), with the containers for structs and maps in `values.rs`, texts in `text.rs` and the allocator in `memory.rs`. Small functions that only use numbers become part of the code that calls them. `parallel.rs` gives every processor core the whole program for itself, so nothing is shared while they work. The built-in services and layers are declared in `prelude.fire`. JSON is in `json.rs`, bytes in `bytes.rs`, files, programs and connections in `system.rs`, the library `crypto` in `crypto.fire` and `crypto.rs`, the library `learn` in `learn.fire` and `matrix.rs`, the library `database` in `lib/database.fire` and `database.rs`, the libraries for everyday work in `lib/`, libraries in other languages in `check/library.rs` (their declarations), `dll.rs` (finding and loading), `foreign.rs` (calls there and back) and `crash.rs`, the web client and server in `web.rs`, app windows in `window.rs`, pages and apps in `ui/` (most of it is Fire), apps made by `fire build` in `files.rs`, the connection for AI apps in `mcp.rs`, and the guide by topic in `guide.rs`.
 
 `cargo test` runs everything.
 

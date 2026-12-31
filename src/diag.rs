@@ -1,7 +1,7 @@
 //! Source files, spans and error rendering.
 
 /// Files with a lower number are part of Fire: the prelude and the libraries.
-pub const BUILT_IN: u32 = 12;
+pub const BUILT_IN: u32 = 14;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Span {
@@ -127,11 +127,15 @@ pub fn habit(word: &str) -> Option<&'static str> {
         "int[]" => "a list has a type like `[int]`",
         "int x:" => "the name comes first: `x: int`",
         "fn mut" => "parameters can't change; copy one with `let mut y = x`",
-        "&" => "there are no references: write `str` or `[int]`, and return what a function changes",
+        "&" => "there are no references: write `str` or `[int]`, and return what a function changes. For a function of a library that changes `x`, write `mut x`",
         "0.. =>" => "a pattern is one value; for a range use `if x >= 0 && x <= 9 { ... } else { ... }`",
         "switch" | "case" | "default" => "write `match x { 1 => ..., 2 => ..., _ => ... }`",
         "unless" | "until" => "write `if !a { ... }` or `while !a { ... }`",
         "del" => "write `map.remove(key)`; a list without some items is `list.filter(x => ...)`",
+        "extern" | "ffi" | "ctypes" | "dlopen" | "LoadLibrary" | "DllImport" | "cffi" | "libc" => {
+            "a library in C is a service: `service C from \"c\" { fn abs(n: i32) -> i32 }`. `fire guide native` tells more"
+        }
+        "numpy" | "np" | "pandas" | "pd" => "write `import \"python\"`, and then `py_run` and `py_eval`. `fire guide python` tells more",
         "pub" | "export" => "leave it out: other files can use everything that isn't `private`",
         "use" | "from" | "include" | "using" | "require" | "package" | "mod" => "what comes with Fire needs no import; another file is `import \"shapes.fire\"`",
         "interface" | "trait" => "write a `struct` or `enum` for data, or a `service` for functions that can be replaced",
@@ -164,6 +168,30 @@ pub fn type_habit(word: &str) -> Option<&'static str> {
         "Any" | "any" | "unknown" => "write an `enum` with every kind of value",
         "Error" | "Exception" => "errors are usually text: `Result<int, str>`",
         "void" | "None" | "unit" => "leave out `-> ...` when a function returns nothing",
+        _ => return None,
+    })
+}
+
+/// Types of C, for a service from a library.
+pub fn c_habit(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "int" | "INT" | "LONG" | "BOOL" | "HRESULT" | "NTSTATUS" | "c_int" | "int32_t" => "write its size: `int` of C is `i32`, and `long long` is `i64`",
+        "float" | "FLOAT" | "c_float" | "single" => "`float` of C is `f32`, and `double` is `f64`",
+        "double" | "DOUBLE" | "c_double" => "`double` of C is `f64`",
+        "long" | "c_long" => "`long` of C is `i32` on Windows and `i64` on other systems",
+        "ulong" | "c_ulong" | "ULONG" => "`unsigned long` of C is `u32` on Windows and `u64` on other systems",
+        "unsigned" | "uint" | "UINT" | "DWORD" | "uint32_t" | "c_uint" | "COLORREF" => "write `u32`",
+        "usize" | "size_t" | "SIZE_T" | "uintptr_t" | "UINT_PTR" | "ULONG_PTR" | "WPARAM" | "uint64_t" | "ULONGLONG" | "DWORDLONG" => "write `u64`",
+        "isize" | "ssize_t" | "intptr_t" | "LONG_PTR" | "INT_PTR" | "LPARAM" | "LRESULT" | "int64_t" | "LONGLONG" => "write `i64`",
+        "short" | "SHORT" | "int16_t" | "c_short" => "write `i16`",
+        "ushort" | "WORD" | "USHORT" | "ATOM" | "wchar_t" | "WCHAR" | "uint16_t" => "write `u16`",
+        "byte" | "BYTE" | "UCHAR" | "uchar" | "uint8_t" => "write `u8`",
+        "char" | "CHAR" | "int8_t" | "c_char" => "one `char` of C is an `i8`; a text (`char*`) is a `str`",
+        "string" | "String" | "char_p" | "c_char_p" | "cstr" | "LPCSTR" | "PCSTR" | "LPSTR" => "a text (`char*`) is a `str`",
+        "wstring" | "LPCWSTR" | "PCWSTR" | "LPWSTR" | "c_wchar_p" => "a text of 16-bit characters (`wchar_t*`) is a `wstr`",
+        "ptr" | "pointer" | "Pointer" | "void" | "voidptr" | "c_void_p" | "LPVOID" | "PVOID" | "HANDLE" | "HWND" | "HDC" | "HINSTANCE" | "HMODULE" | "HMENU" | "HICON" | "HBITMAP" | "HBRUSH" | "HGDIOBJ" | "HKEY" => {
+            "an address (`void*`) or a handle is a `Ptr`, or `Ptr?` if it can be NULL; a function that returns `void` has no `->`"
+        }
         _ => return None,
     })
 }
@@ -254,6 +282,11 @@ impl Sources {
 
     pub fn text(&self, id: u32) -> &str {
         &self.files[id as usize].text
+    }
+
+    /// The file that a span is in.
+    pub fn name(&self, span: Span) -> &str {
+        &self.files[span.src as usize].name
     }
 
     /// `file:line:column` for the start of a span.

@@ -49,6 +49,19 @@ impl Files {
         Ok((id, text))
     }
 
+    /// Where libraries for a file of the program are, if that is on this computer.
+    pub fn folder_of(&self, name: &str) -> Option<PathBuf> {
+        if self.given {
+            return None;
+        }
+        let folder = Path::new(name).parent().unwrap_or(Path::new(""));
+        match &self.app {
+            // They lie next to the app as they did next to the program.
+            Some(_) => Some(std::env::current_exe().ok()?.parent()?.join(folder)),
+            None => Some(self.root.join(folder)),
+        }
+    }
+
     /// Writes `fire` and the files that were read as one program. The first file is the main one.
     /// A `windowed` app starts without a console on Windows.
     pub fn write_app(&self, to: &Path, windowed: bool) -> std::result::Result<(), String> {

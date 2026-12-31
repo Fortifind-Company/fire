@@ -3,11 +3,14 @@
 mod ast;
 mod bytes;
 mod check;
+mod crash;
 mod crypto;
 mod database;
 mod diag;
+mod dll;
 mod exhaustive;
 mod files;
+mod foreign;
 mod gen;
 mod guide;
 mod ir;
@@ -96,8 +99,8 @@ fn start() -> ExitCode {
             true
         }
         ["run", file, args @ ..] => run(&disk, file, args, u32::MAX),
-        ["test", file] => test(&disk, file, ""),
-        ["test", file, filter] => test(&disk, file, filter),
+        ["test", file] => test(&disk, file, "", check::LIBRARIES),
+        ["test", file, filter] => test(&disk, file, filter, check::LIBRARIES),
         ["build", file] => build(file, None),
         ["build", file, app] => build(file, Some(app)),
         ["check", file] => check(&disk, file),
@@ -142,7 +145,7 @@ fn prelude(sources: &mut Sources) -> Vec<Item> {
 const _: () = assert!(LIBRARIES.len() as u32 + 1 == diag::BUILT_IN);
 
 /// `import "ui"` adds a library that is part of Fire and written in it.
-const LIBRARIES: [(&str, fn() -> String); 11] = [
+const LIBRARIES: [(&str, fn() -> String); 13] = [
     ("ui", ui_library),
     ("crypto", || include_str!("crypto.fire").to_string()),
     ("learn", || include_str!("learn.fire").to_string()),
@@ -153,6 +156,8 @@ const LIBRARIES: [(&str, fn() -> String); 11] = [
     ("collections", || include_str!("lib/collections.fire").to_string()),
     ("text", || include_str!("lib/text.fire").to_string()),
     ("terminal", || include_str!("lib/terminal.fire").to_string()),
+    ("memory", || include_str!("lib/memory.fire").to_string()),
+    ("python", || include_str!("lib/python.fire").to_string()),
     ("database", || include_str!("lib/database.fire").to_string()),
 ];
 
@@ -274,24 +279,35 @@ fn load(files: &Files, file: &str) -> Option<(ir::Program, Sources)> {
     let errs = match checked {
         Ok(mut p) => {
             p.items = Some(Arc::new(items));
+            for l in p.libraries.values() {
+                let _ = l.folder.set(files.folder_of(sources.name(l.span)));
+            }
             return Some((p, sources));
         }
         Err(errs) => errs,
     };
+    show_errors(&errs, &sources);
+    None
+}
+
+fn show_errors(errs: &[Diag], sources: &Sources) {
     let shown: Vec<String> = errs.iter().take(MAX_ERRORS).map(|d| sources.render(d)).collect();
     eprint!("{}", shown.join("\n"));
     if errs.len() > MAX_ERRORS {
         eprintln!("\nand {} more errors", errs.len() - MAX_ERRORS);
     }
-    None
 }
 
 fn check(files: &Files, file: &str) -> bool {
-    let ok = load(files, file).is_some();
-    if ok {
+    let Some((p, sources)) = load(files, file) else { return false };
+    let mut errs: Vec<Diag> = p.libraries.values().flat_map(|l| dll::check(l)).collect();
+    if errs.is_empty() {
         println!("{file}: no errors");
+        return true;
     }
-    ok
+    errs.sort_by_key(|d| (d.span.src, d.span.start));
+    show_errors(&errs, &sources);
+    false
 }
 
 fn show_error(sources: &Sources, e: &RunError) -> String {
@@ -341,6 +357,36 @@ fn build(file: &str, app: Option<&str>) -> bool {
             return false;
         }
     }
+    take_libraries(&p, &to)
+}
+
+/// Copies the libraries that lie next to the program to where the app looks for them.
+fn take_libraries(p: &ir::Program, app: &Path) -> bool {
+    let folder = app.parent().unwrap_or(Path::new(""));
+    let mut names: Vec<&ir::Library> = p.libraries.values().map(|l| &**l).collect();
+    names.sort_by_key(|l| &l.name);
+    names.dedup_by_key(|l| &l.name);
+    for l in names {
+        match dll::own_file(l) {
+            Ok(Some((from, name))) => {
+                let to = folder.join(name);
+                let same = |a: &Path, b: &Path| a.canonicalize().ok().is_some_and(|a| Some(a) == b.canonicalize().ok());
+                if same(&from, &to) {
+                    continue;
+                }
+                let made = to.parent().map_or(Ok(()), std::fs::create_dir_all);
+                if let Err(e) = made.and_then(|_| std::fs::copy(&from, &to)) {
+                    eprintln!("error: can't copy {} to {}: {e}", from.display(), to.display());
+                    return false;
+                }
+                println!("copied {}, which it needs next to it", to.display());
+            }
+            Ok(None) => {}
+            Err(p) => {
+                eprintln!("warning: {}\n  help: {}", p.msg, p.help);
+            }
+        }
+    }
     true
 }
 
@@ -348,16 +394,21 @@ fn build(file: &str, app: Option<&str>) -> bool {
 fn run(files: &Files, file: &str, args: &[&str], real: u32) -> bool {
     let Some((p, sources)) = load(files, file) else { return false };
     let Some(main) = main_of(&p, file) else { return false };
-    if let Some((service, span)) = p.main_needs.iter().find(|(s, _)| real & (1 << s) == 0) {
-        let name = check::REAL_NAMES[*service];
-        let error = Diag::new(*span, format!("this program isn't allowed to use `{name}`")).help(format!(
-            "try it with a layer in a `test`, or ask the person to connect Fire with `fire mcp --allow {name}`"
-        ));
+    if let Some((service, span)) = p.main_needs.iter().find(|(s, _)| real & check::service_bit(*s) == 0) {
+        let name = &p.service_names[*service];
+        let help = match p.libraries.contains_key(service) {
+            true => runtime::NO_LIBRARIES.to_string(),
+            false => format!("try it with a layer in a `test`, or ask the person to connect Fire with `fire mcp --allow {name}`"),
+        };
+        let error = Diag::new(*span, format!("this program isn't allowed to use `{name}`")).help(help);
         eprint!("{}", sources.render(&error));
         return false;
     }
     if !compile(&p, &sources, std::iter::once(&*p.fns[main])) {
         return false;
+    }
+    if !p.libraries.is_empty() {
+        crash::watch(&p, &sources);
     }
     let report = |e: &RunError| eprint!("{}", show_error(&sources, e));
     let mut vm = Vm::new(&p, real);
@@ -381,9 +432,9 @@ const MAX_SHRINKS: usize = 2000;
 
 /// Runs a test with made-up inputs. On failure it looks for the simplest inputs that still fail.
 /// The inputs are the same every time, so a failure can be repeated.
-fn property(p: &ir::Program, t: &ir::Test) -> Result<String, (String, Box<RunError>)> {
+fn property(p: &ir::Program, t: &ir::Test, real: u32) -> Result<String, (String, Box<RunError>)> {
     let try_with = |args: &[Value]| {
-        let mut vm = Vm::new(p, 0);
+        let mut vm = Vm::new(p, real);
         vm.quiet = true;
         vm.run(&t.func, args)
     };
@@ -412,20 +463,24 @@ fn property(p: &ir::Program, t: &ir::Test) -> Result<String, (String, Box<RunErr
     Ok(format!(" ({RUNS} runs)"))
 }
 
-fn test(files: &Files, file: &str, filter: &str) -> bool {
+/// Only libraries in other languages can be in `real`, because tests need no other real services.
+fn test(files: &Files, file: &str, filter: &str, real: u32) -> bool {
     let Some((p, sources)) = load(files, file) else { return false };
     let tests: Vec<&ir::Test> = p.tests.iter().filter(|t| t.func.name.contains(filter)).collect();
     if !compile(&p, &sources, tests.iter().map(|t| &t.func)) {
         return false;
+    }
+    if !p.libraries.is_empty() {
+        crash::watch(&p, &sources);
     }
     let (mut passed, mut failed) = (0, 0);
     for t in tests {
         let name = &t.func.name;
         // A new one each time, so tests can't affect each other.
         let result = if t.params.is_empty() {
-            Vm::new(&p, 0).run(&t.func, &[]).map(|_| String::new()).map_err(|e| (String::new(), e))
+            Vm::new(&p, real).run(&t.func, &[]).map(|_| String::new()).map_err(|e| (String::new(), e))
         } else {
-            property(&p, t)
+            property(&p, t, real)
         };
         match result {
             Ok(note) => {

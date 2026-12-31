@@ -6,7 +6,7 @@ A small, fast programming language. This file is for AI agents that work here.
 
 You have not seen this language before. Run `bin/fire guide` first: two pages that are enough for most programs.
 
-- `bin/fire guide <topic>` tells more: types, errors, methods, lists, services, json, libraries (dates, patterns, csv, math, collections, text, terminal), database, pages, web, ai, security, learning, bits, cores, tests. `bin/fire guide <word>` finds where a word is explained.
+- `bin/fire guide <topic>` tells more: types, errors, methods, lists, services, json, libraries (dates, patterns, csv, math, collections, text, terminal), database, native (C, C++, Rust libraries), python, pages, web, ai, security, learning, bits, cores, tests. `bin/fire guide <word>` finds where a word is explained.
 - `bin/fire check x.fire` finds mistakes and says what to write instead. Then `bin/fire test x.fire` and `bin/fire run x.fire`.
 - `examples/` has whole programs.
 

@@ -1,0 +1,58 @@
+// Plays a tune on the piano that is part of Windows, in the library `winmm`.
+//   fire run examples/piano.fire
+//   fire run examples/piano.fire "C D E F G - G -"
+
+service Music from "winmm" {
+    fn midiOutOpen(out: mut Ptr, device: u32, callback: Ptr?, data: Ptr?, flags: u32) -> u32
+    fn midiOutShortMsg(out: Ptr, message: u32) -> u32
+    fn midiOutClose(out: Ptr) -> u32
+}
+
+// The first notes of the "Ode to Joy" by Beethoven. A `-` holds the note before it.
+fn joy() -> str { "E E F G G F E D C C D E E - D - E E F G G F E D C C D E D - C - - -" }
+
+// The number of a note, where 60 is the C in the middle of a piano. `C'` is higher and `C,` lower.
+fn number(name: str) -> int? {
+    let base = match name.slice(0, 1) {
+        "C" => 60, "D" => 62, "E" => 64, "F" => 65, "G" => 67, "A" => 69, "B" => 71
+        _ => return none
+    }
+    let mut n = base
+    for sign in name.slice(1, name.len()).chars() {
+        n += match sign { "#" => 1, "b" => -1, "'" => 12, "," => -12, _ => return none }
+    }
+    some(n)
+}
+
+// A message has three bytes: what to do, the note and how loud.
+fn message(what: int, note: int, loud: int) -> int { what | note << 8 | loud << 16 }
+
+fn play(tune: str) needs { Music, Clock } {
+    let mut piano = Ptr { address: 0 }
+    // -1 is the device that Windows would take itself.
+    if Music.midiOutOpen(mut piano, 0xffffffff, none, none, 0) != 0 { panic("this computer has no piano") }
+    let mut now = 0
+    for name in tune.split(" ") {
+        if name != "-" {
+            // This ends the note before.
+            Music.midiOutShortMsg(piano, message(0x80, now, 0))
+            now = number(name) ?? panic("there is no note `${name}`")
+            Music.midiOutShortMsg(piano, message(0x90, now, 100))
+        }
+        Clock.sleep_ms(300)
+    }
+    Music.midiOutClose(piano)
+}
+
+fn main() needs { Music, Clock, Env } {
+    let args = Env.args()
+    play(if args.len() > 0 { args.join(" ") } else { joy() })
+}
+
+test "names of notes" {
+    assert number("C") == some(60)
+    assert number("F#") == some(66)
+    assert number("A,") == some(57)
+    assert number("H") == none
+    assert message(0x90, 60, 100) == 0x643c90
+}

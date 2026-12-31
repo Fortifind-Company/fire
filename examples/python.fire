@@ -1,0 +1,45 @@
+// Uses libraries of Python, which has to be installed on this computer.
+//   fire run examples/python.fire
+// Everything that `pip install` gets works in the same way: numpy, pandas, matplotlib and so on.
+
+import "python"
+
+struct Typo { word: str, known: [str] }
+
+struct Fraction { top: int, bottom: int }
+
+fn work() -> Result<(), str> needs { Python } {
+    // Lines of Python. What they define stays.
+    py_run("
+import difflib, fractions, decimal, calendar
+
+def as_fraction(text):
+    f = fractions.Fraction(text)
+    return {'top': f.numerator, 'bottom': f.denominator}
+")?
+
+    // The value of an expression becomes the type that is expected here.
+    let near: [str] = py_eval_with(
+        "difflib.get_close_matches(word, known)",
+        Typo { word: "aple", known: ["ape", "apple", "peach", "maple"] }
+    )?
+    print("Did you mean ${near.join(" or ")}?")
+
+    let f: Fraction = py_eval("as_fraction('0.625')")?
+    print("0.625 is ${f.top}/${f.bottom}")
+
+    py_run("decimal.getcontext().prec = 40")?
+    let root: str = py_eval("str(decimal.Decimal(2).sqrt())")?
+    print("The root of 2 is ${root}")
+
+    let month: str = py_eval("calendar.month(2027, 1)")?
+    print(month)
+    .Ok(())
+}
+
+fn main() needs { Python } {
+    match work() {
+        .Ok(_) => {}
+        .Err(why) => print("Python says: ${why}")
+    }
+}

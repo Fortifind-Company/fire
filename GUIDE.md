@@ -100,7 +100,7 @@ Also `Fs.read_text(path) -> str?`, `Fs.write_text(path, text) -> bool`, `Random.
 
 ## Topics
 
-`fire guide <topic>` tells more, `fire guide sort_by` finds where a word is explained, and `fire guide all` gives everything. With tools, call `fire_guide` with a `topic`: `types` (your own, generic ones), `errors`, `methods` (all of them), `lists` (and maps), `services` (files, tests without real ones), `json`, `libraries` (what comes with Fire), `dates`, `patterns` (search in text), `csv`, `math`, `collections` (sets, queues), `text`, `terminal`, `database` (keep and find data, SQL), `pages` (websites and apps that look good, without HTML), `web` (servers and APIs), `ai` (ask AI models), `security`, `learning` (train models), `bits` (bytes, fast numbers), `cores` (use all processors), `tests` (tests, several files, making an `.exe`).
+`fire guide <topic>` tells more, `fire guide sort_by` finds where a word is explained, and `fire guide all` gives everything. With tools, call `fire_guide` with a `topic`: `types` (your own, generic ones), `errors`, `methods` (all of them), `lists` (and maps), `services` (files, tests without real ones), `json`, `libraries` (what comes with Fire), `dates`, `patterns` (search in text), `csv`, `math`, `collections` (sets, queues), `text`, `terminal`, `database` (keep and find data, SQL), `native` (use libraries in C, C++, Rust and others), `python` (use its libraries), `pages` (websites and apps that look good, without HTML), `web` (servers and APIs), `ai` (ask AI models), `security`, `learning` (train models), `bits` (bytes, fast numbers), `cores` (use all processors), `tests` (tests, several files, making an `.exe`).
 
 ## Types of your own
 
@@ -309,6 +309,8 @@ Each needs its `import` at the top of the file. Their functions can be called li
 | `import "terminal"` | command line options, colors, tables, questions |
 | `import "database"` | keeping data in a file, with SQL: topic `database` |
 | `import "ui"` | pages and apps: topic `pages` |
+| `import "python"` | using libraries of Python: topic `python` |
+| `import "memory"` | addresses, for libraries in C: topic `native` |
 | `import "crypto"` | passwords, encryption: topic `security` |
 | `import "learn"` | training models: topic `learning` |
 
@@ -563,6 +565,96 @@ test "finds users" {
 - Servers can use one `Database` around `Server.listen`. If a request stops with an error, its open transactions are undone.
 - Full-text search is there too: `create virtual table notes using fts5(title, body)`, then `where notes match ${words} order by rank`.
 - While a program runs, `shop.db-wal` and `shop.db-shm` belong to the file. Copy the database after the program has ended, or with `Db.run("vacuum into ${"copy.db"}")`. Several programs can use it at once, but writing is then much slower, so let one server write if there is a lot. After a power cut the last changes may be missing, but the file isn't damaged.
+
+## Native: libraries in C, C++, Rust and other languages
+
+Every library that offers functions in the way of C works: the ones of Windows, `.dll` files of other projects, and your own in C, C++, Rust, Go, Zig or C#. A service says what you need from it, with the types and the order that its documentation gives. Then its functions are called like all others.
+
+```fire
+service C from "c" {
+    struct Time { second: i32, minute: i32, hour: i32, day: i32, month: i32, year: i32, others: [i32; 3] }
+    fn strlen(text: str) -> u64
+    fn getenv(name: str) -> str?
+    fn frexp(x: f64, exponent: mut i32) -> f64
+    fn qsort(items: mut [i32], count: u64, size: u64, compare: fn(ref i32, ref i32) -> i32)
+    fn utc(seconds: ref i64) -> ref Time = "_gmtime64"     // another name than in the library
+}
+
+fn main() needs { C } {
+    print(C.strlen("hello"))                    // 5
+    print(C.getenv("NOT_SET") ?? "nothing")
+    let mut exponent = 0
+    let half = C.frexp(8.0, mut exponent)       // C changes `exponent`, so write `mut`
+    print("${half} ${exponent}")                // 0.5 4
+    let mut xs = [3, 1, 2]
+    C.qsort(mut xs, xs.len(), 4, (a, b) => a - b)
+    print(xs)                                   // [1, 2, 3]
+    print(C.utc(0).year + 1900)                 // 1970
+}
+```
+
+| In C | In the service | In the program |
+|---|---|---|
+| `int`, `short`, `long long`, `unsigned`, `size_t`, `BOOL`, `DWORD` | `i32` `i16` `i64` `u32` `u64` `i32` `u32` | `int` |
+| `float`, `double` | `f32`, `f64` | `float` |
+| `bool` | `bool` | `bool` |
+| `const char*`, `const wchar_t*` | `str`, `wstr` | `str` |
+| `void*`, `HANDLE` | `Ptr` | `Ptr`, with its number in `p.address` |
+| `const uint8_t*`, `const double*`, `const int*` with many items | `bytes`, `floats`, `[i32]` | the same, `[int]` |
+| `uint8_t*` or `int*` that C fills | `mut bytes`, `mut [i32]` | give it the room: `new_bytes(256)` |
+| `const Point*`, `Point*` that C fills, `Point` | `ref Point`, `mut Point`, `Point` | a `Point`, declared in the service |
+| `int marks[3]` in a struct | `[i32; 3]` | `[int]` |
+| `int (*f)(int, void*)` | `fn(i32, Ptr) -> i32` | any function value |
+| may be `NULL` | `Ptr?` `str?` `ref Point?` `fn(i32)?` | `none` |
+
+- The name after `from`: `"kernel32"` and others of the system, `"mylib"` for a file next to the program, or a path from there like `"libs/mylib"`. `.dll` is added. `"c"` is the library of C itself. `fire build` puts libraries that lie next to the program next to the app.
+- `fire check` looks into the library and says which functions it doesn't have. It can't check the types, so take them from the documentation. When a wrong one makes a library crash, the error names the function.
+- `c_size(Time)` is the size of a struct in C, and `c_zero(Time)` one with zeros in it. Many functions of Windows want the size in the first field.
+- Functions with `...` in C, like `printf`, are declared with what you pass. Unions have no form: use `[u8; 16]`.
+- C may keep function values for later, but may only call them on the same thread.
+- `import "memory"` (and `needs { Memory }`) reads and writes at addresses: `p.text_at()` `p.wide_text_at()` `p.bytes_at(count)` `p.put_bytes(data)` `p.moved(8)` `p.is_null()` `null()`, `allocate(size)` and `p.release()`. `text_in(data)` and `wide_text_in(units)` give the text that C wrote into `mut bytes` or `mut [u16]`. When C returns a text that you must free, declare a `Ptr`, take `p.text_at()` and give it back with the function of that library.
+- A struct at an address: `fn read_time(to: mut Time, from: Ptr, count: u64) -> Ptr = "memcpy"` in a service from `"c"`.
+- Tests can use the real library with `provide { C } { ... }`, or a layer `layer Fake: C { ... }`. A layer isn't possible when a function has `mut`; then put a service of your own in between.
+
+Your own library, in C++ and in Rust (`cl /O2 /LD fast.cpp`, `rustc --crate-type cdylib -O fast.rs`), and there is more in `examples/native`:
+
+```
+extern "C" __declspec(dllexport) int twice(int n) { return n * 2; }
+```
+```
+#[unsafe(no_mangle)] pub extern "C" fn twice(n: i32) -> i32 { n * 2 }
+```
+
+Go does it with `//export twice` and `-buildmode=c-shared`, Zig with `export fn`, C# with `[UnmanagedCallersOnly(EntryPoint = "twice")]` and `PublishAot`.
+
+## Python: use its libraries
+
+`import "python"` runs the Python that is installed on this computer inside your program. Everything from `pip install` works, such as numpy or pandas.
+
+```
+import "python"
+
+struct Data { xs: [float] }
+struct Numbers { mean: float, spread: float }
+
+fn work() -> Result<Numbers, str> needs { Python } {
+    py_run("
+import statistics
+def both(xs):
+    return {'mean': statistics.mean(xs), 'spread': statistics.pstdev(xs)}
+")?
+    py_eval_with("both(xs)", Data { xs: [1.0, 2.0, 4.0] })
+}
+
+fn main() needs { Python } { print(work()) }
+```
+
+- `py_run(lines) -> Result<(), str>` runs lines. What they define stays for later calls.
+- `py_eval(expression)` gives its value as the type that is expected: `let n: int = py_eval("max(3, 4)")?`. `py_eval_with(expression, struct)` has the fields of the struct as names. `py_set(name, value)` keeps a value.
+- Pass values with `py_eval_with` or `py_set`, never by putting text into the code.
+- Values travel as JSON: numbers, texts, lists, maps and structs. Arrays of numpy become lists, and tables of pandas maps.
+- An active environment (`VIRTUAL_ENV`) comes first, then the Python in `PATH`, then the newest one. The app from `fire build` needs a Python on the other computer too.
+- Libraries of JavaScript run in Node: `Process.run("node", ["-e", code])`, and `from_json` reads what they print.
 
 ## Pages and apps that look good
 

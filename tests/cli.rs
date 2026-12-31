@@ -166,8 +166,8 @@ fn examples_pass() {
         if f.is_dir() {
             continue;
         }
-        // These run until they are stopped or need the internet, so only their tests run here.
-        let alone = ["site.fire", "shop.fire", "cafe.fire", "tasks.fire", "weather.fire", "guard.fire", "tidy.fire"].iter().any(|n| f.ends_with(n));
+        // These run until they are stopped, or need the internet or something else, so only their tests run here.
+        let alone = ["site.fire", "shop.fire", "cafe.fire", "tasks.fire", "weather.fire", "guard.fire", "tidy.fire", "computer.fire", "piano.fire", "python.fire"].iter().any(|n| f.ends_with(n));
         for cmd in if alone { &["test"][..] } else { &["test", "run"] } {
             let mut args = vec![*cmd, f.to_str().unwrap()];
             if *cmd == "run" && f.ends_with("names.fire") {
@@ -717,6 +717,8 @@ fn hints_for_other_languages() {
     hint("print([1].length())", "x.len()");
     hint("print([1].blah())", "it has: len push");
     hint("print(Red)", "write `Color.Red`");
+    hint("let c = ctypes.CDLL(\"x\")", "a library in C is a service");
+    hint("let c = np.zeros(3)", "import \"python\"");
     hint("# note", "a comment starts with");
     hint("let x: string = \"a\"", "text has the type `str`");
 }

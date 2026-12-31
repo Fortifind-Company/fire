@@ -7,6 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
+use std::mem::MaybeUninit;
 use std::ptr::NonNull;
 
 /// The fields of a struct, or the values in an enum variant: a shared, counted slice in one piece
@@ -39,6 +40,18 @@ impl Fields {
             p.cast::<Head>().write(Head { count: Cell::new(1), len });
             p
         }
+    }
+
+    /// Each field from its number.
+    pub fn make<E>(len: usize, mut each: impl FnMut(usize) -> Result<Value, E>) -> Result<Fields, E> {
+        let fields = Fields(NonNull::new(Fields::allocate(len).cast()).expect("allocated"));
+        unsafe { std::slice::from_raw_parts_mut(fields.values().cast::<MaybeUninit<Value>>(), len) }
+            .fill_with(|| MaybeUninit::new(Value::Unit));
+        for i in 0..len {
+            let v = each(i)?;
+            unsafe { fields.values().add(i).write(v) };
+        }
+        Ok(fields)
     }
 
     fn values(&self) -> *mut Value {

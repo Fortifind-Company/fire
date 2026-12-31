@@ -142,6 +142,27 @@ fn limits() {
     assert!(start.elapsed() < Duration::from_secs(20));
 }
 
+/// A library can do anything, so AI apps may only use them when the person said so.
+#[test]
+fn libraries_of_c() {
+    let c = "service C from \"c\" { fn abs(n: i32) -> i32 }\n";
+    let run = format!("{c}fn main() needs {{ C }} {{ print(C.abs(-5)) }}");
+    let hidden = format!("{c}fn main() {{ provide {{ C }} {{ print(C.abs(-5)) }} }}");
+    let test = format!("{c}test \"real\" {{ provide {{ C }} {{ assert C.abs(-5) == 5 }} }}");
+    let layer = format!("{c}layer Fake: C {{ fn abs(n: int) -> int {{ 7 }} }}\ntest \"fake\" {{ provide {{ Fake }} {{ assert C.abs(-5) == 7 }} }}");
+    let mut none = Client::start(&[]);
+    has(&none.tool("fire_run", &run, ""), &["isn't allowed to use `C`", "fire mcp --allow C", FAILED]);
+    has(&none.tool("fire_run", &hidden, ""), &["isn't allowed to use the library `c`", FAILED]);
+    has(&none.tool("fire_test", &test, ""), &["isn't allowed to use the library `c`", FAILED]);
+    has(&none.tool("fire_run", "import \"memory\"\nfn main() needs { Memory } { allocate(5) }", ""), &["isn't allowed to use `Memory`", FAILED]);
+    has(&none.tool("fire_test", &layer, ""), &["1 passed", FINE]);
+    let mut all = Client::start(&["--allow", "C"]);
+    has(&all.tool("fire_run", &run, ""), &["5", FINE]);
+    has(&all.tool("fire_run", &hidden, ""), &["5", FINE]);
+    has(&all.tool("fire_test", &test, ""), &["1 passed", FINE]);
+    has(&all.tool("fire_run", "service X from \"C:/x/nothing\" { fn f() }\nfn main() needs { X } { X.f() }", ""), &["isn't one of the system's libraries", FAILED]);
+}
+
 #[test]
 fn allowed_services() {
     let mut c = Client::start(&["--allow", "Fs, Env"]);

@@ -12,11 +12,15 @@ pub struct Parser {
     depth: u32,
     /// Off in `if x {` and similar, where `x {` must not start a struct literal.
     struct_ok: bool,
+    /// Inside a service from a library, where types can also be the ones of C.
+    in_c: bool,
+    /// Structs that were declared inside a service.
+    inner: Vec<Item>,
 }
 
 impl Parser {
     pub fn new(toks: Vec<Token>) -> Parser {
-        Parser { toks, pos: 0, depth: 0, struct_ok: true }
+        Parser { toks, pos: 0, depth: 0, struct_ok: true, in_c: false, inner: vec![] }
     }
 
     // ---- token helpers ----
@@ -228,10 +232,19 @@ impl Parser {
                 continue;
             }
             match self.item() {
-                Ok(item) => out.push(item),
+                Ok(item) => {
+                    out.append(&mut self.inner);
+                    out.push(item);
+                }
                 Err(d) => {
                     errs.push(d);
-                    (self.pos, self.depth, self.struct_ok) = (start, 0, true);
+                    let in_library = self.in_c;
+                    (self.pos, self.depth, self.struct_ok, self.in_c) = (start, 0, true, false);
+                    self.inner.clear();
+                    // What is inside means nothing to the rest of the parser.
+                    if in_library && self.skip_braces() {
+                        continue;
+                    }
                     self.next();
                     while !self.at_eof() && !(self.tok().edge && self.at_item()) {
                         self.next();
@@ -242,10 +255,33 @@ impl Parser {
         if errs.is_empty() { Ok(out) } else { Err(errs) }
     }
 
+    /// Goes on after the next `{ ... }`, or stays here if it has no end.
+    fn skip_braces(&mut self) -> bool {
+        let start = self.pos;
+        let mut open = 0;
+        while !self.at_eof() {
+            if self.at("{") {
+                open += 1;
+            } else if self.at("}") {
+                open -= 1;
+            }
+            let ends = self.at("}") && open == 0;
+            self.next();
+            if ends {
+                return true;
+            }
+        }
+        self.pos = start;
+        false
+    }
+
     fn item(&mut self) -> Res<Item> {
         if self.at("private") {
             let span = self.next().span;
             let mut item = if self.at("private") { return self.unexpected("a declaration") } else { self.item()? };
+            for i in &mut self.inner {
+                i.name_mut().expect("only structs are inside").private = true;
+            }
             match item.name_mut() {
                 Some(n) => n.private = true,
                 None => return Err(Diag::new(span, "only functions, types, services and layers can be private")),
@@ -265,10 +301,8 @@ impl Parser {
                 _ => Err(Diag::new(span, "expected a file name in quotes").help("for example `import \"dates\"` for something that comes with Fire, or `import \"shapes.fire\"` for another file")),
             };
         }
-        if self.eat("struct") {
-            let name = self.name("a struct name")?;
-            let tparams = self.tparams()?;
-            return Ok(Item::Struct { name, tparams, fields: self.entries(Self::param)? });
+        if self.at("struct") {
+            return self.struct_decl();
         }
         if self.eat("enum") {
             let name = self.name("an enum name")?;
@@ -285,13 +319,16 @@ impl Parser {
         }
         if self.eat("service") {
             let name = self.name("a service name")?;
+            if self.at_word("from") {
+                return self.library(name);
+            }
             self.expect("{")?;
             let mut methods = Vec::new();
             while !self.eat("}") {
                 methods.push(self.fn_sig()?);
                 let _ = self.eat(",") || self.eat(";");
             }
-            return Ok(Item::Service { name, methods });
+            return Ok(Item::Service { name, methods, library: None });
         }
         if self.eat("layer") {
             return self.layer();
@@ -309,6 +346,58 @@ impl Parser {
             return Ok(Item::Test { name, span, params, body: self.block()? });
         }
         self.unexpected("`fn`, `struct`, `enum`, `service`, `layer`, `test` or `import`")
+    }
+
+    /// Whether a word is next that is only special in some places.
+    fn at_word(&self, s: &str) -> bool {
+        matches!(&self.tok().tok, Tok::Ident(w) if w == s)
+    }
+
+    fn struct_decl(&mut self) -> Res<Item> {
+        self.expect("struct")?;
+        let name = self.name("a struct name")?;
+        let tparams = self.tparams()?;
+        Ok(Item::Struct { name, tparams, fields: self.entries(Self::param)?, in_c: self.in_c })
+    }
+
+    /// The rest of `service Kernel from "kernel32" { ... }`.
+    fn library(&mut self, name: Name) -> Res<Item> {
+        self.next();
+        let (library, span) = self.plain_str("the name of a library in quotes, like \"kernel32\"")?;
+        self.expect("{")?;
+        self.in_c = true;
+        let (mut methods, mut names) = (vec![], vec![]);
+        while !self.eat("}") {
+            if self.at("struct") {
+                let item = self.struct_decl()?;
+                self.inner.push(item);
+            } else if self.at("fn") {
+                methods.push(self.fn_sig()?);
+                names.push(if self.eat("=") { Some(self.plain_str("the name of the function in the library, in quotes")?) } else { None });
+            } else {
+                return self.unexpected("`fn`, `struct` or `}`");
+            }
+            let _ = self.eat(",") || self.eat(";");
+        }
+        self.in_c = false;
+        Ok(Item::Service { name, methods, library: Some(Library { name: library, span, names }) })
+    }
+
+    /// A text without values in it.
+    fn plain_str(&mut self, what: &str) -> Res<(String, Span)> {
+        let span = self.span();
+        match &self.tok().tok {
+            Tok::Str(parts) => match parts.as_slice() {
+                [StrPart::Lit(s)] => {
+                    let s = s.clone();
+                    self.next();
+                    Ok((s, span))
+                }
+                [] => Err(Diag::new(span, "this name is empty")),
+                _ => Err(Diag::new(span, "a name here can't contain `${ }`")),
+            },
+            _ => self.unexpected(what),
+        }
     }
 
     /// `<T, U>` after a declared name.
@@ -334,6 +423,10 @@ impl Parser {
     }
 
     fn param(&mut self) -> Res<Param> {
+        if self.in_c && self.at("..") {
+            return Err(Diag::new(self.span(), "a function with `...` can't be declared as it is")
+                .help("declare it with what you pass: `fn printf(format: str, value: i32) -> i32`. This works for whole numbers and texts, and `= \"printf\"` after it allows more than one name"));
+        }
         let name = self.name("a name")?;
         self.expect(":")?;
         Ok(Param { name, ty: self.ty()? })
@@ -385,13 +478,30 @@ impl Parser {
     fn ty(&mut self) -> Res<TypeExpr> {
         self.deeper(|p| {
             let start = p.span();
+            if p.in_c && (p.at("mut") || p.at_word("ref")) {
+                let is_mut = p.at("mut");
+                p.next();
+                let inner = Box::new(p.ty()?);
+                let kind = if is_mut { TypeKind::Mut(inner) } else { TypeKind::Ref(inner) };
+                return Ok(TypeExpr { kind, span: start.to(p.prev_span()) });
+            }
             let kind = if p.eat("[") {
                 let inner = Box::new(p.ty()?);
-                let value = if p.eat(":") { Some(Box::new(p.ty()?)) } else { None };
-                p.expect("]")?;
-                match value {
-                    Some(v) => TypeKind::Map(inner, v),
-                    None => TypeKind::List(inner),
+                if p.in_c && p.eat(";") {
+                    let span = p.span();
+                    let count = match p.next().tok {
+                        Tok::Int(n) if (1..=1 << 24).contains(&n) => n as usize,
+                        _ => return Err(Diag::new(span, "expected how many there are, as a number above 0")),
+                    };
+                    p.expect("]")?;
+                    TypeKind::Array(inner, count)
+                } else {
+                    let value = if p.eat(":") { Some(Box::new(p.ty()?)) } else { None };
+                    p.expect("]")?;
+                    match value {
+                        Some(v) => TypeKind::Map(inner, v),
+                        None => TypeKind::List(inner),
+                    }
                 }
             } else if p.eat("(") {
                 if p.eat(")") {
@@ -650,7 +760,16 @@ impl Parser {
     }
 
     fn args(&mut self) -> Res<Vec<Expr>> {
-        self.with_structs(true, |p| p.list(")", Self::expr))
+        self.with_structs(true, |p| {
+            p.list(")", |p| {
+                let start = p.span();
+                if !p.eat("mut") {
+                    return p.expr();
+                }
+                let e = p.expr()?;
+                Ok(Expr { span: start.to(e.span), kind: ExprKind::Mut(Box::new(e)) })
+            })
+        })
     }
 
     /// Whether `x =>` or `(a, b) =>` starts here.
@@ -713,7 +832,7 @@ impl Parser {
                     pieces.push(match part {
                         StrPart::Lit(s) => StrPiece::Lit(s),
                         StrPart::Expr(toks) => {
-                            let mut p = Parser { toks, pos: 0, depth: self.depth, struct_ok: true };
+                            let mut p = Parser { depth: self.depth, ..Parser::new(toks) };
                             let parsed = p.expr().and_then(|e| if p.at_eof() { Ok(e) } else { p.unexpected("`}`") });
                             // The string itself is complete, so more input wouldn't help.
                             StrPiece::Expr(parsed.map_err(|d| Diag { at_eof: false, ..d })?)

@@ -12,12 +12,14 @@
 //! the end of the function, which drops everything in the frame and returns 1.
 
 use crate::ast::BinOp;
+use crate::crash::Table;
 use crate::diag::Diag;
+use crate::foreign::{self, Word};
 use crate::moves;
 use crate::runtime::{rt, Failure, Value, MAX_CALLS, MAX_FRAME};
 use crate::ir::*;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
-use cranelift_codegen::ir::types::{F64, I64, I8};
+use cranelift_codegen::ir::types::{F32, F64, I64, I8};
 use cranelift_codegen::ir::{
     self, AbiParam, BlockArg, InstBuilder, MemFlagsData, SigRef, Signature, TrapCode, Type, Value as V,
 };
@@ -51,6 +53,7 @@ const LIST: i64 = 7;
 const VM_DEPTH: i32 = 0;
 const VM_TOP: i32 = 8;
 const VM_LIMIT: i32 = 16;
+const VM_ERROR: i32 = 24;
 
 /// Longer literals are built one item at a time instead of in the frame.
 const MAX_LITERAL: usize = 64;
@@ -206,8 +209,7 @@ struct Jit<'p> {
     todo: Vec<&'p Func>,
 }
 
-/// Compiles these functions and everything they use. The code is never freed.
-pub fn compile<'p>(p: &'p Program, roots: impl Iterator<Item = &'p Func>) -> Result<(), Diag> {
+fn new_module() -> JITModule {
     let mut flags = settings::builder();
     let check = if cfg!(debug_assertions) { "true" } else { "false" };
     for (name, value) in [
@@ -220,7 +222,48 @@ pub fn compile<'p>(p: &'p Program, roots: impl Iterator<Item = &'p Func>) -> Res
     }
     let isa = cranelift_native::builder().expect("Fire supports this processor");
     let isa = isa.finish(settings::Flags::new(flags)).expect("the settings go together");
-    let module = JITModule::new(JITBuilder::with_isa(isa, default_libcall_names()));
+    JITModule::new(JITBuilder::with_isa(isa, default_libcall_names()))
+}
+
+/// A few small functions with a module of their own. Their code is never freed.
+pub struct Small {
+    pub module: JITModule,
+    table: Table,
+}
+
+impl Small {
+    pub fn new() -> Small {
+        Small { module: new_module(), table: Table::default() }
+    }
+
+    pub fn add(&mut self, sig: Signature, build: impl FnOnce(&mut FunctionBuilder)) -> FuncId {
+        let id = self.module.declare_anonymous_function(&sig).expect("a valid signature");
+        let (mut ctx, mut fctx) = (self.module.make_context(), FunctionBuilderContext::new());
+        ctx.func.signature = sig;
+        let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
+        build(&mut b);
+        b.seal_all_blocks();
+        b.finalize(self.module.target_config());
+        self.module.define_function(id, &mut ctx).expect("the code is valid");
+        self.table.note(&self.module, id, &ctx);
+        id
+    }
+
+    /// Where the functions are.
+    pub fn finish(mut self, ids: &[FuncId]) -> Vec<*const u8> {
+        let frames = self.table.place(&mut self.module);
+        self.module.finalize_definitions().expect("memory for the code");
+        self.table.register(&self.module, frames);
+        ids.iter().map(|id| self.module.get_finalized_function(*id)).collect()
+    }
+}
+
+/// Compiles these functions and everything they use. The code is never freed.
+pub fn compile<'p>(p: &'p Program, roots: impl Iterator<Item = &'p Func>) -> Result<(), Diag> {
+    let module = new_module();
+    let mut table = Table::default();
+    // Only a crash in a library looks at the frames.
+    let watched = !p.libraries.is_empty();
     let mut jit = Jit { module, p, layout: Layout::find(), ids: HashMap::new(), todo: vec![] };
     for f in roots {
         jit.id(f);
@@ -233,6 +276,9 @@ pub fn compile<'p>(p: &'p Program, roots: impl Iterator<Item = &'p Func>) -> Res
         ctx.func.signature = jit.signature(f);
         Gen::new(FunctionBuilder::new(&mut ctx.func, &mut fctx), &mut jit, f).function()?;
         jit.module.define_function(id, &mut ctx).expect("the code is valid");
+        if watched {
+            table.note(&jit.module, id, &ctx);
+        }
         jit.module.clear_context(&mut ctx);
         // Rust calls this one, with everything in the frame.
         let mut sig = jit.module.make_signature();
@@ -242,10 +288,15 @@ pub fn compile<'p>(p: &'p Program, roots: impl Iterator<Item = &'p Func>) -> Res
         ctx.func.signature = sig;
         jit.entry(FunctionBuilder::new(&mut ctx.func, &mut fctx), f, id);
         jit.module.define_function(entry, &mut ctx).expect("the code is valid");
+        if watched {
+            table.note(&jit.module, entry, &ctx);
+        }
         jit.module.clear_context(&mut ctx);
         done.push((f, entry));
     }
+    let frames = if watched { table.place(&mut jit.module) } else { None };
     jit.module.finalize_definitions().expect("memory for the code");
+    table.register(&jit.module, frames);
     for (f, entry) in done {
         f.entry.set(jit.module.get_finalized_function(entry));
     }
@@ -1167,6 +1218,100 @@ impl<'a, 'p> Gen<'a, 'p> {
         }
     }
 
+    /// Calls a function from a library whose values are all numbers, without the runtime. It does
+    /// the first call though, and whatever could go wrong.
+    fn call_library(&mut self, n: &'p Node, service: usize, method: usize, args: &'p [Node]) -> Val {
+        let library: &'p Library = &self.p.libraries[&service];
+        let f: &'p CFn = &library.functions[method];
+        let tmp = self.tmp;
+        let ret = self.f.repr(n.ty);
+        let mut values = vec![];
+        for x in args {
+            let v = self.eval(x);
+            values.extend(self.in_pieces(v, self.f.repr(x.ty)));
+        }
+        let code = if library.has_layers {
+            let (service, method) = (self.int(service as i64), self.int(method as i64));
+            self.rt(rt::library as *const u8, &[self.vm, service, method], Some(I64)).expect("returns an address")
+        } else {
+            let at = self.pin(&f.address);
+            self.load(at, 0)
+        };
+        let (mut good, mut words) = (code, vec![]);
+        let zero = self.int(0);
+        for (c, v) in f.sig.params.iter().zip(&values) {
+            let word = Word::of(c);
+            let small = match (c, word) {
+                (CType::Bool, _) => *v,
+                (_, Word::F32) => self.b.ins().fdemote(F32, *v),
+                (_, Word::F64 | Word::Int(8, _)) => *v,
+                (_, Word::Int(_, signed)) => {
+                    let small = self.b.ins().ireduce(word.register(), *v);
+                    let back = if signed { self.b.ins().sextend(I64, small) } else { self.b.ins().uextend(I64, small) };
+                    // The number is too large if it isn't the same afterwards.
+                    let same = self.b.ins().icmp(IntCC::Equal, back, *v);
+                    good = self.b.ins().select(same, good, zero);
+                    small
+                }
+            };
+            words.push(small);
+        }
+        let (fast, slow, join) = (self.b.create_block(), self.b.create_block(), self.join_block(ret));
+        self.b.set_cold_block(slow);
+        self.branch(good, fast, slow);
+
+        self.b.switch_to_block(fast);
+        self.sync(tmp);
+        let result = if f.sig.ret == CType::Unit { None } else { Some(Word::of(&f.sig.ret)) };
+        let sig = foreign::signature(&self.jit.module, f.sig.params.iter().map(Word::of), result);
+        let sig = self.b.import_signature(sig);
+        let calling = self.int(foreign::CALLING.as_ptr() as i64);
+        let node = self.pin(n);
+        self.b.ins().store(FLAGS, node, calling, 0);
+        let call = self.b.ins().call_indirect(sig, code, &words);
+        let results = self.b.inst_results(call).to_vec();
+        self.b.ins().store(FLAGS, zero, calling, 0);
+        // A function of Fire that C called may have failed.
+        let error = self.load(self.vm, VM_ERROR);
+        self.check(Some(error));
+        let v = match f.sig.ret {
+            CType::Unit => Val::Tag(UNIT),
+            CType::Bool => {
+                let v = self.b.ins().icmp_imm_u(IntCC::NotEqual, results[0], 0);
+                Val::Bool(v)
+            }
+            CType::F32 => Val::Float(self.b.ins().fpromote(F64, results[0])),
+            CType::F64 => Val::Float(results[0]),
+            CType::Int(8, _) => Val::Int(results[0]),
+            CType::Int(_, true) => Val::Int(self.b.ins().sextend(I64, results[0])),
+            CType::Int(_, false) => Val::Int(self.b.ins().uextend(I64, results[0])),
+            CType::Ptr => {
+                let (bad, ok) = (self.b.create_block(), self.b.create_block());
+                self.b.set_cold_block(bad);
+                self.branch(results[0], ok, bad);
+                self.b.switch_to_block(bad);
+                self.rt(rt::null as *const u8, &[self.vm, node], None);
+                self.jump(self.fail_block(), &[]);
+                self.b.switch_to_block(ok);
+                Self::of_pieces(ret, &results)
+            }
+            ref c => unreachable!("{c:?} isn't simple"),
+        };
+        self.end_branch(v, ret, join, tmp);
+
+        self.b.switch_to_block(slow);
+        let mut values = values.into_iter();
+        for x in args {
+            let r = self.f.repr(x.ty);
+            let parts: Vec<V> = values.by_ref().take(pieces(r).count()).collect();
+            let v = if parts.is_empty() { Val::Tag(UNIT) } else { Self::of_pieces(r, &parts) };
+            self.to_temp(v);
+        }
+        let v = self.op(n, tmp, args.len());
+        self.end_branch(v, ret, join, tmp);
+        self.joined(ret, join)
+    }
+
     fn call_value(&mut self, n: &'p Node, f: &'p Node, args: &'p [Node]) -> Val {
         let first = self.tmp;
         for x in std::iter::once(f).chain(args) {
@@ -2064,7 +2209,30 @@ impl<'a, 'p> Gen<'a, 'p> {
                 self.op(n, tmp, 0)
             }
             Kind::CallValue(f, args) => self.call_value(n, f, args),
+            Kind::CallService(s, m, args) if self.p.libraries.get(s).is_some_and(|l| l.functions[*m].is_simple()) => {
+                self.call_library(n, *s, *m, args)
+            }
             Kind::CallService(_, _, args) | Kind::CallBuiltin(_, args) => self.op_with(n, args),
+            Kind::Take(i, field) => {
+                let r = self.f.repr(n.ty);
+                if let Slot::Flat(vars, f) = self.slots[*i] {
+                    let x = self.b.use_var(vars[*field]);
+                    return Self::of_scalar(f.field(*field), x);
+                }
+                let fields = self.load(self.base, (*i as i64 * SIZE) as i32 + PAYLOAD);
+                let at = field_offset(*field);
+                if register(r).is_some() {
+                    let x = load_scalar(&mut self.b, r, fields, at);
+                    return Self::of_scalar(r, x);
+                }
+                let pair = (self.load(fields, at), self.load(fields, at + PAYLOAD));
+                let unit = self.int(UNIT);
+                self.b.ins().store(FLAGS, unit, fields, at);
+                let t = self.tmp;
+                self.put(self.base, self.offset(t), pair);
+                self.set_tmp(t + 1);
+                self.fit(Val::Temp(t), r)
+            }
             Kind::FromJson(x, _, shapes) => self.op_with(n, std::iter::once(&**x).chain(shapes)),
             Kind::Shape(_, shapes) => self.op_with(n, shapes),
             Kind::CallFn(id, args) => self.call(n, *id, args),

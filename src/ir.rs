@@ -7,6 +7,8 @@ use crate::json::Shape;
 use crate::parallel::Pool;
 use crate::text::Text;
 use std::cell::{Cell, OnceCell};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -120,6 +122,8 @@ pub enum Builtin {
     ToPng,
     /// As many zeros as the argument says.
     Zeros(Packed),
+    /// A struct of C with nothing in it. The argument is its number.
+    CZero,
     // The library `crypto` calls these.
     Hash,
     Hmac,
@@ -321,6 +325,8 @@ pub enum Kind {
     Block(Vec<Node>, bool),
     CallFn(usize, Vec<Node>),
     CallService(usize, usize, Vec<Node>),
+    /// Takes a field out of the struct in a variable that nothing else uses.
+    Take(usize, usize),
     CallBuiltin(Builtin, Vec<Node>),
     /// The type to read is known once the function around it is checked. If it has type parameters
     /// in it, their shapes are in the list.
@@ -400,6 +406,8 @@ impl Func {
 
 pub struct Layer {
     pub service: usize,
+    /// Set when this isn't a layer of the program but the library itself.
+    pub is_library: bool,
     /// Starting values of the layer's variables. Parameters come before them.
     pub state: Vec<Func>,
     /// In the order the service declares them.
@@ -430,6 +438,104 @@ pub struct Program {
     /// Names used to print values.
     pub structs: Vec<(String, Vec<String>)>,
     pub enums: Vec<(String, Vec<String>)>,
+    /// The libraries that some services come from, by service.
+    pub libraries: BTreeMap<usize, Rc<Library>>,
+    /// How C lays out structs, by struct.
+    pub c_structs: Rc<BTreeMap<usize, CStruct>>,
+}
+
+/// A type as C sees it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CType {
+    /// How many bytes it has, and whether it has a sign.
+    Int(u8, bool),
+    F32,
+    F64,
+    Bool,
+    Ptr,
+    /// The address of a text with a zero at its end: UTF-8, or UTF-16 if it is wide.
+    Text { wide: bool },
+    /// The address of what is in `bytes` or `floats`.
+    Data(Packed),
+    /// The address of the items of a list.
+    Items(Box<CType>),
+    /// The struct itself, by its number.
+    Struct(usize),
+    /// So many next to each other.
+    Array(Box<CType>, usize),
+    /// The address of a value.
+    Ref(Box<CType>),
+    /// An address that can also be NULL.
+    Opt(Box<CType>),
+    Fn(Rc<CSig>),
+    /// Only as a result.
+    Unit,
+}
+
+impl CType {
+    /// Whether it is an address by itself, so that it can be NULL.
+    pub fn is_address(&self) -> bool {
+        use CType::*;
+        matches!(self, Ptr | Text { .. } | Data(_) | Items(_) | Ref(_) | Fn(_))
+    }
+
+    /// Whether machine code can pass it as it is.
+    pub fn is_simple(&self) -> bool {
+        use CType::*;
+        matches!(self, Int(..) | F32 | F64 | Bool | Ptr)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CSig {
+    pub params: Vec<CType>,
+    pub ret: CType,
+}
+
+/// Where each field is.
+#[derive(Clone, Debug, Default)]
+pub struct CStruct {
+    pub fields: Vec<(CType, usize)>,
+    pub size: usize,
+    pub align: usize,
+}
+
+/// A library in another language that a service comes from.
+pub struct Library {
+    pub service: String,
+    pub name: String,
+    pub span: Span,
+    pub functions: Vec<CFn>,
+    /// Whether the program has layers that can take its place.
+    pub has_layers: bool,
+    /// The layer that stands for the library itself in `provide`.
+    pub layer: usize,
+    /// Where the file with the service is, if it is on this computer.
+    pub folder: OnceCell<Option<PathBuf>>,
+}
+
+pub struct CFn {
+    /// Its name in the library.
+    pub name: String,
+    pub span: Span,
+    pub sig: CSig,
+    pub params: Vec<String>,
+    /// The parameters that C changes.
+    pub outs: Vec<usize>,
+    /// The struct with the result and the new values of `outs`, if there are any.
+    pub results: Option<usize>,
+    /// Null until the first call.
+    pub address: Cell<*const u8>,
+    /// What passes the arguments on, after the first call that needs it.
+    pub wrapper: Cell<Option<crate::foreign::Wrapper>>,
+}
+
+impl CFn {
+    /// Whether machine code can call it directly.
+    pub fn is_simple(&self) -> bool {
+        let ret = self.sig.ret == CType::Unit || self.sig.ret.is_simple();
+        ret && self.outs.is_empty() && self.sig.params.iter().all(CType::is_simple)
+    }
 }
 
 impl Program {

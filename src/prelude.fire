@@ -57,6 +57,9 @@ struct FileInfo {
 
 struct Connection { id: int }
 
+// A place in memory that belongs to a library in another language. It must stay the seventh struct.
+struct Ptr { address: int }
+
 service Console {
     fn write(text: str)
     fn read_line() -> str?

@@ -5,7 +5,7 @@ use crate::check::{self, Type, Var};
 use crate::diag::{Diag, Sources};
 use crate::files::Files;
 use crate::runtime::{RunError, Vm, Value};
-use crate::{jit, lexer, load_imports, parser, prelude, show_error};
+use crate::{crash, jit, lexer, load_imports, parser, prelude, show_error};
 use std::collections::HashSet;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -46,6 +46,13 @@ impl Session {
         let (code, vars, ty) = check::check_repl(&defs, &body, &self.vars, self.values.len())?;
         // Function values in variables keep using this code, so it stays around.
         let (program, code) = (&*Box::leak(Box::new(program)), &*Box::leak(Box::new(code)));
+        for l in program.libraries.values() {
+            // Next to the file, or for what was typed in here, in this folder.
+            let _ = l.folder.set(Path::new(self.sources.name(l.span)).parent().map(Path::to_path_buf));
+        }
+        if !program.libraries.is_empty() {
+            crash::watch(program, &self.sources);
+        }
         jit::compile(program, std::iter::once(code))?;
         let report = |e: &RunError| eprint!("{}", show_error(&self.sources, e));
         let mut vm = Vm::new(program, u32::MAX);

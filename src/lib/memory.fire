@@ -1,0 +1,54 @@
+// The library `memory`: what programs need when they use libraries of other languages. It reads
+// and writes memory that belongs to C, by its address.
+
+service Memory from "c" {
+    fn calloc(count: u64, size: u64) -> Ptr
+    fn free(at: Ptr?)
+    fn read(to: mut bytes, from: Ptr, count: u64) -> Ptr = "memcpy"
+    fn write(to: Ptr, from: bytes, count: u64) -> Ptr = "memcpy"
+    // With a count of zero this only returns the address, now as a text.
+    fn text(at: Ptr, same: Ptr, zero: u64) -> str = "memmove"
+    fn wide(at: Ptr, same: Ptr, zero: u64) -> wstr = "memmove"
+    fn wide_units(units: [u16], same: [u16], count: u64) -> wstr = "memmove"
+}
+
+// Room for `size` bytes, all of them zero. It stays until `release`.
+fn allocate(size: int) -> Ptr needs { Memory } { Memory.calloc(1, if size < 1 { 1 } else { size }) }
+
+// Gives memory from `allocate` back. Nothing may use it afterwards.
+fn release(at: Ptr) needs { Memory } { Memory.free(some(at)) }
+
+fn bytes_at(at: Ptr, count: int) -> bytes needs { Memory } {
+    let mut data = new_bytes(count)
+    if count > 0 { Memory.read(mut data, at, count) }
+    data
+}
+
+fn put_bytes(at: Ptr, data: bytes) needs { Memory } {
+    if data.len() > 0 { Memory.write(at, data, data.len()) }
+}
+
+// The text that starts there and ends before a zero.
+fn text_at(at: Ptr) -> str needs { Memory } { Memory.text(at, at, 0) }
+
+// The same for texts with 16 bits for each character, as Windows has them.
+fn wide_text_at(at: Ptr) -> str needs { Memory } { Memory.wide(at, at, 0) }
+
+// What C wrote into `bytes`: the text before the first zero.
+fn text_in(data: bytes) -> str {
+    let end = data.find(new_bytes(1)) ?? data.len()
+    data.slice(0, end).to_str() ?? panic("this isn't text in UTF-8")
+}
+
+// What C wrote into a list of 16-bit characters.
+fn wide_text_in(units: [int]) -> str needs { Memory } {
+    let ended = units + [0]
+    Memory.wide_units(ended, ended, 0)
+}
+
+// An address some bytes further on.
+fn moved(at: Ptr, by: int) -> Ptr { Ptr { address: at.address + by } }
+
+fn is_null(at: Ptr) -> bool { at.address == 0 }
+
+fn null() -> Ptr { Ptr { address: 0 } }

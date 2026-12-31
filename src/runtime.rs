@@ -2,10 +2,11 @@
 //! more than a few instructions. The checker guarantees the types, so a wrong one is a bug in Fire.
 
 use crate::ast::BinOp;
-use crate::check::REAL_SERVICES;
+use crate::check::{service_bit, LIBRARIES, REAL_SERVICES};
 use crate::crypto;
 use crate::database::{self, Database};
 use crate::diag::{Diag, Span};
+use crate::foreign;
 use crate::ir::*;
 use crate::json::{self, Shape};
 use crate::values::{Fields, Key, Map};
@@ -168,6 +169,36 @@ pub struct Closure {
     env: Env,
 }
 
+impl Closure {
+    /// Whether both do the same, as far as that is quick to see.
+    pub fn is_same(&self, other: &Closure) -> bool {
+        self.marks().eq(other.marks())
+    }
+
+    /// The same for function values that are the same.
+    pub fn hash(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        self.marks().for_each(|m| m.hash(&mut h));
+        h.finish()
+    }
+
+    /// The code, the services and the variables from outside: their numbers, or places in memory.
+    fn marks(&self) -> impl Iterator<Item = (Option<std::mem::Discriminant<Value>>, u64)> + '_ {
+        let mark = |v: &Value| match v {
+            Value::Int(i) => *i as u64,
+            Value::Float(f) => f.to_bits(),
+            Value::Bool(b) => *b as u64,
+            // The pointer comes after the tag.
+            v if v.has_pointer() => unsafe { (&raw const *v).cast::<u64>().add(1).read() },
+            _ => 0,
+        };
+        let own = [Rc::as_ptr(&self.func).addr() as u64, Rc::as_ptr(&self.env).addr() as u64];
+        let own = own.into_iter().map(|p| (None, p));
+        own.chain(self.captured.iter().map(move |(_, v)| (Some(std::mem::discriminant(v)), mark(v))))
+    }
+}
+
 impl std::fmt::Debug for Closure {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         f.write_str("<function>")
@@ -238,6 +269,14 @@ struct Instance {
     database: OnceCell<Rc<Database>>,
 }
 
+impl Instance {
+    fn real(env: Env) -> Instance {
+        Instance { layer: None, state: UnsafeCell::default(), env, database: OnceCell::new() }
+    }
+}
+
+pub const NO_LIBRARIES: &str = "a library can do anything on this computer, so the person has to allow it: `fire mcp --allow C`. Without that, use a layer of your own";
+
 /// The provider of each service, by service number.
 type Env = Rc<Vec<Option<Rc<Instance>>>>;
 
@@ -249,7 +288,7 @@ const WORKER_REGION: usize = 1 << 20;
 /// The largest frame. Calls stop this far from the end, so frames need no check of their own.
 pub const MAX_FRAME: usize = 1 << 16;
 
-/// The state of a running program. Machine code uses the first three fields.
+/// The state of a running program. Machine code uses the first four fields.
 ///
 /// Frames live in one block of memory. Every value above the frames in use is one without a
 /// pointer, so a new frame can be used without preparing it.
@@ -260,6 +299,8 @@ pub struct Vm<'p> {
     pub top: *mut Value,
     /// Frames can't start after this.
     pub limit: *mut Value,
+    /// Set when a call reports failure.
+    error: Option<Box<RunError>>,
     region: *mut Value,
     size: usize,
     p: &'p Program,
@@ -267,8 +308,8 @@ pub struct Vm<'p> {
     /// Environments to go back to at the end of each `provide`.
     outer_envs: Vec<Env>,
     current: Option<Rc<Instance>>,
-    /// Set when a call reports failure.
-    error: Option<Box<RunError>>,
+    /// Whether the program may use libraries in other languages.
+    libraries: bool,
     /// A secret from the system and how many numbers were made.
     random: crypto::Random,
     connections: system::Connections,
@@ -333,13 +374,8 @@ impl<'p> Vm<'p> {
         let empty: Env = Rc::new(vec![]);
         let env = (0..p.services)
             .map(|i| {
-                (i < REAL_SERVICES && real & (1 << i) != 0)
-                    .then(|| Rc::new(Instance {
-                        layer: None,
-                        state: UnsafeCell::default(),
-                        env: empty.clone(),
-                        database: OnceCell::new(),
-                    }))
+                ((i < REAL_SERVICES || p.libraries.contains_key(&i)) && real & service_bit(i) != 0)
+                    .then(|| Rc::new(Instance::real(empty.clone())))
             })
             .collect();
         // Zeroed memory is a row of `Value::Int(0)`.
@@ -357,6 +393,7 @@ impl<'p> Vm<'p> {
             env: Rc::new(env),
             outer_envs: vec![],
             current: None,
+            libraries: real & LIBRARIES != 0,
             error: None,
             scratch: String::new(),
             random: Default::default(),
@@ -378,6 +415,25 @@ impl<'p> Vm<'p> {
 
     pub fn flush(&mut self) {
         let _ = self.out.flush();
+    }
+
+    /// Before a library writes something of its own, so that the order is right.
+    pub fn flush_waiting(&mut self) {
+        if !self.out.buffer().is_empty() {
+            self.flush();
+        }
+    }
+
+    pub fn take_error(&mut self) -> Option<Box<RunError>> {
+        self.error.take()
+    }
+
+    pub fn has_error(&self) -> bool {
+        self.error.is_some()
+    }
+
+    pub fn set_error(&mut self, e: Box<RunError>) {
+        self.error = Some(e);
     }
 
     pub fn write(&mut self, text: &[u8]) {
@@ -410,6 +466,7 @@ impl<'p> Vm<'p> {
     }
 
     pub fn run(&mut self, f: &Func, args: &[Value]) -> Run<Value> {
+        let _running = foreign::Running::new(self);
         let r = self.enter(f, &mut args.to_vec(), &[]);
         self.flush();
         r
@@ -417,6 +474,7 @@ impl<'p> Vm<'p> {
 
     /// Runs REPL code. `vars` are the variables before it, and those after it when it succeeds.
     pub fn run_repl(&mut self, f: &Func, vars: &mut Vec<Value>) -> Run<Value> {
+        let _running = foreign::Running::new(self);
         let base = self.top;
         for (i, v) in vars.iter().enumerate() {
             unsafe { base.add(i).write(v.clone()) };
@@ -554,9 +612,15 @@ impl<'p> Vm<'p> {
     }
 
     #[inline(never)]
-    fn call_service(&mut self, service: usize, method: usize, args: &mut [Value], span: Span) -> Run<Value> {
+    fn call_service(&mut self, n: &Node, service: usize, method: usize, args: &mut [Value]) -> Run<Value> {
+        let span = n.span;
         let inst = self.env[service].clone().expect("the checker makes sure services are provided");
-        let Some(layer) = inst.layer else { return self.real_service(service, method, args, span) };
+        let Some(layer) = inst.layer else {
+            if service >= REAL_SERVICES {
+                return foreign::call(self, n, service, method, args);
+            }
+            return self.real_service(service, method, args, span);
+        };
         let p = self.p;
         let env = std::mem::replace(&mut self.env, inst.env.clone());
         let current = self.current.replace(inst);
@@ -742,6 +806,16 @@ impl<'p> Vm<'p> {
     fn add_layer(&mut self, id: usize, args: &mut [Value]) -> Run<()> {
         let p = self.p;
         let layer = &p.layers[id];
+        if layer.is_library {
+            if !self.libraries {
+                let library = &p.libraries[&layer.service];
+                let mut diag = Diag::new(library.span, format!("this program isn't allowed to use the library `{}`", library.name));
+                diag.help = Some(NO_LIBRARIES.to_string());
+                return Err(Box::new(RunError { diag, trace: vec![] }));
+            }
+            Rc::make_mut(&mut self.env)[layer.service] = Some(Rc::new(Instance::real(Rc::default())));
+            return Ok(());
+        }
         let mut state = Vec::with_capacity(args.len() + layer.state.len());
         state.extend(args.iter_mut().map(Value::take));
         let inst = Rc::new(Instance {
@@ -796,7 +870,7 @@ impl<'p> Vm<'p> {
                 let f = args[0].take();
                 return self.call_closure(&f, &mut args[1..], n.span);
             }
-            Kind::CallService(s, m, _) => return self.call_service(*s, *m, args, n.span),
+            Kind::CallService(s, m, _) => return self.call_service(n, *s, *m, args),
             Kind::CallBuiltin(Builtin::Db(call, types), _) => return self.database(*call, *types, args, n.span),
             Kind::CallBuiltin(b, _) => return self.builtin(*b, args, n.span),
             Kind::FromJson(_, place, _) => {
@@ -917,6 +991,7 @@ impl<'p> Vm<'p> {
             }
             (Builtin::UrlEncode, Value::Str(s)) => Value::Str(Text::from(web::url_encode(s))),
             (Builtin::UrlDecode, Value::Str(s)) => Value::Str(Text::from(web::url_decode(s))),
+            (Builtin::CZero, Value::Int(id)) => foreign::zero(self.p, *id as usize),
             (Builtin::Zeros(p), Value::Int(n)) => {
                 let Some(n) = usize::try_from(*n).ok().filter(|n| *n <= MAX_ZEROS) else {
                     return fail(span, format!("can't make a list with {n} zeros"));
@@ -1185,6 +1260,22 @@ pub mod rt {
         let list = std::slice::from_raw_parts_mut(args, n);
         let r = vm.add_layer(id, list);
         done(vm, r).is_none() as u8
+    }
+
+    /// The code of a function from a library. Null when `op` has to do the call, because a layer
+    /// takes its place or because this is the first one.
+    pub extern "C" fn library(vm: &mut Vm, service: usize, method: usize) -> *const u8 {
+        match &vm.env[service] {
+            Some(inst) if inst.layer.is_none() => vm.p.libraries[&service].functions[method].address.get(),
+            _ => std::ptr::null(),
+        }
+    }
+
+    /// The error when a library returned NULL where it shouldn't.
+    pub extern "C" fn null(vm: &mut Vm, node: &Node) {
+        let Kind::CallService(s, m, _) = &node.kind else { unreachable!("only libraries give NULL") };
+        let library = &vm.p.libraries[s];
+        vm.error = foreign::null::<()>(node, library, &library.functions[*m]).err();
     }
 
     pub unsafe extern "C" fn state(vm: &mut Vm, i: usize) -> *mut Value {

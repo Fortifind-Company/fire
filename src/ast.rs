@@ -25,6 +25,13 @@ pub enum TypeKind {
     List(Box<TypeExpr>),
     Opt(Box<TypeExpr>),
     Unit,
+    // These three are only for services from a library.
+    /// `[u8; 32]`
+    Array(Box<TypeExpr>, usize),
+    /// `ref Point`, which C reads through its address.
+    Ref(Box<TypeExpr>),
+    /// `mut Point`, which C changes.
+    Mut(Box<TypeExpr>),
 }
 
 #[derive(Debug, Clone)]
@@ -63,14 +70,24 @@ pub struct LayerDecl {
 #[derive(Debug, Clone)]
 pub enum Item {
     Fn(FnDecl),
-    Struct { name: Name, tparams: Vec<Name>, fields: Vec<Param> },
+    /// `in_c` is set for one inside a service from a library, whose fields have types of C.
+    Struct { name: Name, tparams: Vec<Name>, fields: Vec<Param>, in_c: bool },
     Enum { name: Name, tparams: Vec<Name>, variants: Vec<(Name, Vec<TypeExpr>)> },
-    Service { name: Name, methods: Vec<FnSigAst> },
+    Service { name: Name, methods: Vec<FnSigAst>, library: Option<Library> },
     Layer(LayerDecl),
     /// Replaced by the file's items before checking.
     Import { path: String, span: Span },
     /// With parameters, the test runs many times with made-up values.
     Test { name: String, span: Span, params: Vec<Param>, body: Block },
+}
+
+/// Where the functions of a service come from, as in `service Kernel from "kernel32"`.
+#[derive(Debug, Clone)]
+pub struct Library {
+    pub name: String,
+    pub span: Span,
+    /// What each function is called there, when that is written.
+    pub names: Vec<Option<(String, Span)>>,
 }
 
 impl Item {
@@ -211,6 +228,8 @@ pub enum ExprKind {
     Field(Box<Expr>, Name),
     Index(Box<Expr>, Box<Expr>),
     Call(Box<Expr>, Vec<Expr>),
+    /// `mut x` as an argument, for a function of C that changes it.
+    Mut(Box<Expr>),
     Not(Box<Expr>),
     Neg(Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
