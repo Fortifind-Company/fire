@@ -323,6 +323,11 @@ fn standalone_apps() {
     let o = run(&["help"]);
     assert!(o.status.success());
     assert_eq!(String::from_utf8(o.stdout).unwrap().trim_end(), "42 [\"help\"] some(\"hi\")");
+    // All but one: the licenses come along with every app.
+    let licenses = String::from_utf8(run(&["--fire-licenses"]).stdout).unwrap();
+    assert!(licenses.starts_with("MIT License") && licenses.contains("SQLite"), "{licenses}");
+    let o = run(&["--fire-licenses", "b"]);
+    assert_eq!(String::from_utf8(o.stdout).unwrap().trim_end(), "42 [\"--fire-licenses\", \"b\"] some(\"hi\")");
     let o = run(&["a", "b"]);
     let err = String::from_utf8(o.stderr).unwrap();
     assert!(!o.status.success() && err.contains("index 41 is out of range") && err.contains("tool.fire:5:"), "{err}");

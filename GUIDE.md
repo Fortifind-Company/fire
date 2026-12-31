@@ -917,6 +917,6 @@ fn main() { print([100, 200, 300].parallel_map(primes_below)) }
 
 `import "lib/stats.fire"` adds everything from another file. There is no prefix, and names must differ. `private fn` stays in its own file.
 
-`fire build name.fire` makes `name.exe`, which runs on computers without Fire. When you share it, put `THIRD-PARTY-NOTICES.txt` from the download page of Fire next to it: the packages inside ask for that.
+`fire build name.fire` makes `name.exe`, which runs on computers without Fire. The licenses of Fire and of the packages inside come along: `name.exe --fire-licenses` shows them, as `fire licenses` does. An app with a window has no console, so write `name.exe --fire-licenses > licenses.txt`.
 
 A name that starts with a capital letter is a type, service or layer. Everything else is lower case.

@@ -743,6 +743,12 @@ fn notices() {
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
 
     let read = |name: &str| std::fs::read_to_string(name).unwrap().replace("\r\n", "\n");
+    // They are in `fire` itself, so that no copy is without them.
+    let o = fire(&["licenses"], "");
+    let shown = String::from_utf8(o.stdout).unwrap().replace("\r\n", "\n");
+    assert!(o.status.success() && o.stderr.is_empty());
+    assert!(shown.starts_with(read("LICENSE").trim_end()) && shown.trim_end().ends_with(read("THIRD-PARTY-NOTICES.txt").trim_end()));
+
     let (text, lock, cargo) = (read("THIRD-PARTY-NOTICES.txt"), read("Cargo.lock"), read("Cargo.toml"));
     let locked: Vec<(&str, &str)> = (lock.split("[[package]]").skip(1))
         .map(|p| {

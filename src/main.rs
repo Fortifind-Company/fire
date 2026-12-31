@@ -37,6 +37,7 @@ use files::Files;
 use runtime::{Vm, RunError, Value};
 use std::collections::HashSet;
 use std::ffi::OsStr;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -57,9 +58,16 @@ Usage:
   fire guide [topic]        how to write Fire, on two pages. A topic, such as `web` or `sort_by`,
                             tells more, and `all` everything
   fire mcp                  let AI apps such as Claude and Cursor use Fire
+  fire licenses             show the license of Fire and of the packages inside
   fire help                 show this message
   fire version              show the version
 ";
+
+/// They have to come along with every copy of Fire, so also with every app.
+const LICENSES: [&str; 2] = [include_str!("../LICENSE"), include_str!("../THIRD-PARTY-NOTICES.txt")];
+
+/// What shows them in an app, whose other arguments are all for its program.
+const APP_LICENSES: &str = "--fire-licenses";
 
 /// More at once wouldn't help anyone, and fills the memory of a small AI model.
 const MAX_ERRORS: usize = 10;
@@ -85,7 +93,7 @@ fn start() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     if let Some((main, files)) = files::own_app() {
-        let ok = run(&files, &main, &args, u32::MAX);
+        let ok = if args == [APP_LICENSES] { licenses() } else { run(&files, &main, &args, u32::MAX) };
         if files::owns_console() {
             println!("\nPress Enter to close this window.");
             let _ = std::io::stdin().read_line(&mut String::new());
@@ -111,6 +119,7 @@ fn start() -> ExitCode {
             println!("{text}");
             found
         }
+        ["licenses" | "license"] | [APP_LICENSES] => licenses(),
         ["help" | "--help" | "-h"] => {
             print!("{HELP}");
             true
@@ -129,6 +138,12 @@ fn start() -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
+}
+
+fn licenses() -> bool {
+    // Whoever reads this may stop early, as `more` does.
+    let _ = writeln!(std::io::stdout(), "{}", LICENSES.map(str::trim_end).join("\n\n\n"));
+    true
 }
 
 /// The items every program starts with. The files here are the `diag::BUILT_IN` first ones.
