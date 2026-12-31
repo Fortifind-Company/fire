@@ -1,8 +1,22 @@
-# Fire
+<p align="center">
+  <img src="assets/banner.svg" width="100%" alt="Fire, a small, typed programming language that runs as machine code">
+</p>
 
-A small, typed programming language. Its main ideas come from [Blood](https://github.com/anomalyco/blood): functions say which services they use, and tests can replace them.
+<p align="center">
+  <a href="#start"><b>Start</b></a> &nbsp;·&nbsp;
+  <a href="#what-you-can-make"><b>What you can make</b></a> &nbsp;·&nbsp;
+  <a href="#libraries"><b>Libraries</b></a> &nbsp;·&nbsp;
+  <a href="#speed"><b>Speed</b></a> &nbsp;·&nbsp;
+  <a href="#for-ai-models"><b>For AI models</b></a> &nbsp;·&nbsp;
+  <a href="#the-language"><b>The language</b></a> &nbsp;·&nbsp;
+  <a href="GUIDE.md"><b>Guide</b></a>
+</p>
 
-```
+Fire is one program, `fire.exe`. With it you can write websites, desktop apps, databases, security tools and models that learn, without installing anything else.
+
+What sets it apart from most languages: **a function says which services it uses, and a test can replace them.**
+
+```rust
 fn page_size() -> int needs { Fs } {
     let text = Fs.read_text("page_size.txt") ?? ""
     parse_int(text) ?? 25
@@ -16,41 +30,117 @@ test "reads the size from a file" {
 }
 ```
 
-Calling `page_size()` where no `Fs` is available is an error before the program runs.
+`Fs` is the files of the computer, and `MemFs` only pretends to be. Calling `page_size()` where no `Fs` is available is an error before the program runs. This idea comes from [Blood](https://github.com/anomalyco/blood).
 
-## Use it
+<table>
+  <tr>
+    <td width="50%"><img src="assets/cafe.png" alt="A dark website with stars and the words: Coffee for people who are still awake"></td>
+    <td width="50%"><img src="assets/shop.png" alt="A light page with a search field, three items to sell and a table of sales"></td>
+  </tr>
+  <tr>
+    <td align="center"><a href="examples/cafe.fire">cafe.fire</a>, a website in about 80 lines, without HTML, CSS or JavaScript</td>
+    <td align="center"><a href="examples/shop.fire">shop.fire</a>, an app that keeps its data in a database</td>
+  </tr>
+</table>
 
-On Windows, run `build.ps1` once. It makes `bin\fire.exe`, which is all you need. (It needs [Rust](https://rustup.rs) with the Visual C++ build tools, and takes a few minutes the first time.)
+## Start
+
+1. Get `fire.exe` for Windows from the [latest release](https://github.com/Fortifind-Company/fire/releases/latest), and put it into a folder `bin` inside this project.
+2. Try an example:
 
 ```
-bin\fire                               # REPL: type Fire code and see what it does
 bin\fire run examples/hello.fire
-bin\fire test examples/services.fire
-bin\fire check examples/shapes.fire
-bin\fire build examples/words.fire     # makes words.exe, which runs on Windows computers without Fire
-bin\fire guide                         # the language on two pages, and `guide web` or `guide sort_by` for more
-bin\fire mcp                           # how to connect AI apps
 ```
 
-## What it can do
+| Command | What it does |
+|---|---|
+| `bin\fire` | Type Fire code and see what it does |
+| `bin\fire run examples/hello.fire` | Runs a program |
+| `bin\fire check examples/shapes.fire` | Finds all mistakes and says what to write instead |
+| `bin\fire test examples/services.fire` | Runs the tests in a file |
+| `bin\fire build examples/words.fire` | Makes `words.exe`, which runs on Windows computers without Fire |
+| `bin\fire guide` | The language on two pages. `guide web` or `guide sort_by` tells more |
+| `bin\fire mcp` | Says how to connect AI apps |
+
+<details>
+<summary><b>Make <code>fire.exe</code> yourself</b></summary>
+
+<br>
+
+Run `build.ps1` once. It needs [Rust](https://rustup.rs) with the Visual C++ build tools, and takes a few minutes the first time.
+
+On Windows, linking fails if this folder's full path is very long. Point the build somewhere shorter first: `$env:CARGO_TARGET_DIR = "C:\fire-build"`.
+
+</details>
+
+## What you can make
 
 | | Try |
 |---|---|
-| Animated websites | `fire run examples/cafe.fire`, then open http://localhost:8080. Pages, themes and motion without HTML, CSS or JavaScript |
-| Desktop apps | `fire run examples/tasks.fire` opens a window, and `fire build examples/tasks.fire` makes an `.exe` of it |
-| APIs and handmade pages | `fire run examples/site.fire`. `fire run examples/weather.fire` asks a website |
-| All of it on one page | [Campfire](Campfire/new%20test/main.fire), a live website with a zoomable fractal, a race against JavaScript, the weather and saved messages. Double-click `Campfire/new test/start.cmd` |
-| Models that learn | `fire run examples/names.fire` trains a small language model in a few seconds, and it makes up names of its own. Everything in it, from attention to training, is written in Fire |
-| Security tools | `fire run examples/guard.fire` notices changed files, reads logs for attacks, checks the open ports of this computer, and locks files with a password |
-| Reports from spreadsheets | `fire run examples/report.fire` reads sales, groups them and adds up the months, with six of the libraries that come with Fire |
-| Data | `fire run examples/shop.fire` keeps the stock and the sales of a shop in a database |
-| Automation | `fire run examples/tidy.fire` sorts a messy folder, and can undo it |
-| Low-level work | `fire run examples/sha256.fire`: bits and bytes, as fast as the same code in JavaScript |
-| Chats with AI models | `fire run examples/chatbot.fire` talks to Claude and needs your own API key in `ANTHROPIC_API_KEY`. `ChatAi` does the same with models of other companies, or on your own computer |
-| Apps for others | `fire build <file>` makes one `.exe` with everything in it. The text of the program is inside and can be read, so keep no secrets in it |
-| Let AI models write Fire | `fire mcp` for apps such as Claude, Codex, Gemini CLI and Cursor, and [SDKs for Python and JavaScript](sdk/README.md) that work with every model, also small ones that can't use tools |
+| **Animated websites** | `fire run examples/cafe.fire`, then open http://localhost:8080. Pages, themes and motion |
+| **Desktop apps** | `fire run examples/tasks.fire` opens a window, and `fire build examples/tasks.fire` makes an `.exe` of it |
+| **Apps with a database** | `fire run examples/shop.fire` keeps the stock and the sales of a shop |
+| **APIs and handmade pages** | `fire run examples/site.fire`. `fire run examples/weather.fire` asks a website |
+| **Models that learn** | `fire run examples/names.fire` trains a small language model in a few seconds, and it makes up names of its own. Everything in it, from attention to training, is written in Fire |
+| **Chats with AI models** | `fire run examples/chatbot.fire` talks to Claude and needs your own API key in `ANTHROPIC_API_KEY`. `ChatAi` does the same with models of other companies, or on your own computer |
+| **Security tools** | `fire run examples/guard.fire` notices changed files, reads logs for attacks, checks the open ports of this computer, and locks files with a password |
+| **Reports from spreadsheets** | `fire run examples/report.fire` reads sales, groups them and adds up the months |
+| **Automation** | `fire run examples/tidy.fire` sorts a messy folder, and can undo it |
+| **Low-level work** | `fire run examples/sha256.fire`: bits and bytes, as fast as the same code in JavaScript |
+| **All of it on one page** | [Campfire](Campfire/new%20test/main.fire), a live website with a zoomable fractal, a race against JavaScript, the weather and saved messages. Double-click `Campfire/new test/start.cmd` |
 
-[GUIDE.md](GUIDE.md) explains the language. It is written for AI models: the first two pages are enough for most programs, and the rest is there to look up. When code has a habit from Python, JavaScript, Rust, Go or Java in it, the error says what to write instead, and `fire check` shows all mistakes at once.
+`fire build <file>` makes one `.exe` with everything in it. The text of the program is inside and can be read, so keep no secrets in it.
+
+## Libraries
+
+Eleven libraries are part of `fire.exe`. `fire guide <name>` tells what each one has.
+
+| Import | For |
+|---|---|
+| `"ui"` | pages and apps: blocks such as `hero`, `card`, `form` and `button`, six themes, animations, and `app` for pages that change |
+| `"database"` | data in a file, found again with SQL. [SQLite](https://sqlite.org) is part of Fire, and `fire check` compares the SQL with the tables and structs of the program |
+| `"learn"` | tables of numbers, gradients, attention and training on the processor |
+| `"crypto"` | fingerprints, password storage, encryption and signatures, built on the RustCrypto and dalek projects |
+| `"dates"` | days, times, the calendar, reading and writing dates |
+| `"patterns"` | regular expressions, which never take forever |
+| `"csv"` | tables from and for spreadsheets |
+| `"math"` | statistics, primes, equations, areas |
+| `"collections"` | sets, queues, groups, shortest ways |
+| `"text"` | padding, wrapping, words, similar words, numbers with fixed places |
+| `"terminal"` | command line options, colors, tables, questions |
+
+## Speed
+
+`bench/` runs the same work in Fire, Python 3.14 and Node 24. Milliseconds on one Windows PC, the middle of 9 runs in turns:
+
+| | Fire | Python | Node |
+|---|---|---|---|
+| Function calls (`fib(30)`) | 11 | 174 | 15 |
+| List updates (sieve) | 12 | 344 | 43 |
+| Lists with `map`, `filter`, `fold` | 4 | 57 | 24 |
+| Text and maps | 15 | 58 | 18 |
+| Structs | 2 | 255 | 12 |
+| Float arithmetic | 28 | 1739 | 31 |
+
+These are small tests that measure one thing each, so a whole program can turn out differently. With floats, the processor itself is the limit.
+
+<details>
+<summary><b>Where the speed comes from</b></summary>
+
+<br>
+
+Ints, floats, bools and structs of up to 7 of them live in registers. Lists of them keep the bare numbers next to each other. List functions like `map` become plain loops when the function is written in place or given by name. Maps are hash tables that work out their sorted order when a program goes over them, so repeated passes over a very large map are slower than looking things up in it.
+
+</details>
+
+## For AI models
+
+Fire is new, so AI models have not seen it before. It is made so that they can write it anyway.
+
+- **A guide that fits.** [GUIDE.md](GUIDE.md) is written for them: the first two pages are enough for most programs, and the rest is there to look up.
+- **Errors that teach.** When code has a habit from Python, JavaScript, Rust, Go or Java in it, the error says what to write instead, and `fire check` shows all mistakes at once.
+- **A direct connection.** `fire mcp` lets apps such as Claude, Codex, Gemini CLI and Cursor check, run and test Fire code. Programs from the AI can't use your files or the web unless you allow it.
+- **Every other model.** The [SDKs for Python and JavaScript](sdk/README.md) also work with small models that can't use tools.
 
 ## The language
 
@@ -82,29 +172,13 @@ An import adds everything the other file declares, except its `main` and tests. 
 
 Lists, maps and structs are copied when assigned, so changing one never changes another. `match` must cover every case. Whole numbers that get too large stop the program instead of wrapping.
 
+<details>
+<summary><b>Built-in functions and methods</b></summary>
+
+<br>
+
 **Functions:** `print` `str` `panic` `parse_int` `parse_float` `to_json` `from_json`, and for the web `text_reply` `html_reply` `json_reply` `html_escape` `path` `query` `form_values` `url_encode` `url_decode` `file_reply` `to_png`. Also `range` `new_bytes` `new_floats` `all_files`
 
-**Pages and apps:** `import "ui"` adds blocks such as `hero`, `card`, `form` and `button`, six themes, animations, and `app` for pages that change. [GUIDE.md](GUIDE.md) lists them all.
-
-**Security:** `import "crypto"` adds fingerprints, password storage, encryption and signatures, built on the RustCrypto and dalek projects.
-
-**Learning:** `import "learn"` adds tables of numbers, gradients, attention and training on the processor.
-
-**Data:** `import "database"` keeps data in a file and finds it again with SQL. [SQLite](https://sqlite.org) is part of Fire, so nothing has to be installed, and `fire check` compares the SQL with the tables and structs of the program.
-
-**Everyday work:** these come with Fire too, and are written in Fire. `fire guide <name>` tells what each one has.
-
-| Import | For |
-|---|---|
-| `"dates"` | days, times, the calendar, reading and writing dates |
-| `"patterns"` | regular expressions, which never take forever |
-| `"csv"` | tables from and for spreadsheets |
-| `"math"` | statistics, primes, equations, areas |
-| `"collections"` | sets, queues, groups, shortest ways |
-| `"text"` | padding, wrapping, words, similar words, numbers with fixed places |
-| `"terminal"` | command line options, colors, tables, questions |
-
-**Methods**
 - `str`: `len` `trim` `upper` `lower` `contains` `starts_with` `ends_with` `split` `lines` `replace` `chars` `slice` `find` `repeat` `to_bytes` `from_hex` `from_base64`
 - lists: `len` `push` `pop` `contains` `join` `reverse` `sort` `slice` `min` `max` `map` `parallel_map` `filter` `fold` `any` `all` `find` `sort_by` `to_bytes` `to_floats`
 - `bytes`: `len` `push` `slice` `find` `to_str` `hex` `base64` `to_list`
@@ -114,7 +188,14 @@ Lists, maps and structs are copied when assigned, so changing one never changes 
 - `float`: `to_int` `sqrt` `pow` `exp` `ln` `sin` `cos` `tan` `asin` `acos` `atan` `atan2` `tanh` `floor` `ceil` `round` `abs`
 - optional values: `is_some` `is_none` `map`
 
-**Services** (`main` gets the real ones; tests use layers)
+</details>
+
+<details>
+<summary><b>Services</b></summary>
+
+<br>
+
+`main` gets the real ones, and tests use layers.
 
 | Service | Functions | Layer for tests |
 |---|---|---|
@@ -135,6 +216,8 @@ Lists, maps and structs are copied when assigned, so changing one never changes 
 
 Your program answers one web request at a time, so `handle` never has to think about two at once. The server has no HTTPS of its own: on the internet, put it behind something that has.
 
+</details>
+
 ## Not there yet
 
 - **Packages:** there is no store of ready-made libraries like npm or PyPI, only the eleven libraries that come with Fire and your own files.
@@ -150,21 +233,6 @@ Your program answers one web request at a time, so `handle` never has to think a
 
 `cargo test` runs everything.
 
-On Windows, linking fails if this folder's full path is very long. Point the build somewhere shorter first: `$env:CARGO_TARGET_DIR = "C:\fire-build"`.
-
-## Speed
-
-`bench/` runs the same work in Fire, Python 3.14 and Node 24. Milliseconds on one Windows PC, the middle of 9 runs in turns:
-
-| | Fire | Python | Node |
-|---|---|---|---|
-| Function calls (`fib(30)`) | 11 | 174 | 15 |
-| List updates (sieve) | 12 | 344 | 43 |
-| Lists with `map`, `filter`, `fold` | 4 | 57 | 24 |
-| Text and maps | 15 | 58 | 18 |
-| Structs | 2 | 255 | 12 |
-| Float arithmetic | 28 | 1739 | 31 |
-
-These are small tests that measure one thing each, so a whole program can turn out differently. With floats, the processor itself is the limit.
-
-Ints, floats, bools and structs of up to 7 of them live in registers. Lists of them keep the bare numbers next to each other. List functions like `map` become plain loops when the function is written in place or given by name. Maps are hash tables that work out their sorted order when a program goes over them, so repeated passes over a very large map are slower than looking things up in it.
+<p align="center">
+  <img src="assets/logo.svg" width="56" alt="The Fire logo, a flame">
+</p>
