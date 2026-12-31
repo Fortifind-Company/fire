@@ -127,6 +127,8 @@ tbody tr:hover { background: var(--wash); }
 .button { position: relative; overflow: clip; display: inline-flex; align-items: center; justify-content: center; gap: .55em; min-height: 46px; padding: .6em 1.35em; border: 0; border-radius: var(--round); background: var(--wash); color: var(--ink); font: 600 1em/1.2 var(--text-font); text-decoration: none; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; transition: translate var(--quick) var(--ease), scale var(--quick) var(--ease), box-shadow var(--quick), background-color var(--quick), opacity var(--quick); }
 .primary { background: var(--accent); color: var(--on); }
 .icon-only { width: 46px; padding: 0; }
+.two .icon:last-of-type, .two:is([data-copied], [aria-pressed=true]) .icon:first-of-type { display: none; }
+.two:is([data-copied], [aria-pressed=true]) .icon:last-of-type { display: block; }
 .button::after, .pick::after { content: ""; position: absolute; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(circle at var(--mx, 50%) var(--my, 50%), currentColor, transparent 70%); }
 [aria-disabled=true] { opacity: .5; cursor: not-allowed; }
 .field { display: flex; flex-direction: column; gap: .4rem; font-weight: 600; }
@@ -302,6 +304,27 @@ ink = read("--ink")
 }
 root.classList.toggle("moves", moves())
 less.addEventListener("change", feel)
+const night = matchMedia("(prefers-color-scheme: dark)")
+const usual = () => night.matches ? "dark" : "light"
+const kept = () => { try { return localStorage.getItem("fire-look") } catch { return null } }
+if (kept() === "dark" || kept() === "light") root.dataset.look = kept()
+const redraw = []
+const looked = box => {
+for (const el of box.querySelectorAll("[data-look-button]")) el.setAttribute("aria-pressed", (root.dataset.look ?? usual()) === "dark")
+}
+const newLook = () => {
+looked(document)
+feel()
+for (const draw of redraw) draw()
+}
+const turn = () => {
+const look = (root.dataset.look ?? usual()) === "dark" ? "light" : "dark"
+if (look === usual()) delete root.dataset.look
+else root.dataset.look = look
+try { look === usual() ? localStorage.removeItem("fire-look") : localStorage.setItem("fire-look", look) } catch {}
+newLook()
+}
+night.addEventListener("change", newLook)
 const play = (el, frames, ms = time, delay = 0, part) =>
 moves() ? el.animate(frames, { duration: ms, delay, easing: ease, fill: "backwards", pseudoElement: part }) : null
 const starts = { up: { translate: "0 38px" }, left: { translate: "-46px 0" }, right: { translate: "46px 0" }, grow: { scale: ".88" }, fade: {} }
@@ -408,6 +431,7 @@ dot(d.x, y, d.size, .3 + .45 * (1 + Math.sin(now / 1400 * d.speed + d.turn)) / 2
 if (moves()) requestAnimationFrame(draw)
 }
 addEventListener("resize", fit)
+redraw.push(() => moves() || draw(0))
 fit()
 if (moves()) requestAnimationFrame(draw)
 }
@@ -494,6 +518,7 @@ glides.set(el, play(el, [{ translate: `${x}px ${y}px` }, { translate: "0" }]))
 }
 }
 const prepare = box => {
+looked(box)
 for (const a of box.querySelectorAll(".links a, .top a")) if (a.pathname === location.pathname && !a.hash && !a.classList.contains("brand")) a.setAttribute("aria-current", "page")
 for (const form of box.querySelectorAll("form[data-do]")) {
 const { holder, key } = open(form.dataset.do), target = holder[key]
@@ -530,11 +555,22 @@ else console.error(`the message has no field "${el.name}"`)
 return JSON.stringify(box[0])
 }
 let app, toast, hide, timers = [], keys = []
-const say = text => {
+const say = (text, ms = 6000) => {
 toast.textContent = text
 toast.classList.add("on")
 clearTimeout(hide)
-hide = setTimeout(() => toast.classList.remove("on"), 6000)
+hide = setTimeout(() => toast.classList.remove("on"), ms)
+}
+const copy = async el => {
+try {
+await navigator.clipboard.writeText(el.dataset.copy)
+} catch {
+return say("This browser doesn't allow copying here. You can select the text instead.")
+}
+say("Copied", 1800)
+el.dataset.copied = ""
+clearTimeout(el.done)
+el.done = setTimeout(() => delete el.dataset.copied, 1800)
 }
 const waiting = []
 let busy = false, offline = false
@@ -610,6 +646,8 @@ document.addEventListener("click", e => {
 const el = e.target.closest?.("button, a")
 if (!el) return
 if (el.ariaDisabled === "true") return e.preventDefault()
+if ("copy" in el.dataset) return copy(el)
+if ("lookButton" in el.dataset) return turn()
 if (el.nodeName !== "BUTTON" || !("do" in el.dataset)) return
 if (!("pick" in el.dataset)) return send(el.dataset.do, el)
 const box = el.getBoundingClientRect(), [x, y] = e.detail ? [(e.clientX - box.left) / box.width, (e.clientY - box.top) / box.height] : [.5, .5]
@@ -665,7 +703,7 @@ if ("live" in app.dataset) plan(app.dataset.timers, app.dataset.keys)
   <path fill="url(#outer)" d="M64 124C35 124 14 104 14 77C14 57 25 45 33 32C36 43 40 49 47 52C45 33 55 14 75 4C73 23 82 33 93 45C104 57 114 68 114 83C114 107 92 124 64 124Z"/>
   <path fill="url(#inner)" d="M64 124C47 124 36 113 36 98C36 82 51 76 58 58C72 67 92 79 92 99C92 114 80 124 64 124Z"/>
 </svg>
-Fire</a><div class='links'><a href='#programs'>Examples</a><a href='#speed'>Speed</a><a href='#libraries'>Libraries</a><a href='https://github.com/Fortifind-Company/fire'>GitHub</a></div></nav></header><main id='main'><div class='start'><div class='hero'><h1><span class='word'><span style='--i:0'>A</span></span> <span class='word'><span style='--i:1'>small</span></span> <span class='word'><span style='--i:2'>language</span></span> <span class='word'><span style='--i:3'>that</span></span> <span class='word'><span style='--i:4'>runs</span></span> <span class='word'><span style='--i:5'>fast</span></span></h1><p class='lead'>Fire is one program of 12 MB. Write websites, desktop apps, databases and models that learn with it, and install nothing else.</p><div class='row'><a class='button primary' href='https://github.com/Fortifind-Company/fire/releases/latest/download/fire.exe'>Download for Windows</a><a class='button' href='https://github.com/Fortifind-Company/fire'>See the code on GitHub</a></div></div><div aria-hidden='true' class='blaze'></div><label class='pause'><input id='pause' type='checkbox'>Pause the fire</label></div><section class='coal'><h2 data-reveal='up'>Every function says what it touches</h2><p class='lead'>This one needs files, so it says so. A test can hand it files that only exist in memory, and nothing on your disk changes.</p><div class='split'><pre class='code' tabindex='0'><code><span class='key'>fn</span> page_size() -&gt; int <span class='key'>needs</span> { <span class='type'>Fs</span> } {
+Fire</a><div class='links'><a href='docs/'>Docs</a><a href='#programs'>Examples</a><a href='#speed'>Speed</a><a href='#libraries'>Libraries</a><a href='https://github.com/Fortifind-Company/fire'>GitHub</a></div></nav></header><main id='main'><div class='start'><div class='hero'><h1><span class='word'><span style='--i:0'>A</span></span> <span class='word'><span style='--i:1'>small</span></span> <span class='word'><span style='--i:2'>language</span></span> <span class='word'><span style='--i:3'>that</span></span> <span class='word'><span style='--i:4'>runs</span></span> <span class='word'><span style='--i:5'>fast</span></span></h1><p class='lead'>Fire is one program of 12 MB. Write websites, desktop apps, databases and models that learn with it, and install nothing else.</p><div class='row'><a class='button primary' href='https://github.com/Fortifind-Company/fire/releases/latest/download/fire.exe'>Download for Windows</a><a class='button' href='https://github.com/Fortifind-Company/fire'>See the code on GitHub</a></div></div><div aria-hidden='true' class='blaze'></div><label class='pause'><input id='pause' type='checkbox'>Pause the fire</label></div><section class='coal'><h2 data-reveal='up'>Every function says what it touches</h2><p class='lead'>This one needs files, so it says so. A test can hand it files that only exist in memory, and nothing on your disk changes.</p><div class='split'><pre class='code' tabindex='0'><code><span class='key'>fn</span> page_size() -&gt; int <span class='key'>needs</span> { <span class='type'>Fs</span> } {
     <span class='key'>let</span> text = <span class='type'>Fs</span>.read_text(<span class='words'>&quot;page_size.txt&quot;</span>) ?? <span class='words'>&quot;&quot;</span>
     parse_int(text) ?? <span class='number'>25</span>
 }
@@ -763,8 +801,8 @@ On for:        2970 minutes</pre></div></div><div class='program' id='learn'><pr
 [0.0, 1.0] gives 1.0
 [1.0, 0.0] gives 1.0
 [1.0, 1.0] gives 0.0</pre><p><a href='https://github.com/Fortifind-Company/fire/blob/main/examples/names.fire'>names.fire</a> is the one with the names.</p></div></div></section><section class='part' id='speed'><h2 data-reveal='up'>Fast, because it becomes machine code</h2><p>That happens each time a program starts, and there is no build to wait for. These are times for the same work, so shorter is better.</p><div class='race' style='margin-block-start:2.4rem'><div><h3>Calling functions</h3><dl style='margin:0'><div class='lane ours'><dt>Fire</dt><i aria-hidden='true' style='--part:6.321839080459771%'></i><dd>11 ms</dd></div><div class='lane'><dt>Node</dt><i aria-hidden='true' style='--part:8.620689655172415%'></i><dd>15 ms</dd></div><div class='lane'><dt>Python</dt><i aria-hidden='true' style='--part:100.0%'></i><dd>174 ms</dd></div></dl></div><div><h3>Changing lists</h3><dl style='margin:0'><div class='lane ours'><dt>Fire</dt><i aria-hidden='true' style='--part:3.488372093023256%'></i><dd>12 ms</dd></div><div class='lane'><dt>Node</dt><i aria-hidden='true' style='--part:12.5%'></i><dd>43 ms</dd></div><div class='lane'><dt>Python</dt><i aria-hidden='true' style='--part:100.0%'></i><dd>344 ms</dd></div></dl></div><div><h3>map, filter and fold</h3><dl style='margin:0'><div class='lane ours'><dt>Fire</dt><i aria-hidden='true' style='--part:7.017543859649122%'></i><dd>4 ms</dd></div><div class='lane'><dt>Node</dt><i aria-hidden='true' style='--part:42.10526315789473%'></i><dd>24 ms</dd></div><div class='lane'><dt>Python</dt><i aria-hidden='true' style='--part:100.0%'></i><dd>57 ms</dd></div></dl></div><div><h3>Text and maps</h3><dl style='margin:0'><div class='lane ours'><dt>Fire</dt><i aria-hidden='true' style='--part:25.862068965517242%'></i><dd>15 ms</dd></div><div class='lane'><dt>Node</dt><i aria-hidden='true' style='--part:31.03448275862069%'></i><dd>18 ms</dd></div><div class='lane'><dt>Python</dt><i aria-hidden='true' style='--part:100.0%'></i><dd>58 ms</dd></div></dl></div><div><h3>Structs</h3><dl style='margin:0'><div class='lane ours'><dt>Fire</dt><i aria-hidden='true' style='--part:0.7843137254901961%'></i><dd>2 ms</dd></div><div class='lane'><dt>Node</dt><i aria-hidden='true' style='--part:4.705882352941177%'></i><dd>12 ms</dd></div><div class='lane'><dt>Python</dt><i aria-hidden='true' style='--part:100.0%'></i><dd>255 ms</dd></div></dl></div><div><h3>Decimal numbers</h3><dl style='margin:0'><div class='lane ours'><dt>Fire</dt><i aria-hidden='true' style='--part:1.6101207590569295%'></i><dd>28 ms</dd></div><div class='lane'><dt>Node</dt><i aria-hidden='true' style='--part:1.7826336975273145%'></i><dd>31 ms</dd></div><div class='lane'><dt>Python</dt><i aria-hidden='true' style='--part:100.0%'></i><dd>1,739 ms</dd></div></dl></div></div><p class='quiet' style='margin-block-start:2.4rem'>Milliseconds on one Windows PC, the middle of 9 runs, with Python 3.14 and Node 24. Each group has its own scale. These are small tests that measure one thing each, so a whole program can turn out differently. <a href='https://github.com/Fortifind-Company/fire/tree/main/bench'>Run them yourself</a>.</p></section><section class='part' id='libraries'><h2 data-reveal='up'>13 libraries are already inside</h2><p>Write import &quot;dates&quot;, and it is there. Nothing gets downloaded, and there is no list of packages to look after. Only python needs something more: Python itself.</p><dl class='shelf'><div><dt>ui</dt><dd>Pages and apps that look good, with themes and motion</dd></div><div><dt>database</dt><dd>Data in a file, found again with SQL</dd></div><div><dt>learn</dt><dd>Tables of numbers, gradients, attention and training</dd></div><div><dt>crypto</dt><dd>Fingerprints, passwords, encryption and signatures</dd></div><div><dt>dates</dt><dd>Days, times and the calendar</dd></div><div><dt>patterns</dt><dd>Regular expressions that never take forever</dd></div><div><dt>csv</dt><dd>Tables from spreadsheets and for them</dd></div><div><dt>math</dt><dd>Statistics, primes, equations and areas</dd></div><div><dt>collections</dt><dd>Sets, queues, groups and shortest ways</dd></div><div><dt>text</dt><dd>Padding, wrapping and finding similar words</dd></div><div><dt>terminal</dt><dd>Options, colors, tables and questions</dd></div><div><dt>python</dt><dd>Every Python package on your computer</dd></div><div><dt>memory</dt><dd>Reading and writing at addresses, for libraries in C</dd></div></dl></section><section class='part'><h2 data-reveal='up'>AI models can write it too</h2><div class='split'><div class='stack'><p>Fire is new, so no model has learned it. The guide is short enough to read whole, and errors say what to write instead when a habit comes from Python, JavaScript or Rust.</p><p>Connect an app such as Claude, Codex or Cursor, and it can check, test and run its own Fire code. It can&#39;t touch your files or the web unless you allow it.</p></div><div class='stack'><pre class='code' tabindex='0'><code>fire guide     <span class='note'>// the language on two pages</span>
-fire mcp       <span class='note'>// how to connect AI apps</span></code></pre><p><a href='https://github.com/Fortifind-Company/fire/blob/main/GUIDE.md'>Read the guide</a></p></div></div></section><section class='coal get' id='start'><h2 data-reveal='up'>Start with one file</h2><div class='split'><div class='stack'><ol class='steps'><li><p>Download fire.exe and open a terminal in its folder. Windows may warn you, because the file isn&#39;t signed yet.</p></li><li><div class='stack'><p>Save this as hello.fire next to it.</p><pre class='code' tabindex='0'><code><span class='key'>fn</span> main() <span class='key'>needs</span> { <span class='type'>Console</span> } {
+fire mcp       <span class='note'>// how to connect AI apps</span></code></pre><p><a href='docs/'>Read the docs</a></p></div></div></section><section class='coal get' id='start'><h2 data-reveal='up'>Start with one file</h2><div class='split'><div class='stack'><ol class='steps'><li><p>Download fire.exe and open a terminal in its folder. Windows may warn you, because the file isn&#39;t signed yet.</p></li><li><div class='stack'><p>Save this as hello.fire next to it.</p><pre class='code' tabindex='0'><code><span class='key'>fn</span> main() <span class='key'>needs</span> { <span class='type'>Console</span> } {
     <span class='type'>Console</span>.write(<span class='words'>&quot;What&#39;s your name? &quot;</span>)
     <span class='key'>let</span> name = <span class='type'>Console</span>.read_line() ?? <span class='words'>&quot;you&quot;</span>
     print(<span class='words'>&quot;Hello, ${name}!&quot;</span>)
-}</code></pre></div></li><li><div class='stack'><p>Run it. To give it to others, write build in place of run, and you get hello.exe.</p><pre class='code' tabindex='0'><code>.\fire run hello.fire</code></pre></div></li></ol><div class='row'><a class='button primary' href='https://github.com/Fortifind-Company/fire/releases/latest/download/fire.exe'>Download Fire 0.7.1</a></div></div><div class='stack'><h3>What isn&#39;t there yet</h3><ul><li>Mac and Linux. Fire has only been tried on Windows.</li><li>A store for packages, like npm or PyPI.</li><li>Colors and hints in editors such as VS Code.</li><li>Training on graphics cards. Models learn on the processor.</li></ul></div></div></section></main><footer class='bottom'><p>This website is a Fire program, and so is the fire. <a href='https://github.com/Fortifind-Company/fire/tree/main/website'>See how it is made</a></p><p><a href='https://github.com/Fortifind-Company/fire/blob/main/GUIDE.md'>Guide</a>  <a href='https://github.com/Fortifind-Company/fire/tree/main/examples'>Examples</a>  <a href='https://github.com/Fortifind-Company/fire/releases'>Releases</a></p></footer></div></body></html>
+}</code></pre></div></li><li><div class='stack'><p>Run it. To give it to others, write build in place of run, and you get hello.exe.</p><pre class='code' tabindex='0'><code>.\fire run hello.fire</code></pre></div></li></ol><div class='row'><a class='button primary' href='https://github.com/Fortifind-Company/fire/releases/latest/download/fire.exe'>Download Fire 0.7.1</a></div></div><div class='stack'><h3>What isn&#39;t there yet</h3><ul><li>Mac and Linux. Fire has only been tried on Windows.</li><li>A store for packages, like npm or PyPI.</li><li>Colors and hints in editors such as VS Code.</li><li>Training on graphics cards. Models learn on the processor.</li></ul></div></div></section></main><footer class='bottom'><p>This website is a Fire program, and so is the fire. <a href='https://github.com/Fortifind-Company/fire/tree/main/website'>See how it is made</a></p><p><a href='docs/'>Docs</a>  <a href='https://github.com/Fortifind-Company/fire/tree/main/examples'>Examples</a>  <a href='https://github.com/Fortifind-Company/fire/releases'>Releases</a></p></footer></div></body></html>
