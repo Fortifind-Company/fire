@@ -1,0 +1,192 @@
+// Loops and list functions that are done in a faster way must give the same as the plain way.
+
+struct P { x: int, y: float }
+
+fn small(xs: [int]) -> [int] {
+    let mut out: [int] = []
+    for x in xs { out.push(x % 1000) }
+    out
+}
+
+test "steps in one loop" (all: [int], k: int) {
+    let xs = small(all)
+    let by = k % 7
+    let a = xs.map(x => x * 3 + by)
+    let b = a.filter(x => x % 2 == 0)
+    let c = b.map(x => x - by)
+    assert xs.map(x => x * 3 + by).filter(x => x % 2 == 0) == b
+    assert xs.map(x => x * 3 + by).filter(x => x % 2 == 0).map(x => x - by) == c
+    assert xs.map(x => x * 3 + by).filter(x => x % 2 == 0).map(x => x - by).fold(by, (s, x) => s * 2 % 1001 + x) == c.fold(by, (s, x) => s * 2 % 1001 + x)
+    assert xs.map(x => x * 3 + by).filter(x => x % 2 == 0).len() == b.len()
+    let mut n = 0
+    for x in a { if x % 2 == 0 { n += 1 } }
+    assert n == b.len()
+}
+
+test "steps with structs" (all: [int]) {
+    let xs = small(all)
+    let ps = xs.map(x => P { x: x, y: x.to_float() / 2.0 })
+    let some_of = ps.filter(p => p.x > 10)
+    assert xs.map(x => P { x: x, y: x.to_float() / 2.0 }).filter(p => p.x > 10) == some_of
+    assert ps.filter(p => p.x > 10).filter(p => p.y < 100.0).map(p => p.y) == some_of.filter(p => p.y < 100.0).map(p => p.y)
+    let sum = xs.map(x => P { x: x, y: 1.0 }).filter(p => p.x % 3 != 0).fold(P { x: 0, y: 0.0 }, (a, p) => P { x: a.x + p.x, y: a.y + p.y })
+    let kept = xs.filter(x => x % 3 != 0)
+    assert sum == P { x: kept.fold(0, (s, x) => s + x), y: kept.len().to_float() }
+}
+
+test "steps with texts, bools and nothing" {
+    assert ["a", "bb", "ccc"].map(s => s.len()).filter(n => n > 1) == [2, 3]
+    assert ["a", "bb", "ccc"].filter(s => s != "a").len() == 2
+    assert [1.5, 2.5].map(x => x > 2.0).filter(b => b) == [true]
+    assert [1, 2, 3].map(n => "n${n}").filter(s => s != "n2") == ["n1", "n3"]
+    let empty: [int] = []
+    assert empty.map(x => x + 1).filter(x => x > 1).len() == 0
+    assert empty.map(x => 1 / x).filter(x => x > 1).fold(4, (s, x) => s + x) == 4
+    assert [1, 2, 3].map(x => x * 2).filter(x => x > 2).any(x => x == 6)
+}
+
+fn twice(xs: [int]) -> [int] {
+    let mut ys = xs
+    let mut seen = 0
+    for i in 0..xs.len() {
+        if xs[i] % 2 == 1 { ys[i] = xs[i] * 2 }
+        seen = (seen + ys[i]) % 1000
+        for k in 0..2 { if k < ys.len() { ys[k] += seen } }
+    }
+    ys
+}
+
+fn twice_plain(xs: [int]) -> [int] {
+    let mut ys = [xs]
+    let mut seen = 0
+    for i in 0..xs.len() {
+        if xs[i] % 2 == 1 { ys[0][i] = xs[i] * 2 }
+        seen = (seen + ys[0][i]) % 1000
+        for k in 0..2 { if k < ys[0].len() { ys[0][k] += seen } }
+    }
+    ys[0]
+}
+
+test "changing a list in a loop leaves the others as they were" (all: [int]) {
+    let xs = small(all)
+    let before = "${xs}"
+    assert twice(xs) == twice_plain(xs)
+    assert "${xs}" == before
+}
+
+test "a list that is shared again in every round" {
+    let mut xs = [0, 0, 0]
+    let mut all: [[int]] = []
+    for i in 0..3 {
+        xs[i] = i + 1
+        all.push(xs)
+    }
+    for i in 0..2 {
+        for k in 0..3 { xs[k] = xs[k] * 2 + i }
+        all.push(xs)
+    }
+    assert all == [[1, 0, 0], [1, 2, 0], [1, 2, 3], [2, 4, 6], [5, 9, 13]]
+}
+
+test "a loop over lists" {
+    let mut out: [int] = []
+    for pair in [[1, 2], [3, 4, 5], [6, 6]] {
+        if pair[1] > pair[0] { out.push(pair[pair.len() - 1]) }
+        for i in 0..pair.len() { out.push(pair[i] * 10) }
+    }
+    assert out == [2, 10, 20, 5, 30, 40, 50, 60, 60]
+    let mut sum = 0
+    for name, numbers in ["a": [1, 2], "b": [3], "c": [4, 5, 6]] {
+        for i in 0..numbers.len() { sum = sum * 10 + numbers[i] }
+        if numbers[0] == 3 { sum += name.len() }
+    }
+    assert sum == 124456
+    let mut last = 0
+    for i, row in [[7], [8], [9]] { last = last * 10 + row[0] + i }
+    assert last == 801
+    let found: [int]? = some([5, 6])
+    for i in 0..2 {
+        match found { some(xs) => { last += xs[i] }
+            none => {} }
+    }
+    assert last == 812
+}
+
+test "a list that grows or is replaced in the loop" {
+    let mut xs = [1]
+    let mut i = 0
+    while i < xs.len() {
+        if xs.len() < 6 { xs.push(xs[i] + 1) }
+        i += 1
+    }
+    assert xs == [1, 2, 3, 4, 5, 6]
+    let mut n = 0
+    for k in 0..4 {
+        n += xs[0] + xs.len()
+        if k == 1 { xs = [10, 20] }
+    }
+    assert n == 7 + 7 + 12 + 12
+}
+
+test "lists of floats, bools and bytes" {
+    let mut a = [1.5, 2.5]
+    let b = a
+    while a[0] < 5.0 {
+        a[0] = a[0] + 1.0
+        if a[0] > 3.0 { a[1] = b[0] }
+    }
+    assert a == [5.5, 1.5] && b == [1.5, 2.5]
+    let mut f = [false, false, false]
+    let g = f
+    for i in 0..7 { f[i % 3] = !f[i % 3] || g[i % 3] }
+    assert f == [true, false, false] && g == [false, false, false]
+    let mut d = [1, 2, 3].to_bytes()
+    for i in 0..3 { d[i] = d[i] * 2 + 1 }
+    assert d.to_list() == [3, 5, 7]
+}
+
+fn sorted(xs: [int]) -> [int] {
+    let mut v = xs
+    for i in 1..v.len() {
+        let mut j = i
+        while j > 0 && v[j - 1] > v[j] {
+            let x = v[j]
+            v[j] = v[j - 1]
+            v[j - 1] = x
+            j -= 1
+        }
+    }
+    v
+}
+
+test "sorting by hand" (xs: [int]) { assert sorted(xs) == xs.sort() }
+
+fn fib(n: int) -> int { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+fn ack(m: int, n: int) -> int { if m == 0 { n + 1 } else if n == 0 { ack(m - 1, 1) } else { ack(m - 1, ack(m, n - 1)) } }
+fn gcd(a: int, b: int) -> int { if b == 0 { a } else { gcd(b, a % b) } }
+fn spin(p: P, n: int) -> P { if n == 0 { p } else { spin(P { x: p.x + n, y: p.x.to_float() }, n - 1) } }
+fn count(n: int) -> int {
+    let mut left = n
+    let mut sum = 0
+    if left > 0 {
+        left = left - 1
+        sum = count(left) + left
+        left = 0
+    }
+    sum + left
+}
+
+test "functions that call themselves" {
+    let mut a = 0
+    let mut b = 1
+    for n in 0..25 {
+        assert fib(n) == a
+        let next = a + b
+        a = b
+        b = next
+    }
+    for n in 0..30 { assert ack(1, n) == n + 2 && ack(2, n) == 2 * n + 3 && ack(3, n % 5) == [5, 13, 29, 61, 125][n % 5] }
+    assert gcd(1071, 462) == 21 && gcd(832040, 514229) == 1 && gcd(7, 0) == 7
+    for n in 1..20 { assert spin(P { x: 1, y: 0.0 }, n) == P { x: 1 + n * (n + 1) / 2, y: (n * (n + 1) / 2).to_float() } }
+    for n in 0..40 { assert count(n) == n * (n - 1) / 2 }
+}

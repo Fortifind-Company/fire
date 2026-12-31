@@ -17,6 +17,35 @@ fn lists() {
 }
 
 #[test]
+fn loops() {
+    passes("tests/loops.fire", "10");
+    // The steps of a list share one loop, but the first error is the one that comes first when each
+    // step is done for the whole list.
+    let steps = "xs.map(x => 10 / x).filter(x => 9223372036854775807 + x > 0)";
+    for body in [format!("print({steps})"), format!("print({steps}.len())"), format!("print({steps}.fold(0, (s, x) => s + x))")] {
+        stops(&format!("let xs = [5, 0]\n{body}"), "division by zero");
+        stops(&format!("let xs = [5, 2]\n{body}"), "this result is too large for `int`");
+    }
+    let half = "fn half(x: int) -> int { 100 / (x - 3) }\nfn main() { print([1, 2, 3].map(half).map(x => x + 1).fold(0, (s, x) => s + x)) }";
+    let (ok, _, err) = on("run", half);
+    assert!(!ok && err.contains("in `half`, called at"), "{err}");
+    // An index is still checked when the list was looked up before the loop.
+    stops("let mut xs = [1, 2]\nfor i in 0..3 { xs[i] = 7 }", "index 2 is out of range: the list has 2 items");
+    stops("let xs = [1.5]\nlet mut s = 0.0\nfor i in 0..3 { s += xs[i] }\nprint(s)", "index 1 is out of range: the list has 1 item");
+}
+
+#[test]
+fn recursion() {
+    let down = "fn down(n: int) -> int { if n == 0 { 0 } else { 1 + down(n - 1) } }\nfn main() { print(down(DEEP)) }";
+    program(&down.replace("DEEP", "9900"), "9900");
+    let (ok, _, err) = on("run", &down.replace("DEEP", "20000"));
+    assert!(!ok && err.contains("too much recursion: more than 10000 calls are active") && err.contains("in `down`, called at"), "{err}");
+    // An error deep inside says how it got there, as with real calls.
+    let (ok, _, err) = on("run", "fn f(n: int) -> int { if n == 0 { 1 / n } else { f(n - 1) + f(n - 1) } }\nfn main() { print(f(5)) }");
+    assert!(!ok && err.starts_with("error: division by zero") && err.matches("in `f`, called at").count() == 6, "{err}");
+}
+
+#[test]
 fn small_structs() {
     passes("tests/flat.fire", "5");
     // An error inside one of these functions says where it was.

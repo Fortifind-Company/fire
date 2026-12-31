@@ -7,7 +7,7 @@
 //! This goes through a function from its end to its start and keeps the variables that something may
 //! still use later. Where the order isn't certain, everything counts as used later.
 
-use crate::ir::{Func, Kind, Loc, Node, Pat, Place, Repr, Step};
+use crate::ir::{Func, Kind, Loc, Method, Node, Pat, Place, Repr, Step};
 use std::collections::HashSet;
 
 /// Variables, by their slots.
@@ -186,6 +186,50 @@ impl Moves<'_> {
         self.around = outer;
         after.join(&every);
     }
+}
+
+/// The variables with lists of numbers or bools that the parts of a loop only use item by item, or
+/// for their length. Such a list keeps its length, and its items stay where they are, except that
+/// the first change makes a copy when something else has the same list. The loop itself sets `own`
+/// in every round.
+pub fn steady(f: &Func, own: &[usize], parts: &[&Node]) -> Vec<usize> {
+    let size = f.slots.len().div_ceil(64);
+    let (mut items, mut other) = (Slots(vec![0; size]), Slots(vec![0; size]));
+    own.iter().for_each(|i| other.add(*i));
+    for n in parts {
+        by_item(f, n, &mut items, &mut other);
+        makes(n, &mut other);
+    }
+    let found = items.without(&other);
+    (0..f.slots.len()).filter(|i| found.has(*i)).collect()
+}
+
+/// Adds the lists that are used by item to one set, and what is used in any other way to the other.
+fn by_item(f: &Func, n: &Node, items: &mut Slots, other: &mut Slots) {
+    let numbers = |t| matches!(f.repr(t), Repr::Int | Repr::Float | Repr::Bool);
+    match &n.kind {
+        Kind::Index(list, i) | Kind::Item(_, list, i) if numbers(n.ty) => {
+            if let Kind::Load(Loc::Local(slot)) = list.kind {
+                items.add(slot);
+                return by_item(f, i, items, other);
+            }
+        }
+        Kind::Assign(Place { root: Loc::Local(slot), steps, ty, .. }, _, x) if numbers(*ty) => {
+            if let [Step::Index(i) | Step::Item(_, i)] = steps.as_slice() {
+                items.add(*slot);
+                by_item(f, i, items, other);
+                return by_item(f, x, items, other);
+            }
+        }
+        Kind::Method(Method::ListLen, list, _) => {
+            if let Kind::Load(Loc::Local(_)) = list.kind {
+                return;
+            }
+        }
+        _ => {}
+    }
+    parts(n, &mut |_, _| {}, &mut |i| other.add(i));
+    parts(n, &mut |x, _| by_item(f, x, items, other), &mut |_| {});
 }
 
 /// Adds the variables that something in here uses.

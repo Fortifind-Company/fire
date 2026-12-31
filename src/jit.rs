@@ -194,6 +194,25 @@ enum Whole {
     Tight(Tight),
 }
 
+/// A `map` or `filter` that happens inside the loop of the list function after it.
+struct Stage<'p> {
+    n: &'p Node,
+    /// The node of the function.
+    given: &'p Node,
+    f: &'p Func,
+    captures: &'p [(Loc, usize)],
+    is_map: bool,
+}
+
+/// A list in a variable that keeps its place while a loop runs, so these don't have to be loaded
+/// again for every item.
+struct Held {
+    slot: usize,
+    list: Variable,
+    data: Variable,
+    len: V,
+}
+
 struct Loop {
     exit: ir::Block,
     next: ir::Block,
@@ -370,6 +389,15 @@ fn quiet(n: &Node) -> bool {
     }
 }
 
+/// Whether this only reads something that is already there.
+fn plain(n: &Node) -> bool {
+    match &n.kind {
+        Kind::Int(_) | Kind::Float(_) | Kind::Bool(_) | Kind::Load(Loc::Local(_)) => true,
+        Kind::Struct(_, fields) => fields.iter().all(|(_, x)| plain(x)),
+        _ => false,
+    }
+}
+
 /// How much code this function is, if it is so simple that its code can be used in place of a call:
 /// only numbers, bools and structs of them, and nothing that jumps out of it.
 fn simple(f: &Func) -> Option<usize> {
@@ -399,7 +427,7 @@ fn simple(f: &Func) -> Option<usize> {
         inside.filter(|_| in_registers(f.repr(n.ty)))
     }
     let numbers = f.slots.iter().all(|t| in_registers(f.repr(*t)));
-    if f.in_memory || !numbers || !f.captured.is_empty() || !in_registers(f.repr(f.ret)) {
+    if f.in_memory || !numbers || !in_registers(f.repr(f.ret)) {
         return None;
     }
     size(f, &f.body)
@@ -408,6 +436,40 @@ fn simple(f: &Func) -> Option<usize> {
 /// A function with at most this much code is put in the place of a call, and only so much in one function.
 const SMALL: usize = 40;
 const MOST_INLINE: usize = 4000;
+/// How much of itself a function that calls itself may get, in how many levels.
+const MOST_UNROLL: usize = 500;
+const LEVELS: usize = 6;
+
+/// How many levels of calls to itself are put into this function, so that fewer real calls are left.
+fn unroll(p: &Program, f: &Func) -> usize {
+    fn calls(p: &Program, f: &Func, n: &Node) -> usize {
+        let all = |ns: &[&Node]| ns.iter().map(|n| calls(p, f, n)).sum();
+        match &n.kind {
+            Kind::Binary(_, a, b) => all(&[a, b]),
+            Kind::Not(x) | Kind::Neg(x) | Kind::Field(x, _) | Kind::Let(_, x) | Kind::Assign(_, _, x) => all(&[x]),
+            Kind::If(c, a, Some(b)) => all(&[c, a, b]),
+            Kind::Struct(_, fields) => fields.iter().map(|(_, x)| calls(p, f, x)).sum(),
+            Kind::Method(_, x, args) => all(&[x]) + args.iter().map(|x| calls(p, f, x)).sum::<usize>(),
+            Kind::Block(ns, _) => ns.iter().map(|x| calls(p, f, x)).sum(),
+            Kind::CallFn(id, args) => {
+                std::ptr::eq(&*p.fns[*id], f) as usize + args.iter().map(|x| calls(p, f, x)).sum::<usize>()
+            }
+            _ => 0,
+        }
+    }
+    let Some(size) = simple(f).filter(|s| *s <= SMALL) else { return 0 };
+    let calls = calls(p, f, &f.body);
+    let (mut copies, mut total, mut levels) = (1, 0, 0);
+    while calls > 0 && levels < LEVELS {
+        copies *= calls;
+        total += copies * size;
+        if total > MOST_UNROLL {
+            break;
+        }
+        levels += 1;
+    }
+    levels
+}
 
 impl<'p> Jit<'p> {
     /// Scalars are passed in registers and the rest in the frame, which starts with the parameters.
@@ -532,9 +594,14 @@ struct Gen<'a, 'p> {
     /// Functions whose code is being put in the place of a call, and how much of that there is.
     inline: Vec<*const Func>,
     inline_size: usize,
+    /// How many levels of calls to this function itself that can be.
+    unroll: usize,
     tmp: usize,
     max_tmp: usize,
     loops: Vec<Loop>,
+    held: Vec<Held>,
+    /// Of these, the ones that nothing else shares while the loop runs.
+    owned: Vec<usize>,
     /// Where to go when something fails, for each `provide` around this code.
     fails: Vec<ir::Block>,
     /// Blocks that leave a `provide` and go on to the second block.
@@ -573,10 +640,13 @@ impl<'a, 'p> Gen<'a, 'p> {
             frame: slots.len(),
             inline: vec![f],
             inline_size: 0,
+            unroll: unroll(p, f),
             slots,
             tmp: 0,
             max_tmp: 0,
             loops: vec![],
+            held: vec![],
+            owned: vec![],
             fails: vec![fail],
             leaves: vec![],
             done,
@@ -711,11 +781,15 @@ impl<'a, 'p> Gen<'a, 'p> {
         self.b.set_cold_block(bad);
         self.branch(c, bad, ok);
         self.b.switch_to_block(bad);
+        self.fail(n, why, a, b);
+        self.b.switch_to_block(ok);
+    }
+
+    fn fail(&mut self, n: &Node, why: Failure, a: Option<V>, b: Option<V>) {
         let zero = self.int(0);
         let args = [self.vm, self.pin(n), self.int(why as i64), a.unwrap_or(zero), b.unwrap_or(zero)];
         self.rt(rt::fail as *const u8, &args, None);
         self.jump(self.fail_block(), &[]);
-        self.b.switch_to_block(ok);
     }
 
     // ---- values ----
@@ -1121,11 +1195,13 @@ impl<'a, 'p> Gen<'a, 'p> {
 
     fn call(&mut self, n: &'p Node, id: usize, args: &'p [Node]) -> Val {
         let callee: &'p Func = &self.p.fns[id];
-        if self.inline.len() <= 4 && !self.inline.contains(&(callee as *const Func)) {
-            if let Some(size) = simple(callee).filter(|s| *s <= SMALL && self.inline_size + s <= MOST_INLINE) {
-                self.inline_size += size;
-                return self.call_inline(n, callee, args);
+        if self.fits_here(callee) {
+            let mut regs = Vec::with_capacity(args.len());
+            for (i, x) in args.iter().enumerate() {
+                let v = self.eval(x);
+                regs.extend(self.in_pieces(v, callee.repr(callee.slots[i])));
             }
+            return self.call_inline(n, callee, &regs);
         }
         let first = self.tmp;
         let mut regs = vec![];
@@ -1144,16 +1220,32 @@ impl<'a, 'p> Gen<'a, 'p> {
         self.enter(n, callee, first, &regs)
     }
 
-    /// The code of a simple function in the place of a call.
-    fn call_inline(&mut self, n: &'p Node, callee: &'p Func, args: &'p [Node]) -> Val {
-        let mut regs = Vec::with_capacity(args.len());
-        for (i, x) in args.iter().enumerate() {
-            let v = self.eval(x);
-            regs.extend(self.in_pieces(v, callee.repr(callee.slots[i])));
+    /// How much code this function is, if it can be used in place of a call here.
+    fn size_here(&self, callee: &Func) -> Option<usize> {
+        let same = self.inline.iter().filter(|f| std::ptr::eq(**f, callee)).count();
+        let fits = if std::ptr::eq(self.inline[0], callee) {
+            same <= self.unroll
+        } else {
+            same == 0 && self.inline.len() <= 4
+        };
+        if !fits {
+            return None;
         }
+        simple(callee).filter(|s| *s <= SMALL && self.inline_size + s <= MOST_INLINE)
+    }
+
+    /// Whether the code of this function should be used in place of a call here.
+    fn fits_here(&mut self, callee: &Func) -> bool {
+        let size = self.size_here(callee);
+        self.inline_size += size.unwrap_or(0);
+        size.is_some()
+    }
+
+    /// The code of a simple function in the place of a call, with the registers it starts with.
+    fn call_inline(&mut self, n: &'p Node, callee: &'p Func, regs: &[V]) -> Val {
         let slots: Vec<Slot> = callee.slots.iter().map(|t| slot(&mut self.b, callee.repr(*t))).collect();
-        for (var, x) in slots.iter().flat_map(variables).zip(regs) {
-            self.b.def_var(*var, x);
+        for (var, x) in filled(callee).flat_map(|(i, _)| variables(&slots[i])).zip(regs) {
+            self.b.def_var(*var, *x);
         }
         let (bad, ok) = (self.b.create_block(), self.b.create_block());
         self.b.set_cold_block(bad);
@@ -1182,17 +1274,26 @@ impl<'a, 'p> Gen<'a, 'p> {
     /// Fails when there are too many calls, or no room for a frame after `first` temporaries.
     fn check_depth(&mut self, n: &Node, first: usize) {
         let base = self.temp_address(first);
-        let deep = self.b.ins().icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, self.depth, MAX_CALLS as i64);
+        // Functions whose code is in place of a call count too.
+        let most = MAX_CALLS as i64 - (self.inline.len() as i64 - 1);
+        let deep = self.b.ins().icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, self.depth, most);
+        // Two jumps to one place take less time than working out one answer from both.
+        let (bad, more, ok) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+        self.b.set_cold_block(bad);
+        self.branch(deep, bad, more);
+        self.b.switch_to_block(more);
         let limit = self.load(self.vm, VM_LIMIT);
         let full = self.b.ins().icmp(IntCC::UnsignedGreaterThan, base, limit);
-        let c = self.b.ins().bor(deep, full);
-        self.fail_if(c, n, Failure::TooDeep, None, None);
+        self.branch(full, bad, ok);
+        self.b.switch_to_block(bad);
+        self.fail(n, Failure::TooDeep, None, None);
+        self.b.switch_to_block(ok);
     }
 
     /// Calls a function whose frame is at `first` and already has the values that go there.
     fn enter(&mut self, n: &Node, callee: &'p Func, first: usize, scalars: &[V]) -> Val {
         self.max_tmp = self.max_tmp.max(first + 1);
-        let depth = self.b.ins().iadd_imm_s(self.depth, 1);
+        let depth = self.b.ins().iadd_imm_s(self.depth, self.inline.len() as i64);
         let mut regs = vec![self.vm, self.temp_address(first), depth];
         regs.extend(scalars);
         let id = self.jit.id(callee);
@@ -1578,6 +1679,77 @@ impl<'a, 'p> Gen<'a, 'p> {
         self.b.ins().iadd(data, offset)
     }
 
+    /// Looks up the lists that stay where they are in a loop with these parts. Returns how many there
+    /// were before, for the end of the loop.
+    fn hold(&mut self, own: &[usize], parts: &[&'p Node]) -> usize {
+        let before = self.held.len();
+        for slot in moves::steady(self.f, own, parts) {
+            if !matches!(self.slots[slot], Slot::Memory) || self.held(slot).is_some() {
+                continue;
+            }
+            let list = self.load(self.base, (slot as i64 * SIZE) as i32 + PAYLOAD);
+            let (len, data) = (self.load(list, self.layout.len), self.load(list, self.layout.data));
+            let held = Held { slot, list: self.b.declare_var(I64), data: self.b.declare_var(I64), len };
+            self.b.def_var(held.list, list);
+            self.b.def_var(held.data, data);
+            self.held.push(held);
+        }
+        before
+    }
+
+    /// Where the list, its items and their number are, when the list in this variable stays there.
+    fn held(&self, slot: usize) -> Option<(Variable, Variable, V)> {
+        self.held.iter().find(|h| h.slot == slot).map(|h| (h.list, h.data, h.len))
+    }
+
+    /// The same as `held`, for a node that reads a variable.
+    fn held_by(&self, n: &Node) -> Option<(Variable, Variable, V)> {
+        if let Kind::Load(Loc::Local(slot)) = n.kind { self.held(slot) } else { None }
+    }
+
+    /// The address of an item in a list that stays where it is, after checking the index.
+    fn held_item(&mut self, (_, data, len): (Variable, Variable, V), i: V, n: &Node, t: Tight) -> V {
+        let c = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, i, len);
+        self.fail_if(c, n, Failure::Index, Some(i), Some(len));
+        let data = self.b.use_var(data);
+        self.tight_at(data, i, t)
+    }
+
+    /// Does `own_held` once before a loop, for the lists that every round changes. In the loop they
+    /// can't be shared again, because it only uses their items. Returns how many there were before.
+    fn own_first(&mut self, body: &'p Node) -> usize {
+        let before = self.owned.len();
+        let nodes = if let Kind::Block(nodes, _) = &body.kind { nodes.as_slice() } else { &[] };
+        for n in nodes {
+            let Kind::Assign(Place { root: Loc::Local(slot), .. }, ..) = n.kind else { continue };
+            if let Some(held) = self.held(slot).filter(|_| !self.owned.contains(&slot)) {
+                self.own_held(slot, held);
+                self.owned.push(slot);
+            }
+        }
+        before
+    }
+
+    /// Makes sure that nothing else shares this list, before it changes.
+    fn own_held(&mut self, slot: usize, (list, data, _): (Variable, Variable, V)) {
+        let whole = self.b.use_var(list);
+        let count = self.load(whole, 0);
+        let shared = self.b.ins().icmp_imm_u(IntCC::NotEqual, count, 1);
+        let (copy, end) = (self.b.create_block(), self.b.create_block());
+        self.b.set_cold_block(copy);
+        self.branch(shared, copy, end);
+        self.b.switch_to_block(copy);
+        let offset = (slot as i64 * SIZE) as i32;
+        let at = self.address(self.base, offset);
+        self.rt(rt::own as *const u8, &[at], None);
+        let whole = self.load(self.base, offset + PAYLOAD);
+        self.b.def_var(list, whole);
+        let to = self.load(whole, self.layout.data);
+        self.b.def_var(data, to);
+        self.jump(end, &[]);
+        self.b.switch_to_block(end);
+    }
+
     /// The address of an item that has no tag, after checking the index.
     fn tight_item(&mut self, list: V, i: V, n: &Node, t: Tight) -> V {
         let len = self.load(list, self.layout.len);
@@ -1631,6 +1803,12 @@ impl<'a, 'p> Gen<'a, 'p> {
 
     /// `whole[index]`, for lists, maps and packed lists.
     fn index(&mut self, n: &'p Node, whole: &'p Node, index: &'p Node, kind: Whole) -> Val {
+        if let (Whole::Tight(t), Some(held)) = (kind, self.held_by(whole)) {
+            let i = self.eval(index);
+            let i = self.scalar(i, Repr::Int);
+            let at = self.held_item(held, i, n, t);
+            return self.load_tight(at, t);
+        }
         let is_map = kind == Whole::Map;
         let (r, tmp) = (self.f.repr(n.ty), self.tmp);
         let local = matches!(whole.kind, Kind::Load(Loc::Local(_)));
@@ -1768,6 +1946,14 @@ impl<'a, 'p> Gen<'a, 'p> {
 
     /// The address of a place that is about to change. With `insert`, a missing key at the end is added.
     fn walk(&mut self, place: &'p Place, steps: &[Stepped<'p>], insert: bool) -> (V, i32) {
+        if let (Loc::Local(slot), [Stepped::Item(t, i, n)]) = (place.root, steps) {
+            if let Some(held) = self.held(slot) {
+                if !self.owned.contains(&slot) {
+                    self.own_held(slot, held);
+                }
+                return (self.held_item(held, *i, n, *t), 0);
+            }
+        }
         let Val::Borrow(mut at, mut offset) = self.read(place.root) else {
             unreachable!("variables in registers have no parts")
         };
@@ -2424,11 +2610,27 @@ impl<'a, 'p> Gen<'a, 'p> {
             }
             Kind::While(c, body) => {
                 let (head, inside, exit) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
-                self.jump(head, &[]);
-                self.b.switch_to_block(head);
-                self.cond(c, inside, exit);
-                self.b.switch_to_block(inside);
-                self.body(body, head, exit);
+                let held = self.hold(&[], &[&**c, &**body]);
+                if quiet(c) {
+                    // Testing at the end of each round takes one jump less.
+                    let start = self.b.create_block();
+                    self.cond(c, start, exit);
+                    self.b.switch_to_block(start);
+                    let owned = self.own_first(body);
+                    self.jump(inside, &[]);
+                    self.b.switch_to_block(inside);
+                    self.body(body, head, exit);
+                    self.owned.truncate(owned);
+                    self.b.switch_to_block(head);
+                    self.cond(c, inside, exit);
+                } else {
+                    self.jump(head, &[]);
+                    self.b.switch_to_block(head);
+                    self.cond(c, inside, exit);
+                    self.b.switch_to_block(inside);
+                    self.body(body, head, exit);
+                }
+                self.held.truncate(held);
                 self.b.switch_to_block(exit);
                 Val::Tag(UNIT)
             }
@@ -2437,16 +2639,23 @@ impl<'a, 'p> Gen<'a, 'p> {
                 let low = self.scalar(low, Repr::Int);
                 let high = self.eval(high);
                 let high = self.scalar(high, Repr::Int);
+                let held = self.hold(&[*slot], &[&**body]);
                 let i = self.b.declare_var(I64);
                 self.b.def_var(i, low);
                 let (inside, next, exit) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
                 let cc = if *inclusive { IntCC::SignedLessThanOrEqual } else { IntCC::SignedLessThan };
                 let c = self.b.ins().icmp(cc, low, high);
-                self.branch(c, inside, exit);
+                let start = self.b.create_block();
+                self.branch(c, start, exit);
+                self.b.switch_to_block(start);
+                let owned = self.own_first(body);
+                self.jump(inside, &[]);
                 self.b.switch_to_block(inside);
                 let x = self.b.use_var(i);
                 self.set_slot(*slot, Val::Int(x));
                 self.body(body, next, exit);
+                self.owned.truncate(owned);
+                self.held.truncate(held);
                 self.b.switch_to_block(next);
                 // Testing before the last step means that `i` can't overflow.
                 let x = self.b.use_var(i);
@@ -2536,6 +2745,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             len = self.load(list, self.layout.len);
             data.push(self.load(list, self.layout.data));
         }
+        let held = self.hold(slots, &[body]);
         let i = self.b.declare_var(I64);
         let zero = self.int(0);
         self.b.def_var(i, zero);
@@ -2560,6 +2770,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             self.set_slot(*slot, item);
         }
         self.body(body, next, exit);
+        self.held.truncate(held);
         self.b.switch_to_block(next);
         let x = self.b.use_var(i);
         let x = self.b.ins().iadd_imm_s(x, 1);
@@ -2579,10 +2790,58 @@ impl<'a, 'p> Gen<'a, 'p> {
         }
     }
 
-    /// `map`, `filter` and so on with a known function, as a loop.
-    fn each(&mut self, n: &'p Node, m: Method, x: &'p Node, args: &'p [Node], f: &'p Func, captures: &[(Loc, usize)]) -> Val {
+    /// The function of a `map`, `filter` or `fold` that can do its work together with the ones
+    /// before it: nobody can tell, because the functions only calculate. The work is the same too,
+    /// just in another order.
+    fn stage(&self, n: &'p Node) -> Option<(Stage<'p>, &'p Node)> {
+        let Kind::Method(m, x, args) = &n.kind else { return None };
+        match (m, args.as_slice()) {
+            (Method::ListMap | Method::ListFilter, _) => {}
+            (Method::ListFold, [first, _]) if plain(first) => {}
+            _ => return None,
+        }
+        let given = args.last()?;
+        let (f, captures) = self.known(given)?;
+        self.size_here(f)?;
+        let local = captures.iter().all(|(loc, _)| matches!(loc, Loc::Local(_)));
+        local.then_some((Stage { n, given, f, captures, is_map: *m == Method::ListMap }, x))
+    }
+
+    /// The list that this node starts from, and the steps before its own.
+    fn stages(&self, n: &'p Node, x: &'p Node) -> (&'p Node, Vec<Stage<'p>>) {
+        let (mut x, mut stages) = (x, vec![]);
+        if self.stage(n).is_some() {
+            while let Some((stage, before)) = self.stage(x).filter(|_| stages.len() < 8) {
+                stages.insert(0, stage);
+                x = before;
+            }
+        }
+        (x, stages)
+    }
+
+    /// Does the steps one after the other to find the first error, after one of them failed.
+    fn repeat(&mut self, n: &'p Node, stages: &[Stage<'p>], list: usize) {
+        self.set_tmp(list + 1);
+        let steps = stages.iter().map(|s| (s.n, std::slice::from_ref(s.given)));
+        let Kind::Method(_, _, args) = &n.kind else { unreachable!("it is a list function") };
+        for (n, args) in steps.chain([(n, args.as_slice())]) {
+            for x in args {
+                let v = self.eval(x);
+                self.to_temp(v);
+            }
+            self.op(n, list, args.len() + 1);
+        }
+        self.jump(self.fail_block(), &[]);
+    }
+
+    /// `map`, `filter` and so on with a known function, as a loop. With `count`, only how many
+    /// items a `filter` finds.
+    fn each(&mut self, n: &'p Node, args: &'p [Node], f: &'p Func, captures: &[(Loc, usize)], count: bool) -> Val {
+        let Kind::Method(m, x, _) = &n.kind else { unreachable!("it is a list function") };
+        let m = *m;
         // Temporaries: the list, the result, then copies of captures and the called function's frame.
         let tmp = self.tmp;
+        let (x, stages) = self.stages(n, x);
         let v = self.eval(x);
         let list = self.to_temp(v);
         let out = tmp + 1;
@@ -2616,24 +2875,35 @@ impl<'a, 'p> Gen<'a, 'p> {
             })
             .collect();
         let first = self.tmp;
+        let steps: Vec<Vec<V>> = (stages.iter())
+            .map(|s| {
+                s.captures.iter().flat_map(|(loc, slot)| {
+                    let v = self.read(*loc);
+                    self.in_pieces(v, s.f.repr(s.f.slots[*slot]))
+                }).collect()
+            })
+            .collect();
+        let sieved = stages.iter().any(|s| !s.is_map);
         // How the items are kept that go in, and those that come out.
         let item = f.slots[(m == Method::ListFold) as usize];
         let kind = Tight::of(f.repr(item));
-        self.get_items(list, kind, f.is_open(item));
         let (kind_out, open_out) = match m {
             Method::ListMap => (Tight::of(f.repr(f.ret)), f.is_open(f.ret)),
             _ => (kind, f.is_open(item)),
         };
+        let kind = stages.first().map_or(kind, |s| Tight::of(s.f.repr(s.f.slots[0])));
+        self.get_items(list, kind, f.is_open(item));
         let tag_out = self.int(kind_out.map_or(LIST, |t| t.list().0));
         let whole = self.load(self.base, self.offset(list) + PAYLOAD);
         let len = self.load(whole, self.layout.len);
         let data = self.load(whole, self.layout.data);
         let to = self.temp_address(out);
         match m {
-            Method::ListMap => {
+            Method::ListMap if !sieved => {
                 self.rt(rt::new_list as *const u8, &[to, len, tag_out], None);
             }
-            Method::ListFilter => {
+            Method::ListFilter if count => {}
+            Method::ListMap | Method::ListFilter => {
                 let none = self.int(0);
                 self.rt(rt::new_list as *const u8, &[to, none, tag_out], None);
             }
@@ -2644,9 +2914,21 @@ impl<'a, 'p> Gen<'a, 'p> {
             }
             _ => {}
         }
+        // Where the items of a new list go. Its length is set at the end, because numbers need no cleaning up.
+        let direct = kind_out.filter(|_| m == Method::ListMap && !sieved).map(|t| {
+            let result = self.load(self.base, self.offset(out) + PAYLOAD);
+            (t, result, self.load(result, self.layout.data))
+        });
         let i = self.b.declare_var(I64);
+        let found_so_far = self.b.declare_var(I64);
         let zero = self.int(0);
         self.b.def_var(i, zero);
+        self.b.def_var(found_so_far, zero);
+        let again = (!stages.is_empty()).then(|| self.b.create_block());
+        if let Some(again) = again {
+            self.b.set_cold_block(again);
+            self.fails.push(again);
+        }
         let (start, inside, next, exit) =
             (self.b.create_block(), self.b.create_block(), self.b.create_block(), self.b.create_block());
         // What `any` and `all` give when they stop early, or when they don't.
@@ -2670,6 +2952,21 @@ impl<'a, 'p> Gen<'a, 'p> {
                 Val::Borrow(self.b.ins().iadd(data, offset), 0)
             }
         };
+        let mut item = item;
+        for (s, captured) in stages.iter().zip(&steps) {
+            let mut regs = self.in_pieces(item, s.f.repr(s.f.slots[0]));
+            regs.extend(captured);
+            self.inline_size += simple(s.f).unwrap_or(0);
+            let v = self.call_inline(s.n, s.f, &regs);
+            if s.is_map {
+                item = v;
+            } else {
+                let c = self.scalar(v, Repr::Bool);
+                let go_on = self.b.create_block();
+                self.branch(c, go_on, next);
+                self.b.switch_to_block(go_on);
+            }
+        }
         let mut given = Vec::new();
         if m == Method::ListFold {
             given.push((0, match &total {
@@ -2695,22 +2992,33 @@ impl<'a, 'p> Gen<'a, 'p> {
             }
         }
         self.set_tmp(first);
-        let v = self.enter(n, f, first, &regs);
+        let v = if self.fits_here(f) { self.call_inline(n, f, &regs) } else { self.enter(n, f, first, &regs) };
         match m {
+            Method::ListMap if direct.is_some() => {
+                let (t, _, to) = direct.expect("just checked");
+                let x = self.scalar(v, t.repr());
+                let to = self.tight_at(to, at, t);
+                self.store_tight(to, t, x);
+                self.jump(next, &[]);
+            }
+            Method::ListMap if sieved => {
+                match kind_out {
+                    Some(t) => {
+                        let x = self.scalar(v, t.repr());
+                        self.append_tight(self.base, self.offset(out), t, x);
+                    }
+                    None => self.append(self.base, self.offset(out), v),
+                }
+                self.jump(next, &[]);
+            }
             Method::ListMap => {
                 // There is room for all of them.
                 let result = self.load(self.base, self.offset(out) + PAYLOAD);
                 let to = self.load(result, self.layout.data);
-                if let Some(t) = kind_out {
-                    let x = self.scalar(v, t.repr());
-                    let to = self.tight_at(to, at, t);
-                    self.store_tight(to, t, x);
-                } else {
-                    let pair = self.take(v);
-                    let offset = self.b.ins().ishl_imm_u(at, 4);
-                    let to = self.b.ins().iadd(to, offset);
-                    self.put(to, 0, pair);
-                }
+                let pair = self.take(v);
+                let offset = self.b.ins().ishl_imm_u(at, 4);
+                let to = self.b.ins().iadd(to, offset);
+                self.put(to, 0, pair);
                 let len = self.b.ins().iadd_imm_s(at, 1);
                 self.b.ins().store(FLAGS, len, result, self.layout.len);
                 self.jump(next, &[]);
@@ -2739,8 +3047,14 @@ impl<'a, 'p> Gen<'a, 'p> {
                 }
                 self.b.switch_to_block(found);
                 match m {
+                    Method::ListFilter if count => {
+                        let found = self.b.use_var(found_so_far);
+                        let found = self.b.ins().iadd_imm_s(found, 1);
+                        self.b.def_var(found_so_far, found);
+                        self.jump(next, &[]);
+                    }
                     Method::ListFilter => {
-                        match (kind, item) {
+                        match (kind_out, item) {
                             (Some(t), v) => {
                                 let x = self.scalar(v, t.repr());
                                 self.append_tight(self.base, self.offset(out), t, x);
@@ -2774,13 +3088,24 @@ impl<'a, 'p> Gen<'a, 'p> {
         let c = self.b.ins().icmp(IntCC::UnsignedLessThan, at, len);
         let end = self.b.ins().iconst(I8, !stop_at as i64);
         self.b.ins().brif(c, inside, &[], exit, &[BlockArg::Value(end)]);
+        if let Some(again) = again {
+            self.fails.pop();
+            self.b.switch_to_block(again);
+            self.drop_at(self.base, self.offset(out));
+            self.repeat(n, &stages, list);
+            self.tmp = first;
+        }
 
         self.b.switch_to_block(exit);
+        if let Some((_, result, _)) = direct {
+            self.b.ins().store(FLAGS, len, result, self.layout.len);
+        }
         for t in out + 1..first {
             self.drop_at(self.base, self.offset(t));
         }
         let result = match (m, total) {
             (Method::ListAny | Method::ListAll, _) => Val::Bool(answer),
+            (Method::ListFilter, _) if count => Val::Int(self.b.use_var(found_so_far)),
             (_, Some(vars)) => {
                 let parts: Vec<V> = vars.iter().map(|var| self.b.use_var(*var)).collect();
                 Self::of_pieces(param(0), &parts)
@@ -2805,11 +3130,20 @@ impl<'a, 'p> Gen<'a, 'p> {
     fn method(&mut self, n: &'p Node, m: Method, x: &'p Node, args: &'p [Node]) -> Val {
         if let Method::ListMap | Method::ListFilter | Method::ListFold | Method::ListAny | Method::ListAll | Method::ListFind = m {
             if let Some((f, captures)) = args.last().and_then(|f| self.known(f)) {
-                return self.each(n, m, x, args, f, captures);
+                return self.each(n, args, f, captures, false);
+            }
+        }
+        if let (Method::ListLen, Kind::Method(Method::ListFilter, _, args)) = (m, &x.kind) {
+            // Nobody needs the list.
+            if let Some((f, captures)) = self.known(&args[0]) {
+                return self.each(x, args, f, captures, true);
             }
         }
         match m {
             Method::ListLen => {
+                if let Some((_, _, len)) = self.held_by(x) {
+                    return Val::Int(len);
+                }
                 let v = self.eval(x);
                 let (at, offset) = self.place_of(v);
                 let list = self.load(at, offset + PAYLOAD);

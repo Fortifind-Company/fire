@@ -140,12 +140,12 @@ fn main() needs { Kernel } { print("On for ${Kernel.GetTickCount64() / 3600000} 
 
 | | Fire | Python | Node |
 |---|---|---|---|
-| Function calls (`fib(30)`) | 11 | 174 | 15 |
-| List updates (sieve) | 12 | 344 | 43 |
-| Lists with `map`, `filter`, `fold` | 4 | 57 | 24 |
-| Text and maps | 15 | 58 | 18 |
-| Structs | 2 | 255 | 12 |
-| Float arithmetic | 28 | 1739 | 31 |
+| Function calls (`fib(30)`) | 5 | 211 | 18 |
+| List updates (sieve) | 10 | 397 | 46 |
+| Lists with `map`, `filter`, `fold` | 2 | 62 | 25 |
+| Text and maps | 15 | 69 | 21 |
+| Structs | 3 | 314 | 14 |
+| Float arithmetic | 26 | 2088 | 34 |
 
 These are small tests that measure one thing each, so a whole program can turn out differently. With floats, the processor itself is the limit.
 
@@ -163,7 +163,7 @@ Calls into the library of C (`bench/library.fire`), in nanoseconds for each, the
 
 <br>
 
-Ints, floats, bools and structs of up to 7 of them live in registers. Lists of them keep the bare numbers next to each other. List functions like `map` become plain loops when the function is written in place or given by name. Maps are hash tables that work out their sorted order when a program goes over them, so repeated passes over a very large map are slower than looking things up in it.
+Ints, floats, bools and structs of up to 7 of them live in registers. Lists of them keep the bare numbers next to each other. List functions like `map` become plain loops when the function is written in place or given by name, and several in a row, like `map`, `filter` and `fold`, share one loop when their functions only use numbers. A loop that uses a list only item by item looks up once where the list is. A small function that calls itself contains a few copies of itself, so fewer real calls are left. All checks stay: too large numbers, wrong indexes and too much recursion still stop the program with the same error. Maps are hash tables that work out their sorted order when a program goes over them, so repeated passes over a very large map are slower than looking things up in it.
 
 </details>
 

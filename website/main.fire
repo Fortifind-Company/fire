@@ -81,12 +81,12 @@ struct Race { name: str, fire: int, node: int, python: int }
 
 fn races() -> [Race] {
     [
-        Race { name: "Calling functions", fire: 11, node: 15, python: 174 },
-        Race { name: "Changing lists", fire: 12, node: 43, python: 344 },
-        Race { name: "map, filter and fold", fire: 4, node: 24, python: 57 },
-        Race { name: "Text and maps", fire: 15, node: 18, python: 58 },
-        Race { name: "Structs", fire: 2, node: 12, python: 255 },
-        Race { name: "Decimal numbers", fire: 28, node: 31, python: 1739 }
+        Race { name: "Calling functions", fire: 5, node: 18, python: 211 },
+        Race { name: "Changing lists", fire: 10, node: 46, python: 397 },
+        Race { name: "map, filter and fold", fire: 2, node: 25, python: 62 },
+        Race { name: "Text and maps", fire: 15, node: 21, python: 69 },
+        Race { name: "Structs", fire: 3, node: 14, python: 314 },
+        Race { name: "Decimal numbers", fire: 26, node: 34, python: 2088 }
     ]
 }
 
