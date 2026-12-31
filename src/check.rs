@@ -633,7 +633,7 @@ const MAP_METHODS: &str = "len has get remove keys values";
 fn methods_of(t: &Type) -> &'static str {
     match t {
         Type::Str => "len trim upper lower contains starts_with ends_with split lines replace chars slice find repeat to_bytes from_hex from_base64",
-        Type::List(_) => "len push pop contains join reverse sort slice min max map parallel_map filter fold any all find sort_by to_bytes to_floats",
+        Type::List(_) => "len push pop contains join reverse repeat sort slice min max map parallel_map filter fold any all find sort_by to_bytes to_floats",
         Type::Packed(Packed::Bytes) => "len push slice find to_str hex base64 to_list",
         Type::Packed(Packed::Floats) => "len push slice to_list",
         Type::Map(..) => MAP_METHODS,
@@ -2096,7 +2096,7 @@ impl<'a> Cx<'a> {
                 }
                 (_, Type::Opt(_), _) | (_, _, Type::Opt(_)) => d.help("this may be `none`; use `?? default` or `match` first"),
                 (BinOp::Mul, Type::Str, Type::Int) => d.help("write `text.repeat(3)`"),
-                (BinOp::Mul, Type::List(_), Type::Int) => d.help("write `range(0, 3).map(i => 0)`"),
+                (BinOp::Mul, Type::List(_), Type::Int) => d.help("write `[0].repeat(3)`"),
                 (BinOp::Rem, Type::Str, _) => d.help("put values in a text like this: `\"n is ${n}\"`"),
                 _ => d,
             });
@@ -2562,6 +2562,7 @@ impl<'a> Cx<'a> {
             (Type::List(i), "contains") => (Method::ListContains, vec![(**i).clone()], Type::Bool),
             (Type::List(i), "join") if self.unify(i, &Type::Str) => (Method::ListJoin, vec![Type::Str], Type::Str),
             (Type::List(_), "reverse") => (Method::ListReverse, vec![], t.clone()),
+            (Type::List(_), "repeat") => (Method::ListRepeat, vec![Type::Int], t.clone()),
             (Type::List(i), "sort") if self.allows(i, Limit::Ord) => {
                 (Method::ListSort, vec![], t.clone())
             }

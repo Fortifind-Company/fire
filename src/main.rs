@@ -16,6 +16,7 @@ mod guide;
 mod ir;
 mod jit;
 mod json;
+mod known;
 mod lexer;
 mod matrix;
 mod mcp;

@@ -18,7 +18,7 @@ fn lists() {
 
 #[test]
 fn loops() {
-    passes("tests/loops.fire", "10");
+    passes("tests/loops.fire", "15");
     // The steps of a list share one loop, but the first error is the one that comes first when each
     // step is done for the whole list.
     let steps = "xs.map(x => 10 / x).filter(x => 9223372036854775807 + x > 0)";
@@ -43,6 +43,52 @@ fn recursion() {
     // An error deep inside says how it got there, as with real calls.
     let (ok, _, err) = on("run", "fn f(n: int) -> int { if n == 0 { 1 / n } else { f(n - 1) + f(n - 1) } }\nfn main() { print(f(5)) }");
     assert!(!ok && err.starts_with("error: division by zero") && err.matches("in `f`, called at").count() == 6, "{err}");
+    // 10000 calls with `main`, also of functions that call each other or end with a call.
+    for code in [
+        "fn f(n: int) -> int { if n == 0 { 0 } else { 1 + f(n - 1) } }",
+        "fn f(n: int) -> bool { if n == 0 { true } else { f(n - 1) } }",
+        "fn f(n: int) -> int { if n == 0 { 0 } else { f(n - 1) + f(0) } }",
+        "fn f(n: int) -> int { if n == 0 { 0 } else { g(n - 1) + 1 } }\nfn g(n: int) -> int { if n == 0 { 0 } else { f(n - 1) + 1 } }",
+    ] {
+        let run = |n: i32| on("run", &format!("{code}\nfn main() {{ let x = f({n}) }}"));
+        assert!(run(9998).0, "{code}");
+        let (ok, _, err) = run(9999);
+        assert!(!ok && err.starts_with("error: too much recursion: more than 10000 calls are active"), "{code}\n{err}");
+    }
+    // Each step fails only near the end, and the error is the first one.
+    for (code, want) in [
+        ("fn f(n: int, k: int) -> int { if k == 0 { n } else { f(n * 3, k - 1) } }\nfn main() { print(f(1, 39)); print(f(1, 60)) }", "too large for `int`"),
+        ("fn f(n: int, k: int) -> int { if k == 0 { n } else { f(n, k - 1) + f(n, k - 1) } }\nfn main() { print(f(9223372036854775807, 0)); print(f(9223372036854775807, 9)) }", "too large for `int`"),
+        ("fn f(n: int, k: int) -> int { if k == 0 { 100 / n } else { f(n - 1, k - 1) % 9 } }\nfn main() { print(f(9, 7)); print(f(9, 9)) }", "division by zero"),
+    ] {
+        let (ok, out, err) = on("run", code);
+        assert!(!ok && out.lines().count() == 1 && err.contains(want) && err.contains("in `f`, called at"), "{code}\n{out}{err}");
+    }
+}
+
+/// Checks that can never fail are left out, but not the others.
+#[test]
+fn checks_at_the_edges() {
+    stops("let xs = [1, 2, 3]\nfor i in 0..xs.len() { print(xs[i + 1]) }", "index 3 is out of range: the list has 3 items");
+    stops("let xs = [1, 2, 3]\nfor i in 0..xs.len() { print(xs[i - 1]) }", "index -1 is out of range");
+    stops("let xs = [1, 2, 3]\nfor i in 0..xs.len() + 1 { print(xs[i]) }", "index 3 is out of range");
+    stops("let mut xs = [1, 2, 3]\nfor i in 0..xs.len() { print(xs[i])\nxs.pop() }", "index 2 is out of range: the list has 1 item");
+    stops("let mut xs = [1, 2, 3]\nlet mut i = 0\nwhile i < xs.len() { xs = [7]\nprint(xs[i])\ni += 1\nprint(xs[i]) }", "index 1 is out of range");
+    stops("let xs = [1, 2, 3]\nlet ys = [1]\nfor i in 0..xs.len() { print(ys[i]) }", "index 1 is out of range: the list has 1 item");
+    stops("let most = 9223372036854775807\nfor i in most - 1..most { print(i + 1)\nprint(i + 2) }", "too large for `int`");
+    stops("let mut n = -9223372036854775807\nwhile n < 0 { n = n - 1 }", "too large for `int`");
+    stops("for i in 0..5 { print(10 / (3 - i)) }", "division by zero");
+    stops("print([1, 2, 3, 4, 5, 6, 9223372036854775807, 8].fold(0, (s, x) => s + x))", "too large for `int`");
+    stops("print([1, 2, 3, 4, 5, 6, 7].map(x => 10 / (x - 6)))", "division by zero");
+    stops("print([1].repeat(-1))", "can't repeat this list -1 times");
+    stops("print([1, 2].repeat(9223372036854775807))", "can't repeat this list 9223372036854775807 times");
+    // How far a step goes can change in the loop.
+    let steps = "let xs = [1, 2, 3, 4, 5, 6, 7, 8, 9]\nlet mut i = 0\nlet mut by = 1\nfor n in 0..6 { if i < xs.len() { print(xs[i]) }\nSTEP\nby = -3 }";
+    for step in ["i += by * 2", "i += by", "i -= -by", "i += by + 1"] {
+        stops(&steps.replace("STEP", step), "index -");
+    }
+    // Code that can never run is compiled too.
+    prints("let n = 5\nfor i in 0..n { if i > 3 && i < 2 { print(7 / (i % 1)) } }\nprint(\"fine\")", "fine");
 }
 
 #[test]

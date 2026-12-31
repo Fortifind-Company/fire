@@ -1701,6 +1701,14 @@ fn arith(op: BinOp, l: &Value, r: &Value, span: Span) -> Run<Value> {
     })
 }
 
+/// How often a list of this length is repeated, if that is possible.
+fn repeats(len: usize, n: i64, span: Span) -> Run<usize> {
+    match usize::try_from(n) {
+        Ok(times) if times.checked_mul(len).is_some_and(|size| size <= 1 << 30) => Ok(times),
+        _ => fail(span, format!("can't repeat this list {n} times")),
+    }
+}
+
 /// Methods of lists of numbers and bools that are faster without making values of the items.
 fn numbers(m: Method, recv: &Value, args: &[Value], span: Span) -> Option<Run<Value>> {
     macro_rules! list {
@@ -1710,6 +1718,11 @@ fn numbers(m: Method, recv: &Value, args: &[Value], span: Span) -> Option<Run<Va
             match (m, args) {
                 (Method::ListContains, [Value::$item(x)]) => Some(Ok(Value::Bool($l.contains(x)))),
                 (Method::ListReverse, _) => made($l.iter().rev().copied().collect()),
+                (Method::ListRepeat, [Value::Int(n)]) => match (repeats($l.len(), *n, span), $l.as_slice()) {
+                    (Err(e), _) => Some(Err(e)),
+                    (Ok(n), [x]) => made(vec![*x; n]),
+                    (Ok(n), _) => made($l.repeat(n)),
+                },
                 (Method::ListSort, _) => {
                     let mut l = Vec::clone($l);
                     l.sort_by($order);
@@ -1807,6 +1820,10 @@ fn method(m: Method, recv: Value, args: &[Value], span: Span) -> Run<Value> {
             text(out)
         }
         (Method::ListReverse, Value::List(l), _) => list(l.iter().rev().cloned().collect()),
+        (Method::ListRepeat, Value::List(l), [Value::Int(n)]) => {
+            let n = repeats(l.len(), *n, span)?;
+            list(std::iter::repeat_n(l.as_slice(), n).flatten().cloned().collect())
+        }
         (Method::ListSort, Value::List(l), _) => {
             let mut l = Vec::clone(l);
             l.sort_by(total_order);

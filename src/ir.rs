@@ -185,6 +185,7 @@ pub enum Method {
     ListContains,
     ListJoin,
     ListReverse,
+    ListRepeat,
     ListSort,
     ListSlice,
     ListMin,

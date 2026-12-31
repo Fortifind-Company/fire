@@ -7,6 +7,7 @@
 //! This goes through a function from its end to its start and keeps the variables that something may
 //! still use later. Where the order isn't certain, everything counts as used later.
 
+use crate::ast::BinOp;
 use crate::ir::{Func, Kind, Loc, Method, Node, Pat, Place, Repr, Step};
 use std::collections::HashSet;
 
@@ -240,25 +241,48 @@ fn mentions(n: &Node, used: &mut Slots) {
 
 /// Adds the variables that `let` makes in here. Loops and patterns make theirs at their start.
 fn makes(n: &Node, made: &mut Slots) {
+    own_variables(n, &mut |i| made.add(i));
+    parts(n, &mut |x, _| makes(x, made), &mut |_| {});
+}
+
+/// Gives the variables that this node itself makes.
+fn own_variables(n: &Node, made: &mut dyn FnMut(usize)) {
     match &n.kind {
-        Kind::Let(i, _) | Kind::ForRange { slot: i, .. } => made.add(*i),
+        Kind::Let(i, _) | Kind::ForRange { slot: i, .. } => made(*i),
         Kind::ForList { slot, index, .. } => {
-            made.add(*slot);
-            index.iter().for_each(|i| made.add(*i));
+            made(*slot);
+            index.iter().for_each(|i| made(*i));
         }
         Kind::ForMap { key, value, .. } => {
-            made.add(*key);
-            made.add(*value);
+            made(*key);
+            made(*value);
         }
         Kind::Match(_, arms) => arms.iter().for_each(|(p, _)| binds(p, made)),
         _ => {}
     }
-    parts(n, &mut |x, _| makes(x, made), &mut |_| {});
 }
 
-fn binds(p: &Pat, made: &mut Slots) {
+/// Gives the variables that something in here changes, with how for `x += y` and the like. Lists
+/// only count when their length can change.
+pub fn changes<'a>(n: &'a Node, change: &mut dyn FnMut(usize, Option<(BinOp, &'a Node)>)) {
+    own_variables(n, &mut |i| change(i, None));
+    match &n.kind {
+        Kind::Assign(Place { root: Loc::Local(i), steps, .. }, op, x) if steps.is_empty() => {
+            change(*i, op.map(|op| (op, &**x)));
+        }
+        Kind::Push(p, _) | Kind::PushItem(_, p, _) | Kind::Pop(p) | Kind::Remove(p, _) if p.steps.is_empty() => {
+            if let Loc::Local(i) = p.root {
+                change(i, None);
+            }
+        }
+        _ => {}
+    }
+    parts(n, &mut |x, _| changes(x, change), &mut |_| {});
+}
+
+fn binds(p: &Pat, made: &mut dyn FnMut(usize)) {
     match p {
-        Pat::Bind(i) => made.add(*i),
+        Pat::Bind(i) => made(*i),
         Pat::Some(p) => binds(p, made),
         Pat::Variant(_, ps) => ps.iter().for_each(|p| binds(p, made)),
         Pat::Wild | Pat::Int(_) | Pat::Str(_) | Pat::Bool(_) | Pat::None => {}
@@ -273,7 +297,7 @@ fn jumps(n: &Node) -> bool {
 }
 
 /// Gives the nodes right inside this one, with whether it keeps their value, and the variables that it uses itself.
-fn parts<'a>(n: &'a Node, node: &mut dyn FnMut(&'a Node, bool), slot: &mut dyn FnMut(usize)) {
+pub fn parts<'a>(n: &'a Node, node: &mut dyn FnMut(&'a Node, bool), slot: &mut dyn FnMut(usize)) {
     let mut place = |p: &'a Place, node: &mut dyn FnMut(&'a Node, bool)| {
         if let Loc::Local(i) = p.root {
             slot(i);

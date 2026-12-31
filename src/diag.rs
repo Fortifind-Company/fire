@@ -108,7 +108,7 @@ pub fn habit(word: &str) -> Option<&'static str> {
         "===" | "if =" => "write `==`",
         "x: int =" => "fields have no default values; write a function that makes one: `fn new_user() -> User { ... }`",
         "[int; 2]" => "a list type has no length: write `[int]`",
-        "[0; 5]" => "write `range(0, 5).map(i => 0)`",
+        "[0; 5]" => "write `[0].repeat(5)`",
         "x.0" => "there are no tuples: list items are `xs[0]`, and a map is `for key, value in map { ... }`, in the order of its keys",
         ".none" => "write `none` without the point, and `some(x)` for a value; `x == none` asks whether it is missing",
         "fn(x)" => "every parameter needs its type: `fn name(x: int)`",

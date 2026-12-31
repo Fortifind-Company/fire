@@ -190,3 +190,118 @@ test "functions that call themselves" {
     for n in 1..20 { assert spin(P { x: 1, y: 0.0 }, n) == P { x: 1 + n * (n + 1) / 2, y: (n * (n + 1) / 2).to_float() } }
     for n in 0..40 { assert count(n) == n * (n - 1) / 2 }
 }
+
+fn pow(x: float, n: int) -> float { if n == 0 { 1.0 } else if n % 2 == 0 { pow(x * x, n / 2) } else { x * pow(x, n - 1) } }
+fn is_even(n: int) -> bool { if n == 0 { true } else { is_odd(n - 1) } }
+fn is_odd(n: int) -> bool { if n == 0 { false } else { is_even(n - 1) } }
+fn half(n: int) -> int { if n % 2 == 0 { n / 2 } else { less(n) } }
+fn less(n: int) -> int { if n > 0 { n - 1 } else { n + 1 } }
+fn walk(a: int, n: int) -> int { if n == 0 { a } else { walk(half(half(a + 7)), n - 1) - less(half(n)) } }
+fn near(n: int, left: int) -> int { if left == 0 { n } else { near(n - 1, left - 1) + 1 } }
+
+test "functions that only calculate" {
+    assert pow(2.0, 10) == 1024.0 && pow(1.5, 3) == 3.375 && pow(7.0, 0) == 1.0
+    for n in 0..50 { assert is_even(n) == (n % 2 == 0) && is_odd(n) != is_even(n) }
+    // The same without calls.
+    for n in 0..12 {
+        let mut a = 100
+        let mut sum = 0
+        for k in 0..n {
+            for i in 0..2 { a = if i == 0 { a + 7 } else { a }
+                a = if a % 2 == 0 { a / 2 } else { a - 1 } }
+            let left = n - k
+            let h = if left % 2 == 0 { left / 2 } else { left - 1 }
+            sum += if h > 0 { h - 1 } else { h + 1 }
+        }
+        assert walk(100, n) == a - sum
+    }
+    let most = 9223372036854775807
+    assert near(most, 9) == most && near(-most, 0) == -most
+}
+
+test "lists of every length" (extra: [int]) {
+    for n in 0..14 {
+        let xs = range(0, n).map(i => i * i - 9 * i) + extra
+        let mut sum = 0
+        let mut even = 0
+        let mut tripled: [int] = []
+        let mut first = -1
+        for i, x in xs {
+            sum = sum.wrap_add(x)
+            if x % 2 == 0 { even += 1 }
+            tripled.push(x.wrap_mul(3))
+            if first < 0 && x > 5 { first = i }
+        }
+        assert xs.fold(0, (s, x) => s.wrap_add(x)) == sum
+        assert xs.filter(x => x % 2 == 0).len() == even
+        assert xs.map(x => x.wrap_mul(3)) == tripled
+        assert xs.any(x => x > 5) == (first >= 0) && xs.all(x => x <= 5) == (first < 0)
+        assert xs.find(x => x > 5) == if first < 0 { none } else { some(xs[first]) }
+        assert xs.map(x => x % 100).filter(x => x > 0).fold(0, (s, x) => s + x) == xs.fold(0, (s, x) => if x % 100 > 0 { s + x % 100 } else { s })
+        assert xs.map(x => x.to_float()).fold(0.0, (s, x) => s + x) == xs.fold(0.0, (s, x) => s + x.to_float())
+        assert xs.map(x => x > 5).fold(false, (s, x) => s || x) == (first >= 0)
+    }
+}
+
+test "places in a list" {
+    let xs = [5, 3, 8, 1, 9, 2]
+    let mut up = 0
+    for i in 1..xs.len() { if xs[i] > xs[i - 1] { up += 1 } }
+    for i in 0..xs.len() - 1 { if xs[i + 1] > xs[i] { up += 10 } }
+    for i in 0..xs.len() { if xs[xs.len() - 1 - i] > 4 { up += 100 } }
+    let mut k = xs.len() - 1
+    while k >= 0 {
+        if xs[k] == 9 { up += 1000 }
+        k -= 1
+    }
+    assert up == 1322
+    // The list gets shorter or is another one while the loop goes over its places.
+    let mut ys = xs
+    let mut seen = 0
+    for i in 0..ys.len() {
+        if i < ys.len() { seen += ys[i] }
+        ys.pop()
+    }
+    assert seen == 16 && ys == []
+    ys = xs
+    let mut i = 0
+    while i < ys.len() {
+        if ys[i] == 8 { ys = [1, 1, 1, 7] }
+        seen += ys[i]
+        i += 1
+    }
+    assert seen == 16 + 5 + 3 + 1 + 7
+    let mut rest = 0
+    for n in 0..20 { rest += xs[n % xs.len()] * (n / 4) + n % 8 }
+    assert rest == 248
+}
+
+test "lists that repeat" (xs: [int]) {
+    assert [0].repeat(3) == [0, 0, 0] && [true].repeat(2) == [true, true] && [1.5, 2.0].repeat(2) == [1.5, 2.0, 1.5, 2.0]
+    assert ["a", "b"].repeat(2) == ["a", "b", "a", "b"] && ["a"].repeat(0) == []
+    assert xs.repeat(0) == [] && xs.repeat(1) == xs && xs.repeat(3) == xs + xs + xs
+    let mut rows = [[0].repeat(3)].repeat(2)
+    rows[0][1] = 5
+    assert rows == [[0, 5, 0], [0, 0, 0]]
+}
+
+test "fixed decimal numbers in loops" {
+    let mut quarter = 0.0
+    let mut sign = 1.0
+    let mut x = 0.5
+    for i in 0..1000 {
+        quarter += 1.0 * sign / (2.0 * i.to_float() + 1.0)
+        sign = 0.0 - sign
+        x = 3.5 * x * (1.0 - x)
+        assert 2.5 - x == -(x - 2.5)
+        assert 1.0 / (0.0 - 0.0 * x) > 0.0
+        assert 7.5 % (x + 4.0) == 7.5 - (x + 4.0)
+    }
+    assert (quarter * 4000.0).to_int() == 3140
+    assert sign == 1.0
+    assert x > 0.0 && x < 1.0
+    // Division by nothing is not an error for decimal numbers.
+    let mut far = 0.0
+    for i in 0..3 { far = 1.0 / far }
+    assert far > 1000000.0
+}

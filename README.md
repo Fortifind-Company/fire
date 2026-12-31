@@ -140,12 +140,12 @@ fn main() needs { Kernel } { print("On for ${Kernel.GetTickCount64() / 3600000} 
 
 | | Fire | Python | Node |
 |---|---|---|---|
-| Function calls (`fib(30)`) | 5 | 211 | 18 |
-| List updates (sieve) | 10 | 397 | 46 |
-| Lists with `map`, `filter`, `fold` | 2 | 62 | 25 |
-| Text and maps | 15 | 69 | 21 |
-| Structs | 3 | 314 | 14 |
-| Float arithmetic | 26 | 2088 | 34 |
+| Function calls (`fib(30)`) | 3 | 194 | 18 |
+| List updates (sieve) | 10 | 379 | 47 |
+| Lists with `map`, `filter`, `fold` | 2 | 61 | 27 |
+| Text and maps | 16 | 64 | 21 |
+| Structs | 3 | 280 | 14 |
+| Float arithmetic | 25 | 1946 | 36 |
 
 These are small tests that measure one thing each, so a whole program can turn out differently. With floats, the processor itself is the limit.
 
@@ -163,7 +163,7 @@ Calls into the library of C (`bench/library.fire`), in nanoseconds for each, the
 
 <br>
 
-Ints, floats, bools and structs of up to 7 of them live in registers. Lists of them keep the bare numbers next to each other. List functions like `map` become plain loops when the function is written in place or given by name, and several in a row, like `map`, `filter` and `fold`, share one loop when their functions only use numbers. A loop that uses a list only item by item looks up once where the list is. A small function that calls itself contains a few copies of itself, so fewer real calls are left. All checks stay: too large numbers, wrong indexes and too much recursion still stop the program with the same error. Maps are hash tables that work out their sorted order when a program goes over them, so repeated passes over a very large map are slower than looking things up in it.
+Ints, floats, bools and structs of up to 7 of them live in registers. Lists of them keep the bare numbers next to each other. List functions like `map` become plain loops when the function is written in place or given by name, and several in a row, like `map`, `filter` and `fold`, share one loop when their functions only use numbers. A loop that uses a list only item by item looks up once where the list is. A function that calls itself and only calculates with numbers is made twice: a fast version that contains a few copies of itself, so fewer real calls are left, and an exact one that takes over when something goes wrong and finds out what. Checks are left out only where the code before them already makes sure, like `xs[i]` after `i >= 0 && i < xs.len()`. Too large numbers, wrong indexes and too much recursion still stop the program with the same error. On Windows, very large lists grow in place instead of being copied. Maps are hash tables that work out their sorted order when a program goes over them, so repeated passes over a very large map are slower than looking things up in it.
 
 </details>
 
@@ -263,7 +263,7 @@ Your program answers one web request at a time, so `handle` never has to think a
 
 ## How it works
 
-`lexer.rs` → `parser.rs` → `check.rs` (types and services, with `exhaustive.rs` for `match`) → `jit.rs` (machine code, made in memory each time a program starts, with [Cranelift](https://cranelift.dev); `moves.rs` finds the last use of each variable, so that its value moves on instead of being copied) → `runtime.rs` (what that code calls for text, maps, services and errors), with the containers for structs and maps in `values.rs`, texts in `text.rs` and the allocator in `memory.rs`. Small functions that only use numbers become part of the code that calls them. `parallel.rs` gives every processor core the whole program for itself, so nothing is shared while they work. The built-in services and layers are declared in `prelude.fire`. JSON is in `json.rs`, bytes in `bytes.rs`, files, programs and connections in `system.rs`, the library `crypto` in `crypto.fire` and `crypto.rs`, the library `learn` in `learn.fire` and `matrix.rs`, the library `database` in `lib/database.fire` and `database.rs`, the libraries for everyday work in `lib/`, libraries in other languages in `check/library.rs` (their declarations), `dll.rs` (finding and loading), `foreign.rs` (calls there and back) and `crash.rs`, the web client and server in `web.rs`, app windows in `window.rs`, pages and apps in `ui/` (most of it is Fire), apps made by `fire build` in `files.rs`, the connection for AI apps in `mcp.rs`, and the guide by topic in `guide.rs`.
+`lexer.rs` → `parser.rs` → `check.rs` (types and services, with `exhaustive.rs` for `match`) → `jit.rs` (machine code, made in memory each time a program starts, with [Cranelift](https://cranelift.dev); `moves.rs` finds the last use of each variable, so that its value moves on instead of being copied, and `known.rs` works out which numbers an int can be, so that checks that can't fail are left out) → `runtime.rs` (what that code calls for text, maps, services and errors), with the containers for structs and maps in `values.rs`, texts in `text.rs` and the allocator in `memory.rs`. Small functions that only use numbers become part of the code that calls them. `parallel.rs` gives every processor core the whole program for itself, so nothing is shared while they work. The built-in services and layers are declared in `prelude.fire`. JSON is in `json.rs`, bytes in `bytes.rs`, files, programs and connections in `system.rs`, the library `crypto` in `crypto.fire` and `crypto.rs`, the library `learn` in `learn.fire` and `matrix.rs`, the library `database` in `lib/database.fire` and `database.rs`, the libraries for everyday work in `lib/`, libraries in other languages in `check/library.rs` (their declarations), `dll.rs` (finding and loading), `foreign.rs` (calls there and back) and `crash.rs`, the web client and server in `web.rs`, app windows in `window.rs`, pages and apps in `ui/` (most of it is Fire), apps made by `fire build` in `files.rs`, the connection for AI apps in `mcp.rs`, and the guide by topic in `guide.rs`.
 
 `cargo test` runs everything.
 

@@ -76,7 +76,7 @@ test "adds prices" { assert total([]) == 0.0 }
 ## Methods
 
 - text: `len()` `trim()` `upper()` `lower()` `contains(s)` `starts_with(s)` `ends_with(s)` `split(s)` `lines()` `replace(a, b)` `chars()` `slice(from, to)` `find(s) -> int?` `repeat(n)`
-- list: `len()` `push(x)` `pop() -> T?` `contains(x)` `reverse()` `sort()` `sort_by(x => key)` `slice(from, to)` `min() -> T?` `max() -> T?` `map(f)` `filter(f)` `fold(start, (total, x) => ...)` `any(f)` `all(f)` `find(f) -> T?`, and `join(s)` for a list of text
+- list: `len()` `push(x)` `pop() -> T?` `contains(x)` `reverse()` `repeat(n)` `sort()` `sort_by(x => key)` `slice(from, to)` `min() -> T?` `max() -> T?` `map(f)` `filter(f)` `fold(start, (total, x) => ...)` `any(f)` `all(f)` `find(f) -> T?`, and `join(s)` for a list of text
 - map: `len()` `has(key)` `get(key) -> V?` `remove(key) -> V?` `keys()` `values()`
 - numbers: `to_float()` `to_int()` `abs()` `sqrt()` `pow(2.0)` `floor()` `ceil()` `round()`. The larger of two is `[a, b].max() ?? a`.
 - maybe missing: `is_some()` `is_none()` `map(f)`
@@ -174,7 +174,7 @@ Where an optional value is wanted, write `some(x)` or `none`; a plain `x` is an 
 ## Methods, all of them
 
 - `str`: `len()` `trim()` `upper()` `lower()` `contains(s)` `starts_with(s)` `ends_with(s)` `split(s)` `lines()` `replace(from, to)` `chars() -> [str]` `slice(from, to)` `find(s) -> int?` `repeat(n)` `to_bytes()` `from_hex() -> bytes?` `from_base64() -> bytes?`
-- list: `len()` `push(x)` `pop() -> T?` `contains(x)` `reverse()` `sort()` `sort_by(x => key)` `slice(from, to)` `min() -> T?` `max() -> T?` `map(f)` `parallel_map(f)` `filter(f)` `fold(start, (total, x) => ...)` `any(f)` `all(f)` `find(f) -> T?`, `join(s)` for lists of text, `to_bytes()` for lists of `int` and `to_floats()` for lists of `float`
+- list: `len()` `push(x)` `pop() -> T?` `contains(x)` `reverse()` `repeat(n)` (`[0].repeat(5)` is five zeros) `sort()` `sort_by(x => key)` `slice(from, to)` `min() -> T?` `max() -> T?` `map(f)` `parallel_map(f)` `filter(f)` `fold(start, (total, x) => ...)` `any(f)` `all(f)` `find(f) -> T?`, `join(s)` for lists of text, `to_bytes()` for lists of `int` and `to_floats()` for lists of `float`
 - map: `len()` `has(key)` `get(key) -> V?` `remove(key) -> V?` `keys()` `values()`
 - `bytes`: `len()` `push(n)` `slice(from, to)` `find(b) -> int?` `to_str() -> str?` `hex()` `base64()` `to_list()`. `floats`: `len()` `push(x)` `slice(from, to)` `to_list()`
 - `int`: `to_float()` `abs()` `hex()` `count_ones()` `wrap_add(n)` `wrap_sub(n)` `wrap_mul(n)`. `float`: `to_int()` `sqrt()` `floor()` `round()` `abs()` (the last three give a `float`), `pow(y)` `exp()` `ln()` `sin()` `cos()` `tan()` `asin()` `acos()` `atan()` `atan2(x)` `tanh()` `ceil()`

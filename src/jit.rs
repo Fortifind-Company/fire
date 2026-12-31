@@ -15,9 +15,11 @@ use crate::ast::BinOp;
 use crate::crash::Table;
 use crate::diag::Diag;
 use crate::foreign::{self, Word};
+use crate::known::{self, Known, ANY, LENGTH};
 use crate::moves;
 use crate::runtime::{rt, Failure, Value, MAX_CALLS, MAX_FRAME};
 use crate::ir::*;
+use cranelift_codegen::entity::SecondaryMap;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::types::{F32, F64, I64, I8};
 use cranelift_codegen::ir::{
@@ -155,6 +157,11 @@ impl Tight {
         }
     }
 
+    /// How many bytes one item takes.
+    fn size(self) -> i64 {
+        if matches!(self, Tight::Bytes | Tight::Bools) { 1 } else { 8 }
+    }
+
     /// The tag of the list, and the function that adds an item when it isn't simple.
     fn list(self) -> (i64, *const u8) {
         match self {
@@ -225,7 +232,10 @@ struct Jit<'p> {
     p: &'p Program,
     layout: Layout,
     ids: HashMap<*const Func, FuncId>,
-    todo: Vec<&'p Func>,
+    /// The fast versions, for the functions that have one.
+    fast: HashMap<*const Func, Option<FuncId>>,
+    /// What is still to be compiled, and whether as the fast version.
+    todo: Vec<(&'p Func, bool)>,
 }
 
 fn new_module() -> JITModule {
@@ -236,6 +246,8 @@ fn new_module() -> JITModule {
         ("enable_verifier", check),
         ("probestack_strategy", "inline"),
         ("enable_probestack", "true"),
+        // The start of a line in the processor's cache, or the speed depends on what is before it.
+        ("log2_min_function_alignment", "6"),
     ] {
         flags.set(name, value).expect("a known setting");
     }
@@ -283,22 +295,25 @@ pub fn compile<'p>(p: &'p Program, roots: impl Iterator<Item = &'p Func>) -> Res
     let mut table = Table::default();
     // Only a crash in a library looks at the frames.
     let watched = !p.libraries.is_empty();
-    let mut jit = Jit { module, p, layout: Layout::find(), ids: HashMap::new(), todo: vec![] };
+    let mut jit = Jit { module, p, layout: Layout::find(), ids: HashMap::new(), fast: HashMap::new(), todo: vec![] };
     for f in roots {
         jit.id(f);
     }
     let mut done = Vec::new();
     let mut ctx = jit.module.make_context();
     let mut fctx = FunctionBuilderContext::new();
-    while let Some(f) = jit.todo.pop() {
-        let id = jit.id(f);
-        ctx.func.signature = jit.signature(f);
-        Gen::new(FunctionBuilder::new(&mut ctx.func, &mut fctx), &mut jit, f).function()?;
+    while let Some((f, fast)) = jit.todo.pop() {
+        let id = if fast { jit.fast_id(f).expect("it has one") } else { jit.id(f) };
+        ctx.func.signature = jit.signature(f, fast);
+        Gen::new(FunctionBuilder::new(&mut ctx.func, &mut fctx), &mut jit, f, fast).function()?;
         jit.module.define_function(id, &mut ctx).expect("the code is valid");
         if watched {
             table.note(&jit.module, id, &ctx);
         }
         jit.module.clear_context(&mut ctx);
+        if fast {
+            continue;
+        }
         // Rust calls this one, with everything in the frame.
         let mut sig = jit.module.make_signature();
         sig.params = vec![AbiParam::new(I64); 2];
@@ -389,6 +404,13 @@ fn quiet(n: &Node) -> bool {
     }
 }
 
+/// Whether evaluating this leaves every variable as it is.
+fn calm(n: &Node) -> bool {
+    let mut calm = true;
+    moves::changes(n, &mut |_, _| calm = false);
+    calm
+}
+
 /// Whether this only reads something that is already there.
 fn plain(n: &Node) -> bool {
     match &n.kind {
@@ -436,33 +458,73 @@ fn simple(f: &Func) -> Option<usize> {
 /// A function with at most this much code is put in the place of a call, and only so much in one function.
 const SMALL: usize = 40;
 const MOST_INLINE: usize = 4000;
-/// How much of itself a function that calls itself may get, in how many levels.
-const MOST_UNROLL: usize = 500;
+/// In functions with more variables, nothing is known about them, so that compiling stays fast.
+const MOST_KNOWN: usize = 400;
+/// The size of functions of which a loop over a list does several in each round.
+const SMALL_ROUND: usize = 16;
+
+/// How much code of itself and others a function may get that calls itself, in how many levels.
+const MOST_UNROLL: usize = 600;
 const LEVELS: usize = 6;
 
-/// How many levels of calls to itself are put into this function, so that fewer real calls are left.
-fn unroll(p: &Program, f: &Func) -> usize {
-    fn calls(p: &Program, f: &Func, n: &Node) -> usize {
-        let all = |ns: &[&Node]| ns.iter().map(|n| calls(p, f, n)).sum();
-        match &n.kind {
-            Kind::Binary(_, a, b) => all(&[a, b]),
-            Kind::Not(x) | Kind::Neg(x) | Kind::Field(x, _) | Kind::Let(_, x) | Kind::Assign(_, _, x) => all(&[x]),
-            Kind::If(c, a, Some(b)) => all(&[c, a, b]),
-            Kind::Struct(_, fields) => fields.iter().map(|(_, x)| calls(p, f, x)).sum(),
-            Kind::Method(_, x, args) => all(&[x]) + args.iter().map(|x| calls(p, f, x)).sum::<usize>(),
-            Kind::Block(ns, _) => ns.iter().map(|x| calls(p, f, x)).sum(),
-            Kind::CallFn(id, args) => {
-                std::ptr::eq(&*p.fns[*id], f) as usize + args.iter().map(|x| calls(p, f, x)).sum::<usize>()
+/// The functions that this node calls by name.
+fn calls(n: &Node, found: &mut Vec<usize>) {
+    if let Kind::CallFn(id, _) = n.kind {
+        found.push(id);
+    }
+    moves::parts(n, &mut |x, _| calls(x, found), &mut |_| {});
+}
+
+/// Whether this function only calculates with numbers, together with all the ones it calls, and
+/// calls itself in the end. Running it a second time gives the same, so it has a fast version that
+/// only says that something went wrong. Then the exact version finds out what.
+fn is_fast(p: &Program, f: &Func) -> bool {
+    fn plain(f: &Func, n: &Node) -> bool {
+        let number = |n: &Node| matches!(f.repr(n.ty), Repr::Int | Repr::Float | Repr::Bool);
+        let mut fine = match &n.kind {
+            Kind::Binary(_, a, b) => number(a) && number(b),
+            Kind::Not(x) | Kind::Neg(x) => number(x),
+            Kind::Method(m, ..) => matches!(
+                m,
+                Method::IntToFloat | Method::IntWrapAdd | Method::IntWrapSub | Method::IntWrapMul | Method::IntCountOnes
+                    | Method::FloatSqrt | Method::FloatAbs | Method::FloatMath(_) | Method::FloatPow | Method::FloatAtan2
+            ),
+            _ => true,
+        };
+        moves::parts(n, &mut |x, _| fine = fine && plain(f, x), &mut |_| {});
+        fine
+    }
+    let mut seen: Vec<usize> = vec![];
+    let mut todo = vec![];
+    if !f.captured.is_empty() || simple(f).is_none() || !plain(f, &f.body) {
+        return false;
+    }
+    calls(&f.body, &mut todo);
+    let mut again = false;
+    while let Some(id) = todo.pop() {
+        let g = &*p.fns[id];
+        again |= std::ptr::eq(g, f);
+        if !std::ptr::eq(g, f) && !seen.contains(&id) {
+            if seen.len() > 20 || simple(g).is_none() || !plain(g, &g.body) {
+                return false;
             }
-            _ => 0,
+            seen.push(id);
+            calls(&g.body, &mut todo);
         }
     }
-    let Some(size) = simple(f).filter(|s| *s <= SMALL) else { return 0 };
-    let calls = calls(p, f, &f.body);
-    let (mut copies, mut total, mut levels) = (1, 0, 0);
-    while calls > 0 && levels < LEVELS {
-        copies *= calls;
-        total += copies * size;
+    again
+}
+
+/// In how many levels the code of functions takes the place of calls in the fast version of this
+/// one, so that fewer real calls are left.
+fn unroll(p: &Program, f: &Func) -> usize {
+    let mut level = vec![f];
+    let (mut total, mut levels) = (0, 0);
+    while levels < LEVELS && !level.is_empty() {
+        let mut next = vec![];
+        level.iter().for_each(|f| calls(&f.body, &mut next));
+        level = next.into_iter().map(|id| &*p.fns[id]).collect();
+        total += level.iter().map(|f| simple(f).unwrap_or(MOST_UNROLL)).sum::<usize>();
         if total > MOST_UNROLL {
             break;
         }
@@ -473,9 +535,10 @@ fn unroll(p: &Program, f: &Func) -> usize {
 
 impl<'p> Jit<'p> {
     /// Scalars are passed in registers and the rest in the frame, which starts with the parameters.
-    fn signature(&self, f: &Func) -> Signature {
+    /// The fast version only gets how many calls are active, and numbers.
+    fn signature(&self, f: &Func, fast: bool) -> Signature {
         let mut sig = Signature::new(CallConv::Tail);
-        sig.params = vec![AbiParam::new(I64); 3];
+        sig.params = vec![AbiParam::new(I64); if fast { 1 } else { 3 }];
         sig.params.extend(filled(f).flat_map(|(_, r)| registers(r)).map(AbiParam::new));
         sig.returns = vec![AbiParam::new(I8)];
         sig.returns.extend(registers(f.repr(f.ret)).map(AbiParam::new));
@@ -486,14 +549,38 @@ impl<'p> Jit<'p> {
         if let Some(id) = self.ids.get(&(f as *const Func)) {
             return *id;
         }
-        let sig = self.signature(f);
+        let sig = self.signature(f, false);
         let id = self.module.declare_anonymous_function(&sig).expect("a valid signature");
         self.ids.insert(f, id);
-        self.todo.push(f);
+        self.todo.push((f, false));
         id
     }
 
-    fn entry(&mut self, mut b: FunctionBuilder, f: &Func, id: FuncId) {
+    /// The fast version of a function, if it has one.
+    fn fast_id(&mut self, f: &'p Func) -> Option<FuncId> {
+        if let Some(id) = self.fast.get(&(f as *const Func)) {
+            return *id;
+        }
+        if is_fast(self.p, f) {
+            return Some(self.make_fast(f));
+        }
+        self.fast.insert(f, None);
+        None
+    }
+
+    /// The same for a function that is called by a fast version. It only calculates too.
+    fn make_fast(&mut self, f: &'p Func) -> FuncId {
+        if let Some(Some(id)) = self.fast.get(&(f as *const Func)) {
+            return *id;
+        }
+        let sig = self.signature(f, true);
+        let id = self.module.declare_anonymous_function(&sig).expect("a valid signature");
+        self.todo.push((f, true));
+        self.fast.insert(f, Some(id));
+        id
+    }
+
+    fn entry(&mut self, mut b: FunctionBuilder, f: &'p Func, id: FuncId) {
         let start = b.create_block();
         b.append_block_params_for_function_params(start);
         b.switch_to_block(start);
@@ -511,9 +598,30 @@ impl<'p> Jit<'p> {
                 args.push(load_scalar(&mut b, r, base, offset));
             }
         }
+        let end = self.fast_id(f).map(|fast| {
+            let fast = self.module.declare_func_in_func(fast, b.func);
+            let call = b.ins().call(fast, &args[2..]);
+            let results = b.inst_results(call).to_vec();
+            let (exact, end) = (b.create_block(), b.create_block());
+            for v in &results {
+                let t = b.func.dfg.value_type(*v);
+                b.append_block_param(end, t);
+            }
+            let values: Vec<BlockArg> = results.iter().map(|v| BlockArg::Value(*v)).collect();
+            b.set_cold_block(exact);
+            b.ins().brif(results[0], exact, &[], end, &values);
+            b.switch_to_block(exact);
+            end
+        });
         let callee = self.module.declare_func_in_func(id, b.func);
         let call = b.ins().call(callee, &args);
-        let results = b.inst_results(call).to_vec();
+        let mut results = b.inst_results(call).to_vec();
+        if let Some(end) = end {
+            let values: Vec<BlockArg> = results.iter().map(|v| BlockArg::Value(*v)).collect();
+            b.ins().jump(end, &values);
+            b.switch_to_block(end);
+            results = b.block_params(end).to_vec();
+        }
         let at = if f.in_memory { f.slots.len() } else { 0 };
         let at = (at as i64 * SIZE) as i32;
         match f.repr(f.ret) {
@@ -577,6 +685,16 @@ fn variables(s: &Slot) -> &[Variable] {
     }
 }
 
+/// What only the fast version of a function has. It has no frame and no `vm`.
+struct Fast {
+    /// In how many levels the code of functions takes the place of calls.
+    levels: usize,
+    /// A call of the function itself at its end jumps here, after setting these.
+    head: ir::Block,
+    depth: Variable,
+    params: Vec<Variable>,
+}
+
 struct Gen<'a, 'p> {
     b: FunctionBuilder<'a>,
     jit: &'a mut Jit<'p>,
@@ -594,14 +712,19 @@ struct Gen<'a, 'p> {
     /// Functions whose code is being put in the place of a call, and how much of that there is.
     inline: Vec<*const Func>,
     inline_size: usize,
-    /// How many levels of calls to this function itself that can be.
-    unroll: usize,
+    /// Set for the fast version of a function.
+    fast: Option<Fast>,
+    /// Whether this is the exact version of a function with a fast one, which has failed.
+    exact: bool,
     tmp: usize,
     max_tmp: usize,
     loops: Vec<Loop>,
     held: Vec<Held>,
     /// Of these, the ones that nothing else shares while the loop runs.
     owned: Vec<usize>,
+    /// What is known here about the ints in variables, and about values.
+    known: Vec<Known>,
+    facts: SecondaryMap<V, Known>,
     /// Where to go when something fails, for each `provide` around this code.
     fails: Vec<ir::Block>,
     /// Blocks that leave a `provide` and go on to the second block.
@@ -611,21 +734,33 @@ struct Gen<'a, 'p> {
 }
 
 impl<'a, 'p> Gen<'a, 'p> {
-    fn new(mut b: FunctionBuilder<'a>, jit: &'a mut Jit<'p>, f: &'p Func) -> Self {
+    fn new(mut b: FunctionBuilder<'a>, jit: &'a mut Jit<'p>, f: &'p Func, fast: bool) -> Self {
         let start = b.create_block();
         b.append_block_params_for_function_params(start);
         b.switch_to_block(start);
         let params = b.block_params(start).to_vec();
         let slots: Vec<Slot> =
             f.slots.iter().map(|t| if f.in_memory { Slot::Memory } else { slot(&mut b, f.repr(*t)) }).collect();
-        let mut regs = params[3..].iter();
-        for (i, _) in filled(f) {
-            for var in variables(&slots[i]) {
-                b.def_var(*var, *regs.next().expect("one for each register"));
-            }
+        let (first, regs) = params.split_at(if fast { 1 } else { 3 });
+        let vars: Vec<Variable> = filled(f).flat_map(|(i, _)| variables(&slots[i])).copied().collect();
+        for (var, x) in vars.iter().zip(regs) {
+            b.def_var(*var, *x);
         }
         let (fail, done) = (b.create_block(), b.create_block());
         b.set_cold_block(fail);
+        let exact = !fast && jit.fast_id(f).is_some();
+        let (mut vm, mut base, mut depth) = (first[0], first[0], first[0]);
+        let fast = fast.then(|| {
+            let (head, var) = (b.create_block(), b.declare_var(I64));
+            b.def_var(var, depth);
+            b.ins().jump(head, &[]);
+            b.switch_to_block(head);
+            depth = b.use_var(var);
+            Fast { levels: unroll(jit.p, f), head, depth: var, params: vars }
+        });
+        if fast.is_none() {
+            (vm, base, depth) = (first[0], first[1], first[2]);
+        }
         let (p, layout) = (jit.p, jit.layout);
         Gen {
             b,
@@ -633,20 +768,24 @@ impl<'a, 'p> Gen<'a, 'p> {
             p,
             f,
             layout,
-            vm: params[0],
-            base: params[1],
-            depth: params[2],
+            vm,
+            base,
+            depth,
             moves: moves::last_reads(f),
-            frame: slots.len(),
+            // Variables in registers need no room.
+            frame: if slots.iter().any(|s| matches!(s, Slot::Memory)) { slots.len() } else { 0 },
             inline: vec![f],
             inline_size: 0,
-            unroll: unroll(p, f),
+            fast,
+            exact,
             slots,
             tmp: 0,
             max_tmp: 0,
             loops: vec![],
             held: vec![],
             owned: vec![],
+            known: vec![ANY; if f.slots.len() <= MOST_KNOWN { f.slots.len() } else { 0 }],
+            facts: SecondaryMap::with_default(ANY),
             fails: vec![fail],
             leaves: vec![],
             done,
@@ -661,8 +800,17 @@ impl<'a, 'p> Gen<'a, 'p> {
             Repr::Boxed => vec![self.b.append_block_param(self.done, I64), self.b.append_block_param(self.done, I64)],
             r => registers(r).map(|t| self.b.append_block_param(self.done, t)).collect(),
         };
-        let v = self.eval(&f.body);
-        self.leave(v);
+        if let Some(fast) = &self.fast {
+            // Close to the limit, the exact version counts. The code of functions in place of calls
+            // goes some levels deeper, and `call_fast` one more.
+            let most = MAX_CALLS as i64 - fast.levels as i64 - 1;
+            let deep = self.b.ins().icmp_imm_u(IntCC::UnsignedGreaterThan, self.depth, most);
+            self.give_up_if(deep);
+            self.last(&f.body);
+        } else {
+            let v = self.eval(&f.body);
+            self.leave(v);
+        }
 
         for (from, to) in std::mem::take(&mut self.leaves) {
             self.b.switch_to_block(from);
@@ -684,9 +832,11 @@ impl<'a, 'p> Gen<'a, 'p> {
         }
 
         self.b.switch_to_block(self.fails[0]);
-        let frame = f.slots.len() + self.max_tmp;
-        let n = self.int(frame as i64);
-        self.rt(rt::clear as *const u8, &[self.base, n], None);
+        let frame = self.frame + self.max_tmp;
+        if self.fast.is_none() {
+            let n = self.int(frame as i64);
+            self.rt(rt::clear as *const u8, &[self.base, n], None);
+        }
         let mut out = vec![self.b.ins().iconst(I8, 1)];
         out.extend(self.in_pieces(Val::Never, ret));
         self.b.ins().return_(&out);
@@ -777,11 +927,21 @@ impl<'a, 'p> Gen<'a, 'p> {
     }
 
     fn fail_if(&mut self, c: V, n: &Node, why: Failure, a: Option<V>, b: Option<V>) {
+        if self.fast.is_some() {
+            return self.give_up_if(c);
+        }
         let (bad, ok) = (self.b.create_block(), self.b.create_block());
         self.b.set_cold_block(bad);
         self.branch(c, bad, ok);
         self.b.switch_to_block(bad);
         self.fail(n, why, a, b);
+        self.b.switch_to_block(ok);
+    }
+
+    /// Goes to the exact version when this is so. Only for the fast version.
+    fn give_up_if(&mut self, c: V) {
+        let ok = self.b.create_block();
+        self.branch(c, self.fails[0], ok);
         self.b.switch_to_block(ok);
     }
 
@@ -1028,6 +1188,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             Loc::Local(i) => match self.slots[i] {
                 Slot::Var(var, r) => {
                     let x = self.b.use_var(var);
+                    self.facts[x] = self.known_of(i);
                     Self::of_scalar(r, x)
                 }
                 Slot::Flat(vars, f) => {
@@ -1045,6 +1206,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             Slot::Var(var, r) => {
                 let x = self.scalar(v, r);
                 self.b.def_var(var, x);
+                self.learn(i, x);
             }
             Slot::Flat(vars, f) => {
                 let parts = self.in_pieces(v, Repr::Flat(f));
@@ -1057,12 +1219,143 @@ impl<'a, 'p> Gen<'a, 'p> {
                 let offset = (i as i64 * SIZE) as i32;
                 self.drop_at(self.base, offset);
                 self.put(self.base, offset, pair);
+                self.changed(i);
             }
             Slot::Nothing => self.free(v),
         }
     }
 
+    // ---- what is known about ints ----
+
+    fn known_of(&self, slot: usize) -> Known {
+        self.known.get(slot).copied().unwrap_or(ANY)
+    }
+
+    /// This variable has a new value.
+    fn learn(&mut self, slot: usize, v: V) {
+        let known = self.facts[v];
+        self.changed(slot);
+        if let Some(k) = self.known.get_mut(slot) {
+            *k = known;
+        }
+    }
+
+    /// Nothing is known anymore about this variable, or about the length of the list in it.
+    fn changed(&mut self, slot: usize) {
+        for k in &mut self.known {
+            k.len_of = k.len_of.filter(|list| *list as usize != slot);
+            k.inside = k.inside.filter(|(list, _)| *list as usize != slot);
+        }
+        if let Some(k) = self.known.get_mut(slot) {
+            *k = ANY;
+        }
+    }
+
+    /// Something in here may have run or not.
+    fn unsure(&mut self, n: &Node) {
+        let mut slots = vec![];
+        moves::changes(n, &mut |i, _| slots.push(i));
+        slots.into_iter().for_each(|i| self.changed(i));
+    }
+
+    /// Before a loop: these parts run any number of times. A variable that only grows stays at
+    /// least what it was. Returns what is known in every round, and after the loop.
+    fn every_round(&mut self, parts: &[&'p Node]) -> Vec<Known> {
+        let mut all = vec![];
+        parts.iter().for_each(|n| moves::changes(n, &mut |i, how| all.push((i, how))));
+        // First forget everything that changes, because a step can depend on it too.
+        let before = self.known.clone();
+        all.iter().for_each(|(slot, _)| self.changed(*slot));
+        let mut stays: Vec<(usize, bool, bool)> = vec![];
+        for (slot, how) in &all {
+            let (up, down) = match how {
+                Some((op @ (BinOp::Add | BinOp::Sub), x)) => {
+                    let by = self.about(x);
+                    let (up, down) = (by.low >= 0, by.high <= 0);
+                    if *op == BinOp::Add { (up, down) } else { (down, up) }
+                }
+                _ => (false, false),
+            };
+            match stays.iter_mut().find(|s| s.0 == *slot) {
+                Some(s) => (s.1, s.2) = (s.1 && up, s.2 && down),
+                None => stays.push((*slot, up, down)),
+            }
+        }
+        for (slot, up, down) in stays {
+            if let (Some(k), Some(before)) = (self.known.get_mut(slot), before.get(slot)) {
+                k.low = if up { before.low } else { k.low };
+                k.high = if down { before.high } else { k.high };
+            }
+        }
+        self.known.clone()
+    }
+
+    /// What is known about a node without evaluating it.
+    fn about(&self, n: &Node) -> Known {
+        match &n.kind {
+            Kind::Int(i) => Known::between(*i, *i),
+            Kind::Load(Loc::Local(i)) => self.known_of(*i),
+            Kind::Neg(x) => match x.kind {
+                Kind::Int(i) if i > i64::MIN => Known::between(-i, -i),
+                _ => ANY,
+            },
+            Kind::Method(Method::ListLen, x, _) => self.length_of(x),
+            Kind::Binary(op, a, b) => Known::result(*op, self.about(a), self.about(b)).0,
+            _ => ANY,
+        }
+    }
+
+    fn length_of(&self, list: &Node) -> Known {
+        match list.kind {
+            Kind::Load(Loc::Local(i)) if !self.known.is_empty() => Known { len_of: Some(i as u32), ..LENGTH },
+            _ => LENGTH,
+        }
+    }
+
+    /// Goes on with what is known when this condition was true, or when it was false.
+    fn assume(&mut self, c: &'p Node, truth: bool) {
+        if calm(c) {
+            self.narrow(c, truth);
+        }
+    }
+
+    fn narrow(&mut self, c: &'p Node, truth: bool) {
+        match &c.kind {
+            Kind::Not(x) => self.narrow(x, !truth),
+            Kind::Binary(op @ (BinOp::And | BinOp::Or), l, r) if truth == (*op == BinOp::And) => {
+                self.narrow(l, truth);
+                self.narrow(r, truth);
+            }
+            Kind::Binary(op, l, r) if op.is_comparison() && self.f.repr(l.ty) == Repr::Int && self.f.repr(r.ty) == Repr::Int => {
+                let op = if truth { *op } else { known::opposite(*op) };
+                let (a, b) = (self.about(l), self.about(r));
+                for (n, k) in [(l, a.when(op, b)), (r, b.when(known::turned(op), a))] {
+                    if let Kind::Load(Loc::Local(i)) = n.kind {
+                        if let Some(old) = self.known.get_mut(i) {
+                            *old = k;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// In a build for tests, what is known has to be right.
+    fn sure(&mut self, wrong: V) {
+        if cfg!(debug_assertions) {
+            self.b.ins().trapnz(wrong, TrapCode::unwrap_user(2));
+        }
+    }
+
     // ---- control flow ----
+
+    /// Two branches come together: only what is known in both still is.
+    fn meet(&mut self, other: Option<Vec<Known>>) {
+        for (k, other) in self.known.iter_mut().zip(other.unwrap_or_default()) {
+            *k = k.or(other);
+        }
+    }
 
     /// Ends one of the branches that come together in `join`. `tmp` is what it was before them.
     fn end_branch(&mut self, v: Val, r: Repr, join: ir::Block, tmp: usize) {
@@ -1115,7 +1408,11 @@ impl<'a, 'p> Gen<'a, 'p> {
                     self.cond(l, yes, more);
                 }
                 self.b.switch_to_block(more);
+                let before = self.known.clone();
+                self.assume(l, *op == BinOp::And);
                 self.cond(r, yes, no);
+                self.known = before;
+                self.unsure(r);
             }
             Kind::Not(x) => self.cond(x, no, yes),
             _ => {
@@ -1205,6 +1502,8 @@ impl<'a, 'p> Gen<'a, 'p> {
         }
         let first = self.tmp;
         let mut regs = vec![];
+        // Whether some of the arguments go into the frame.
+        let room = callee.slots[..args.len()].iter().any(|t| callee.repr(*t) == Repr::Boxed);
         for (i, x) in args.iter().enumerate() {
             let v = self.eval(x);
             match callee.repr(callee.slots[i]) {
@@ -1214,24 +1513,73 @@ impl<'a, 'p> Gen<'a, 'p> {
                 Repr::Unit => self.free(v),
                 r => regs.extend(self.in_pieces(v, r)),
             }
-            self.set_tmp(first + i + 1);
+            if room {
+                self.set_tmp(first + i + 1);
+            }
+        }
+        if self.fast.is_some() {
+            return self.call_fast(callee, &regs);
         }
         self.check_depth(n, first);
         self.enter(n, callee, first, &regs)
     }
 
+    /// Calls a fast version from another one. When the function starts with a test that can end it
+    /// without calls, that happens here, because it takes less time than a call.
+    fn call_fast(&mut self, callee: &'p Func, regs: &[V]) -> Val {
+        let ret = callee.repr(callee.ret);
+        let ends = |n: &Node| {
+            let mut found = vec![];
+            calls(n, &mut found);
+            found.is_empty()
+        };
+        let mut body = &callee.body;
+        while let Kind::Block(xs, true) = &body.kind {
+            let [x] = xs.as_slice() else { break };
+            body = x;
+        }
+        let test = match &body.kind {
+            Kind::If(c, yes, Some(_)) if ends(c) && ends(yes) => Some((&**c, &**yes, true)),
+            Kind::If(c, _, Some(no)) if ends(c) && ends(no) => Some((&**c, &**no, false)),
+            _ => None,
+        };
+        let end = test.map(|(c, short, truth)| {
+            let (here, there, end) = (self.b.create_block(), self.b.create_block(), self.join_block(ret));
+            let outer = self.go_into(callee, regs);
+            if truth { self.cond(c, here, there) } else { self.cond(c, there, here) }
+            self.b.switch_to_block(here);
+            self.assume(c, truth);
+            let v = self.eval(short);
+            let parts = self.in_pieces(v, ret);
+            self.jump(end, &parts);
+            self.come_back(outer);
+            self.b.switch_to_block(there);
+            end
+        });
+        let depth = self.b.ins().iadd_imm_s(self.depth, self.inline.len() as i64);
+        let id = self.jit.make_fast(callee);
+        let f = self.jit.module.declare_func_in_func(id, self.b.func);
+        let call = self.b.ins().call(f, &[&[depth], regs].concat());
+        let results = self.b.inst_results(call).to_vec();
+        self.give_up_if(results[0]);
+        match end {
+            Some(end) => {
+                self.jump(end, &results[1..]);
+                self.joined(ret, end)
+            }
+            None => Self::of_pieces(ret, &results[1..]),
+        }
+    }
+
     /// How much code this function is, if it can be used in place of a call here.
     fn size_here(&self, callee: &Func) -> Option<usize> {
-        let same = self.inline.iter().filter(|f| std::ptr::eq(**f, callee)).count();
-        let fits = if std::ptr::eq(self.inline[0], callee) {
-            same <= self.unroll
-        } else {
-            same == 0 && self.inline.len() <= 4
-        };
-        if !fits {
+        if let Some(fast) = &self.fast {
+            return simple(callee).filter(|_| self.inline.len() <= fast.levels);
+        }
+        if self.inline.len() > 4 || self.inline.contains(&(callee as *const Func)) {
             return None;
         }
-        simple(callee).filter(|s| *s <= SMALL && self.inline_size + s <= MOST_INLINE)
+        simple(callee).filter(|s| *s <= SMALL && self.inline_size + s <= MOST_INLINE && !is_fast(self.p, callee))
     }
 
     /// Whether the code of this function should be used in place of a call here.
@@ -1243,36 +1591,115 @@ impl<'a, 'p> Gen<'a, 'p> {
 
     /// The code of a simple function in the place of a call, with the registers it starts with.
     fn call_inline(&mut self, n: &'p Node, callee: &'p Func, regs: &[V]) -> Val {
-        let slots: Vec<Slot> = callee.slots.iter().map(|t| slot(&mut self.b, callee.repr(*t))).collect();
-        for (var, x) in filled(callee).flat_map(|(i, _)| variables(&slots[i])).zip(regs) {
-            self.b.def_var(*var, *x);
+        let outer = self.go_into(callee, regs);
+        let fast = self.fast.is_some();
+        let bad = self.b.create_block();
+        if !fast {
+            self.fails.push(bad);
         }
-        let (bad, ok) = (self.b.create_block(), self.b.create_block());
-        self.b.set_cold_block(bad);
-        let (outer, outer_slots) = (self.f, std::mem::replace(&mut self.slots, slots));
-        self.f = callee;
-        self.fails.push(bad);
-        self.inline.push(callee);
         let v = self.eval(&callee.body);
         let ret = callee.repr(callee.ret);
         let parts = self.in_pieces(v, ret);
-        self.inline.pop();
-        self.fails.pop();
-        self.slots = outer_slots;
-        self.f = outer;
-        self.jump(ok, &[]);
-
-        // The trace is the same as after a real call.
-        self.b.switch_to_block(bad);
-        let args = [self.vm, self.pin(n), self.pin(callee)];
-        self.rt(rt::trace as *const u8, &args, None);
-        self.jump(self.fail_block(), &[]);
-        self.b.switch_to_block(ok);
+        self.come_back(outer);
+        if !fast {
+            self.fails.pop();
+            // The trace is the same as after a real call.
+            let ok = self.b.create_block();
+            self.jump(ok, &[]);
+            self.b.set_cold_block(bad);
+            self.b.switch_to_block(bad);
+            let args = [self.vm, self.pin(n), self.pin(callee)];
+            self.rt(rt::trace as *const u8, &args, None);
+            self.jump(self.fail_block(), &[]);
+            self.b.switch_to_block(ok);
+        }
         Self::of_pieces(ret, &parts)
+    }
+
+    /// Starts with the code of a function in place of a call. Returns what `come_back` needs.
+    fn go_into(&mut self, callee: &'p Func, regs: &[V]) -> (&'p Func, Vec<Slot>, Vec<Known>) {
+        let slots: Vec<Slot> = callee.slots.iter().map(|t| slot(&mut self.b, callee.repr(*t))).collect();
+        let mut known = vec![ANY; if self.known.is_empty() { 0 } else { callee.slots.len() }];
+        let mut rest = regs.iter();
+        for (i, r) in filled(callee) {
+            for var in variables(&slots[i]) {
+                let x = *rest.next().expect("one for each register");
+                self.b.def_var(*var, x);
+                if let (Repr::Int, Some(k)) = (r, known.get_mut(i)) {
+                    *k = self.facts[x];
+                }
+            }
+        }
+        self.inline.push(callee);
+        let outer = std::mem::replace(&mut self.f, callee);
+        (outer, std::mem::replace(&mut self.slots, slots), std::mem::replace(&mut self.known, known))
+    }
+
+    fn come_back(&mut self, outer: (&'p Func, Vec<Slot>, Vec<Known>)) {
+        self.inline.pop();
+        (self.f, self.slots, self.known) = outer;
+    }
+
+    /// The value of this node is what the fast version of a function returns. A call of the function
+    /// itself starts over instead.
+    fn last(&mut self, n: &'p Node) {
+        match &n.kind {
+            Kind::If(c, t, Some(e)) => {
+                let (yes, no) = (self.b.create_block(), self.b.create_block());
+                self.cond(c, yes, no);
+                let before = self.known.clone();
+                for (block, x, truth) in [(yes, t, true), (no, e, false)] {
+                    self.b.switch_to_block(block);
+                    self.known.clone_from(&before);
+                    self.assume(c, truth);
+                    self.last(x);
+                }
+            }
+            Kind::Block(xs, true) => {
+                let (x, before) = xs.split_last().expect("it has a value");
+                for x in before {
+                    let v = self.eval(x);
+                    self.free(v);
+                }
+                self.last(x);
+            }
+            Kind::CallFn(id, args) => {
+                let callee: &'p Func = &self.p.fns[*id];
+                let itself = std::ptr::eq(self.inline[0], callee);
+                if !itself && !self.fits_here(callee) {
+                    let v = self.eval(n);
+                    return self.leave(v);
+                }
+                let mut regs = Vec::with_capacity(args.len());
+                for (i, x) in args.iter().enumerate() {
+                    let v = self.eval(x);
+                    regs.extend(self.in_pieces(v, callee.repr(callee.slots[i])));
+                }
+                if !itself {
+                    let outer = self.go_into(callee, &regs);
+                    self.last(&callee.body);
+                    return self.come_back(outer);
+                }
+                // It counts as a call, so that it ends when a real one would.
+                let depth = self.b.ins().iadd_imm_s(self.depth, self.inline.len() as i64);
+                let fast = self.fast.as_ref().expect("only for the fast version");
+                self.b.def_var(fast.depth, depth);
+                for (var, x) in fast.params.iter().zip(regs) {
+                    self.b.def_var(*var, x);
+                }
+                self.b.ins().jump(fast.head, &[]);
+            }
+            _ => {
+                let v = self.eval(n);
+                self.leave(v);
+            }
+        }
     }
 
     /// Fails when there are too many calls, or no room for a frame after `first` temporaries.
     fn check_depth(&mut self, n: &Node, first: usize) {
+        // A frame in the same place has room.
+        let moves = self.offset(first) != 0;
         let base = self.temp_address(first);
         // Functions whose code is in place of a call count too.
         let most = MAX_CALLS as i64 - (self.inline.len() as i64 - 1);
@@ -1280,11 +1707,13 @@ impl<'a, 'p> Gen<'a, 'p> {
         // Two jumps to one place take less time than working out one answer from both.
         let (bad, more, ok) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
         self.b.set_cold_block(bad);
-        self.branch(deep, bad, more);
-        self.b.switch_to_block(more);
-        let limit = self.load(self.vm, VM_LIMIT);
-        let full = self.b.ins().icmp(IntCC::UnsignedGreaterThan, base, limit);
-        self.branch(full, bad, ok);
+        self.branch(deep, bad, if moves { more } else { ok });
+        if moves {
+            self.b.switch_to_block(more);
+            let limit = self.load(self.vm, VM_LIMIT);
+            let full = self.b.ins().icmp(IntCC::UnsignedGreaterThan, base, limit);
+            self.branch(full, bad, ok);
+        }
         self.b.switch_to_block(bad);
         self.fail(n, Failure::TooDeep, None, None);
         self.b.switch_to_block(ok);
@@ -1294,6 +1723,21 @@ impl<'a, 'p> Gen<'a, 'p> {
     fn enter(&mut self, n: &Node, callee: &'p Func, first: usize, scalars: &[V]) -> Val {
         self.max_tmp = self.max_tmp.max(first + 1);
         let depth = self.b.ins().iadd_imm_s(self.depth, self.inline.len() as i64);
+        let ret = callee.repr(callee.ret);
+        // The fast version first, and after a failure the exact one.
+        let end = if let (Some(id), false) = (self.jit.fast_id(callee), self.exact) {
+            let f = self.jit.module.declare_func_in_func(id, self.b.func);
+            let call = self.b.ins().call(f, &[&[depth], scalars].concat());
+            let results = self.b.inst_results(call).to_vec();
+            let (exact, end) = (self.b.create_block(), self.join_block(ret));
+            self.b.set_cold_block(exact);
+            let values: Vec<BlockArg> = results[1..].iter().map(|v| BlockArg::Value(*v)).collect();
+            self.b.ins().brif(results[0], exact, &[], end, &values);
+            self.b.switch_to_block(exact);
+            Some(end)
+        } else {
+            None
+        };
         let mut regs = vec![self.vm, self.temp_address(first), depth];
         regs.extend(scalars);
         let id = self.jit.id(callee);
@@ -1309,7 +1753,11 @@ impl<'a, 'p> Gen<'a, 'p> {
         self.jump(self.fail_block(), &[]);
         self.b.switch_to_block(ok);
         self.tmp = first;
-        match callee.repr(callee.ret) {
+        if let Some(end) = end {
+            self.jump(end, &results[1..]);
+            return self.joined(ret, end);
+        }
+        match ret {
             Repr::Unit => Val::Tag(UNIT),
             Repr::Boxed => {
                 self.set_tmp(first + 1);
@@ -1535,6 +1983,7 @@ impl<'a, 'p> Gen<'a, 'p> {
 
     fn arith(&mut self, op: BinOp, n: &Node, r: Repr, a: V, b: V, by: Option<i64>) -> V {
         if r == Repr::Float {
+            let a = self.in_register(a, b);
             return match op {
                 BinOp::Add => self.b.ins().fadd(a, b),
                 BinOp::Sub => self.b.ins().fsub(a, b),
@@ -1543,8 +1992,33 @@ impl<'a, 'p> Gen<'a, 'p> {
                 _ => self.rt(rt::fmod as *const u8, &[a, b], Some(F64)).expect("returns a float"),
             };
         }
+        let (x, y) = (self.facts[a], self.facts[b]);
+        let (known, fits) = Known::result(op, x, y);
+        let v = self.int_arith(op, n, (a, x), (b, y), by, fits);
+        self.facts[v] = known;
+        v
+    }
+
+    /// The processor can read a fixed number on the right from memory, but on the left it needs a
+    /// register. As a constant it would be made again in every round of a loop, and like this once.
+    fn in_register(&mut self, a: V, b: V) -> V {
+        let dfg = &self.b.func.dfg;
+        let fixed = |v: V| match dfg.value_def(v).inst().map(|i| dfg.insts[i]) {
+            Some(ir::InstructionData::UnaryIeee64 { imm, .. }) => Some(imm.bits() as i64),
+            _ => None,
+        };
+        match (fixed(a), fixed(b)) {
+            (Some(bits), None) if bits != 0 => {
+                let v = self.int(bits);
+                self.b.ins().bitcast(F64, ir::MemFlagsData::new(), v)
+            }
+            _ => a,
+        }
+    }
+
+    fn int_arith(&mut self, op: BinOp, n: &Node, (a, x): (V, Known), (b, y): (V, Known), by: Option<i64>, fits: bool) -> V {
         if op.is_bits() {
-            if matches!(op, BinOp::Shl | BinOp::Shr | BinOp::ShrZero) && !by.is_some_and(|by| (0..64).contains(&by)) {
+            if matches!(op, BinOp::Shl | BinOp::Shr | BinOp::ShrZero) && (y.low < 0 || y.high > 63) {
                 let c = self.b.ins().icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, b, 64);
                 self.fail_if(c, n, Failure::Shift, Some(b), None);
             }
@@ -1557,19 +2031,34 @@ impl<'a, 'p> Gen<'a, 'p> {
                 _ => self.b.ins().ushr(a, b),
             };
         }
+        if fits && !cfg!(debug_assertions) {
+            match op {
+                BinOp::Add => return self.b.ins().iadd(a, b),
+                BinOp::Sub => return self.b.ins().isub(a, b),
+                BinOp::Mul => return self.b.ins().imul(a, b),
+                _ => {}
+            }
+        }
         let (v, too_large) = match op {
             BinOp::Add => self.b.ins().sadd_overflow(a, b),
             BinOp::Sub => self.b.ins().ssub_overflow(a, b),
             BinOp::Mul => self.b.ins().smul_overflow(a, b),
             _ => {
-                if by.is_none_or(|by| by == 0) {
+                if y.has(0) && by.is_none_or(|by| by == 0) {
                     let c = self.b.ins().icmp_imm_s(IntCC::Equal, b, 0);
                     self.fail_if(c, n, Failure::DivideByZero, None, None);
+                }
+                // Bits are faster, and the same when nothing is negative.
+                if let Some(by) = by.filter(|by| x.low >= 0 && *by > 0 && by.count_ones() == 1) {
+                    return match op {
+                        BinOp::Rem => self.b.ins().band_imm_s(a, by - 1),
+                        _ => self.b.ins().ushr_imm_u(a, by.trailing_zeros() as i64),
+                    };
                 }
                 if op == BinOp::Rem {
                     return self.b.ins().srem(a, b);
                 }
-                if by.is_none_or(|by| by == -1) {
+                if x.has(i64::MIN) && y.has(-1) && by.is_none_or(|by| by == -1) {
                     let x = self.b.ins().icmp_imm_s(IntCC::Equal, a, i64::MIN);
                     let y = self.b.ins().icmp_imm_s(IntCC::Equal, b, -1);
                     let c = self.b.ins().band(x, y);
@@ -1578,7 +2067,11 @@ impl<'a, 'p> Gen<'a, 'p> {
                 return self.b.ins().sdiv(a, b);
             }
         };
-        self.fail_if(too_large, n, Failure::Overflow, None, None);
+        if fits {
+            self.sure(too_large);
+        } else {
+            self.fail_if(too_large, n, Failure::Overflow, None, None);
+        }
         v
     }
 
@@ -1615,6 +2108,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 self.b.switch_to_block(no);
                 self.free(v);
                 let x = self.eval(r);
+                self.unsure(r);
                 self.end_branch(x, r_out, join, tmp);
                 return self.joined(r_out, join);
             }
@@ -1658,6 +2152,7 @@ impl<'a, 'p> Gen<'a, 'p> {
         self.b.switch_to_block(no);
         self.free(whole);
         let x = self.eval(other);
+        self.unsure(other);
         self.end_branch(x, r, join, tmp);
         self.joined(r, join)
     }
@@ -1689,6 +2184,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             }
             let list = self.load(self.base, (slot as i64 * SIZE) as i32 + PAYLOAD);
             let (len, data) = (self.load(list, self.layout.len), self.load(list, self.layout.data));
+            self.facts[len] = Known { len_of: Some(slot as u32), ..LENGTH };
             let held = Held { slot, list: self.b.declare_var(I64), data: self.b.declare_var(I64), len };
             self.b.def_var(held.list, list);
             self.b.def_var(held.data, data);
@@ -1708,9 +2204,14 @@ impl<'a, 'p> Gen<'a, 'p> {
     }
 
     /// The address of an item in a list that stays where it is, after checking the index.
-    fn held_item(&mut self, (_, data, len): (Variable, Variable, V), i: V, n: &Node, t: Tight) -> V {
+    fn held_item(&mut self, slot: usize, (_, data, len): (Variable, Variable, V), i: V, n: &Node, t: Tight) -> V {
         let c = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, i, len);
-        self.fail_if(c, n, Failure::Index, Some(i), Some(len));
+        let known = self.facts[i];
+        if known.low >= 0 && known.inside.is_some_and(|(list, _)| list as usize == slot) {
+            self.sure(c);
+        } else {
+            self.fail_if(c, n, Failure::Index, Some(i), Some(len));
+        }
         let data = self.b.use_var(data);
         self.tight_at(data, i, t)
     }
@@ -1760,13 +2261,17 @@ impl<'a, 'p> Gen<'a, 'p> {
     }
 
     fn tight_at(&mut self, data: V, i: V, t: Tight) -> V {
-        let offset = if matches!(t, Tight::Bytes | Tight::Bools) { i } else { self.b.ins().ishl_imm_u(i, 3) };
+        let offset = if t.size() == 1 { i } else { self.b.ins().ishl_imm_u(i, 3) };
         self.b.ins().iadd(data, offset)
     }
 
     fn load_tight(&mut self, at: V, t: Tight) -> Val {
         match t {
-            Tight::Bytes => Val::Int(self.b.ins().uload8(I64, FLAGS, at, 0)),
+            Tight::Bytes => {
+                let v = self.b.ins().uload8(I64, FLAGS, at, 0);
+                self.facts[v] = Known::between(0, 255);
+                Val::Int(v)
+            }
             Tight::Ints => Val::Int(self.b.ins().load(I64, FLAGS, at, 0)),
             Tight::Floats | Tight::Reals => Val::Float(self.b.ins().load(F64, FLAGS, at, 0)),
             Tight::Bools => Val::Bool(self.b.ins().load(I8, FLAGS, at, 0)),
@@ -1803,11 +2308,13 @@ impl<'a, 'p> Gen<'a, 'p> {
 
     /// `whole[index]`, for lists, maps and packed lists.
     fn index(&mut self, n: &'p Node, whole: &'p Node, index: &'p Node, kind: Whole) -> Val {
-        if let (Whole::Tight(t), Some(held)) = (kind, self.held_by(whole)) {
-            let i = self.eval(index);
-            let i = self.scalar(i, Repr::Int);
-            let at = self.held_item(held, i, n, t);
-            return self.load_tight(at, t);
+        if let (Whole::Tight(t), Kind::Load(Loc::Local(slot))) = (kind, &whole.kind) {
+            if let Some(held) = self.held(*slot) {
+                let i = self.eval(index);
+                let i = self.scalar(i, Repr::Int);
+                let at = self.held_item(*slot, held, i, n, t);
+                return self.load_tight(at, t);
+            }
         }
         let is_map = kind == Whole::Map;
         let (r, tmp) = (self.f.repr(n.ty), self.tmp);
@@ -1951,7 +2458,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 if !self.owned.contains(&slot) {
                     self.own_held(slot, held);
                 }
-                return (self.held_item(held, *i, n, *t), 0);
+                return (self.held_item(slot, held, *i, n, *t), 0);
             }
         }
         let Val::Borrow(mut at, mut offset) = self.read(place.root) else {
@@ -1996,9 +2503,11 @@ impl<'a, 'p> Gen<'a, 'p> {
                 let mut v = self.scalar(v, r);
                 if let Some(op) = op {
                     let old = self.b.use_var(var);
+                    self.facts[old] = self.known_of(i);
                     v = self.arith(op, n, r, old, v, by);
                 }
-                return self.b.def_var(var, v);
+                self.b.def_var(var, v);
+                return self.learn(i, v);
             }
             if let Slot::Nothing = self.slots[i] {
                 let v = self.eval(x);
@@ -2019,6 +2528,7 @@ impl<'a, 'p> Gen<'a, 'p> {
         // Indexes are worked out before the value, in reading order.
         let steps = self.steps(place);
         let v = self.eval(x);
+        self.unsure(n);
         if let (Some((Stepped::Index(i, at), outer)), true) = (steps.split_last(), self.f.is_open(place.ty)) {
             // The list can have any kind of items.
             let t = self.to_temp(v);
@@ -2284,7 +2794,11 @@ impl<'a, 'p> Gen<'a, 'p> {
         let (tmp, p) = (self.tmp, self.p);
         let r = self.f.repr(n.ty);
         match &n.kind {
-            Kind::Int(i) => Val::Int(self.int(*i)),
+            Kind::Int(i) => {
+                let v = self.int(*i);
+                self.facts[v] = Known::between(*i, *i);
+                Val::Int(v)
+            }
             Kind::Float(f) => Val::Float(self.b.ins().f64const(*f)),
             Kind::Bool(b) => Val::Bool(self.b.ins().iconst(I8, *b as i64)),
             Kind::Unit => Val::Tag(UNIT),
@@ -2433,9 +2947,14 @@ impl<'a, 'p> Gen<'a, 'p> {
                 Repr::Int => {
                     let v = self.eval(x);
                     let v = self.scalar(v, Repr::Int);
-                    let c = self.b.ins().icmp_imm_s(IntCC::Equal, v, i64::MIN);
-                    self.fail_if(c, n, Failure::Overflow, None, None);
-                    Val::Int(self.b.ins().ineg(v))
+                    let known = self.facts[v];
+                    if known.has(i64::MIN) {
+                        let c = self.b.ins().icmp_imm_s(IntCC::Equal, v, i64::MIN);
+                        self.fail_if(c, n, Failure::Overflow, None, None);
+                    }
+                    let v = self.b.ins().ineg(v);
+                    self.facts[v] = Known::between(known.high.saturating_neg(), known.low.saturating_neg());
+                    Val::Int(v)
                 }
                 Repr::Float => {
                     let v = self.eval(x);
@@ -2464,16 +2983,42 @@ impl<'a, 'p> Gen<'a, 'p> {
                 let join = if e.is_some() { self.join_block(r) } else { no };
                 self.cond(c, yes, no);
                 self.b.switch_to_block(yes);
+                let before = self.known.clone();
+                self.assume(c, true);
                 let v = self.eval(t);
+                // After a branch that jumps away, only the other one counts.
+                let first = (!matches!(v, Val::Never)).then(|| std::mem::take(&mut self.known));
+                self.known = before;
+                self.assume(c, false);
                 let Some(e) = e else {
                     self.end_branch(v, Repr::Unit, join, tmp);
+                    self.meet(first);
                     return self.joined(Repr::Unit, join);
                 };
+                let of = |g: &Self, v: &Val| if let Val::Int(v) = v { Some(g.facts[*v]) } else { None };
+                let mut value = of(self, &v);
                 self.end_branch(v, r, join, tmp);
                 self.b.switch_to_block(no);
                 let v = self.eval(e);
+                match (value, of(self, &v)) {
+                    (Some(a), Some(b)) => value = Some(a.or(b)),
+                    _ => value = None,
+                }
+                let left = first.is_none() && matches!(v, Val::Never);
+                if let Val::Never = v {
+                    self.known = first.unwrap_or_default();
+                } else {
+                    self.meet(first);
+                }
                 self.end_branch(v, r, join, tmp);
-                self.joined(r, join)
+                let v = self.joined(r, join);
+                if left {
+                    return Val::Never;
+                }
+                if let (Val::Int(v), Some(known)) = (&v, value) {
+                    self.facts[*v] = known;
+                }
+                v
             }
             Kind::Match(x, arms) => {
                 let join = self.join_block(r);
@@ -2487,11 +3032,14 @@ impl<'a, 'p> Gen<'a, 'p> {
                     }
                 };
                 let used = self.tmp;
+                self.unsure(n);
+                let before = self.known.clone();
                 for (pat, body) in arms {
                     let next = self.b.create_block();
                     self.pattern(pat, look, next);
                     self.free(whole);
                     let v = self.eval(body);
+                    self.known.clone_from(&before);
                     self.end_branch(v, r, join, tmp);
                     self.tmp = used;
                     self.b.switch_to_block(next);
@@ -2503,17 +3051,20 @@ impl<'a, 'p> Gen<'a, 'p> {
             }
             Kind::Block(xs, has_value) => {
                 let mut last = Val::Tag(UNIT);
+                let mut left = false;
                 for (i, x) in xs.iter().enumerate() {
                     last = self.eval(x);
+                    left |= matches!(last, Val::Never);
                     if i + 1 < xs.len() || !has_value {
                         self.free(last);
                         last = Val::Tag(UNIT);
                     }
                 }
-                last
+                if left && !has_value { Val::Never } else { last }
             }
             Kind::Push(place, x) => {
                 self.push(place, x);
+                self.unsure(n);
                 Val::Tag(UNIT)
             }
             Kind::Pop(place) => {
@@ -2522,6 +3073,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 self.set_tmp(tmp + 1);
                 let args = [self.address(at, offset), self.temp_address(tmp)];
                 self.rt(rt::pop as *const u8, &args, None);
+                self.unsure(n);
                 Val::Temp(tmp)
             }
             Kind::Remove(place, key) => {
@@ -2531,6 +3083,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 let (at, offset) = self.walk(place, &steps, false);
                 let args = [self.address(at, offset), self.temp_address(t)];
                 self.rt(rt::remove as *const u8, &args, None);
+                self.unsure(n);
                 self.tmp = tmp + 1;
                 Val::Temp(t)
             }
@@ -2557,6 +3110,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                     self.check_byte(v, n);
                 }
                 self.push_tight(place, t, v);
+                self.unsure(n);
                 Val::Tag(UNIT)
             }
             Kind::Provide(layers, body) => {
@@ -2611,6 +3165,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             Kind::While(c, body) => {
                 let (head, inside, exit) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
                 let held = self.hold(&[], &[&**c, &**body]);
+                let round = self.every_round(&[&**c, &**body]);
                 if quiet(c) {
                     // Testing at the end of each round takes one jump less.
                     let start = self.b.create_block();
@@ -2619,17 +3174,21 @@ impl<'a, 'p> Gen<'a, 'p> {
                     let owned = self.own_first(body);
                     self.jump(inside, &[]);
                     self.b.switch_to_block(inside);
+                    self.assume(c, true);
                     self.body(body, head, exit);
                     self.owned.truncate(owned);
                     self.b.switch_to_block(head);
+                    self.known.clone_from(&round);
                     self.cond(c, inside, exit);
                 } else {
                     self.jump(head, &[]);
                     self.b.switch_to_block(head);
                     self.cond(c, inside, exit);
                     self.b.switch_to_block(inside);
+                    self.assume(c, true);
                     self.body(body, head, exit);
                 }
+                self.known = round;
                 self.held.truncate(held);
                 self.b.switch_to_block(exit);
                 Val::Tag(UNIT)
@@ -2640,6 +3199,13 @@ impl<'a, 'p> Gen<'a, 'p> {
                 let high = self.eval(high);
                 let high = self.scalar(high, Repr::Int);
                 let held = self.hold(&[*slot], &[&**body]);
+                let round = self.every_round(&[&**body]);
+                // The number of rounds stays the same, but the body may change the list that it came from.
+                let mut most = self.facts[high];
+                moves::changes(body, &mut |i, _| {
+                    most.len_of = most.len_of.filter(|list| *list as usize != i);
+                    most.inside = most.inside.filter(|(list, _)| *list as usize != i);
+                });
                 let i = self.b.declare_var(I64);
                 self.b.def_var(i, low);
                 let (inside, next, exit) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
@@ -2652,8 +3218,12 @@ impl<'a, 'p> Gen<'a, 'p> {
                 self.jump(inside, &[]);
                 self.b.switch_to_block(inside);
                 let x = self.b.use_var(i);
+                let op = if *inclusive { BinOp::Le } else { BinOp::Lt };
+                self.facts[x] = Known::between(self.facts[low].low, i64::MAX).when(op, most);
                 self.set_slot(*slot, Val::Int(x));
                 self.body(body, next, exit);
+                self.known = round;
+                self.changed(*slot);
                 self.owned.truncate(owned);
                 self.held.truncate(held);
                 self.b.switch_to_block(next);
@@ -2746,6 +3316,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             data.push(self.load(list, self.layout.data));
         }
         let held = self.hold(slots, &[body]);
+        let round = self.every_round(&[body]);
         let i = self.b.declare_var(I64);
         let zero = self.int(0);
         self.b.def_var(i, zero);
@@ -2754,6 +3325,7 @@ impl<'a, 'p> Gen<'a, 'p> {
         self.b.switch_to_block(inside);
         let x = self.b.use_var(i);
         if let Some(index) = index {
+            self.facts[x] = LENGTH;
             self.set_slot(index, Val::Int(x));
         }
         for (slot, data) in slots.iter().zip(data) {
@@ -2770,6 +3342,8 @@ impl<'a, 'p> Gen<'a, 'p> {
             self.set_slot(*slot, item);
         }
         self.body(body, next, exit);
+        self.known = round;
+        slots.iter().chain(&index).for_each(|i| self.changed(*i));
         self.held.truncate(held);
         self.b.switch_to_block(next);
         let x = self.b.use_var(i);
@@ -2929,165 +3503,203 @@ impl<'a, 'p> Gen<'a, 'p> {
             self.b.set_cold_block(again);
             self.fails.push(again);
         }
-        let (start, inside, next, exit) =
-            (self.b.create_block(), self.b.create_block(), self.b.create_block(), self.b.create_block());
+        let (start, exit) = (self.b.create_block(), self.b.create_block());
         // What `any` and `all` give when they stop early, or when they don't.
-        let answer = self.b.append_block_param(exit, I8);
+        let answer = matches!(m, Method::ListAny | Method::ListAll).then(|| self.b.append_block_param(exit, I8));
         let stop_at = m != Method::ListAll;
-        let end = self.b.ins().iconst(I8, !stop_at as i64);
-        self.b.ins().brif(len, start, &[], exit, &[BlockArg::Value(end)]);
+        let mut end = vec![];
+        if answer.is_some() {
+            end.push(BlockArg::Value(self.b.ins().iconst(I8, !stop_at as i64)));
+        }
+        self.b.ins().brif(len, start, &[], exit, &end);
         self.b.switch_to_block(start);
         self.check_depth(n, first);
-        self.jump(inside, &[]);
-
-        self.b.switch_to_block(inside);
-        let at = self.b.use_var(i);
-        let item = match kind {
-            Some(t) => {
-                let at = self.tight_at(data, at, t);
-                self.load_tight(at, t)
-            }
-            None => {
-                let offset = self.b.ins().ishl_imm_u(at, 4);
-                Val::Borrow(self.b.ins().iadd(data, offset), 0)
-            }
+        // Several items in each round while there are enough, then the rest one by one.
+        let small = (stages.iter().map(|s| s.f).chain([f]))
+            .try_fold(0, |all, f| Some(all + simple(f)?)).is_some_and(|size| size <= SMALL_ROUND);
+        let stores = match m {
+            Method::ListMap => direct.is_some(),
+            Method::ListFilter => count,
+            Method::ListFold => total.is_some(),
+            _ => true,
         };
-        let mut item = item;
-        for (s, captured) in stages.iter().zip(&steps) {
-            let mut regs = self.in_pieces(item, s.f.repr(s.f.slots[0]));
-            regs.extend(captured);
-            self.inline_size += simple(s.f).unwrap_or(0);
-            let v = self.call_inline(s.n, s.f, &regs);
-            if s.is_map {
-                item = v;
+        let rounds: &[i64] = if small && stores && kind.is_some() { &[4, 1] } else { &[1] };
+        let inline_size = self.inline_size;
+        for many in rounds {
+            let inside = self.b.create_block();
+            let (after, args) = if *many == 1 { (exit, end.as_slice()) } else { (self.b.create_block(), [].as_slice()) };
+            let most = self.b.ins().iadd_imm_s(len, 1 - many);
+            if rounds.len() > 1 {
+                let at = self.b.use_var(i);
+                let c = self.b.ins().icmp(IntCC::SignedLessThan, at, most);
+                self.b.ins().brif(c, inside, &[], after, args);
             } else {
-                let c = self.scalar(v, Repr::Bool);
-                let go_on = self.b.create_block();
-                self.branch(c, go_on, next);
-                self.b.switch_to_block(go_on);
+                self.jump(inside, &[]);
             }
-        }
-        let mut given = Vec::new();
-        if m == Method::ListFold {
-            given.push((0, match &total {
-                Some(vars) => {
-                    let parts: Vec<V> = vars.iter().map(|var| self.b.use_var(*var)).collect();
-                    Self::of_pieces(param(0), &parts)
-                }
-                None => Val::Temp(out),
-            }));
-        }
-        given.push((given.len(), item));
-        given.extend(captured);
-        let mut regs = vec![];
-        for (slot, v) in given {
-            match param(slot) {
-                Repr::Unit => {}
-                Repr::Boxed => {
-                    let pair = self.take(v);
-                    self.put(self.base, self.offset(first + slot), pair);
-                    self.max_tmp = self.max_tmp.max(first + slot + 1);
-                }
-                r => regs.extend(self.in_pieces(v, r)),
-            }
-        }
-        self.set_tmp(first);
-        let v = if self.fits_here(f) { self.call_inline(n, f, &regs) } else { self.enter(n, f, first, &regs) };
-        match m {
-            Method::ListMap if direct.is_some() => {
-                let (t, _, to) = direct.expect("just checked");
-                let x = self.scalar(v, t.repr());
-                let to = self.tight_at(to, at, t);
-                self.store_tight(to, t, x);
-                self.jump(next, &[]);
-            }
-            Method::ListMap if sieved => {
-                match kind_out {
+            self.b.switch_to_block(inside);
+            let begin = self.b.use_var(i);
+            for k in 0..*many {
+                let next = self.b.create_block();
+                self.inline_size = inline_size;
+                let at = if k == 0 { begin } else { self.b.ins().iadd_imm_s(begin, k) };
+                let item = match kind {
                     Some(t) => {
-                        let x = self.scalar(v, t.repr());
-                        self.append_tight(self.base, self.offset(out), t, x);
-                    }
-                    None => self.append(self.base, self.offset(out), v),
-                }
-                self.jump(next, &[]);
-            }
-            Method::ListMap => {
-                // There is room for all of them.
-                let result = self.load(self.base, self.offset(out) + PAYLOAD);
-                let to = self.load(result, self.layout.data);
-                let pair = self.take(v);
-                let offset = self.b.ins().ishl_imm_u(at, 4);
-                let to = self.b.ins().iadd(to, offset);
-                self.put(to, 0, pair);
-                let len = self.b.ins().iadd_imm_s(at, 1);
-                self.b.ins().store(FLAGS, len, result, self.layout.len);
-                self.jump(next, &[]);
-            }
-            Method::ListFold => {
-                match &total {
-                    Some(vars) => {
-                        for (var, x) in vars.iter().zip(self.in_pieces(v, param(0))) {
-                            self.b.def_var(*var, x);
-                        }
+                        let at = self.tight_at(data, begin, t);
+                        let at = self.b.ins().iadd_imm_s(at, k * t.size());
+                        self.load_tight(at, t)
                     }
                     None => {
-                        let pair = self.take(v);
-                        self.put(self.base, self.offset(out), pair);
+                        let offset = self.b.ins().ishl_imm_u(at, 4);
+                        Val::Borrow(self.b.ins().iadd(data, offset), 0)
+                    }
+                };
+                let mut item = item;
+                for (s, captured) in stages.iter().zip(&steps) {
+                    let mut regs = self.in_pieces(item, s.f.repr(s.f.slots[0]));
+                    regs.extend(captured);
+                    self.inline_size += simple(s.f).unwrap_or(0);
+                    let v = self.call_inline(s.n, s.f, &regs);
+                    if s.is_map {
+                        item = v;
+                    } else {
+                        let c = self.scalar(v, Repr::Bool);
+                        let go_on = self.b.create_block();
+                        self.branch(c, go_on, next);
+                        self.b.switch_to_block(go_on);
                     }
                 }
-                self.jump(next, &[]);
-            }
-            _ => {
-                let c = self.scalar(v, Repr::Bool);
-                let found = self.b.create_block();
-                if stop_at {
-                    self.branch(c, found, next);
-                } else {
-                    self.branch(c, next, found);
+                let mut given = Vec::new();
+                if m == Method::ListFold {
+                    given.push((0, match &total {
+                        Some(vars) => {
+                            let parts: Vec<V> = vars.iter().map(|var| self.b.use_var(*var)).collect();
+                            Self::of_pieces(param(0), &parts)
+                        }
+                        None => Val::Temp(out),
+                    }));
                 }
-                self.b.switch_to_block(found);
+                given.push((given.len(), item));
+                given.extend(captured.iter().copied());
+                let mut regs = vec![];
+                for (slot, v) in given {
+                    match param(slot) {
+                        Repr::Unit => {}
+                        Repr::Boxed => {
+                            let pair = self.take(v);
+                            self.put(self.base, self.offset(first + slot), pair);
+                            self.max_tmp = self.max_tmp.max(first + slot + 1);
+                        }
+                        r => regs.extend(self.in_pieces(v, r)),
+                    }
+                }
+                self.set_tmp(first);
+                let v = if self.fits_here(f) { self.call_inline(n, f, &regs) } else { self.enter(n, f, first, &regs) };
                 match m {
-                    Method::ListFilter if count => {
-                        let found = self.b.use_var(found_so_far);
-                        let found = self.b.ins().iadd_imm_s(found, 1);
-                        self.b.def_var(found_so_far, found);
+                    Method::ListMap if direct.is_some() => {
+                        let (t, _, to) = direct.expect("just checked");
+                        let x = self.scalar(v, t.repr());
+                        let to = self.tight_at(to, begin, t);
+                        let to = self.b.ins().iadd_imm_s(to, k * t.size());
+                        self.store_tight(to, t, x);
                         self.jump(next, &[]);
                     }
-                    Method::ListFilter => {
-                        match (kind_out, item) {
-                            (Some(t), v) => {
+                    Method::ListMap if sieved => {
+                        match kind_out {
+                            Some(t) => {
                                 let x = self.scalar(v, t.repr());
                                 self.append_tight(self.base, self.offset(out), t, x);
                             }
-                            (None, v) if open_out => {
-                                let t = self.to_temp(v);
-                                self.push_open(self.base, self.offset(out), t);
-                                self.tmp = t;
-                            }
-                            (None, v) => self.append(self.base, self.offset(out), v),
+                            None => self.append(self.base, self.offset(out), v),
                         }
                         self.jump(next, &[]);
                     }
-                    m => {
-                        if m == Method::ListFind {
-                            let pair = self.take(item);
-                            let pair = self.some(pair);
-                            self.put(self.base, self.offset(out), pair);
+                    Method::ListMap => {
+                        // There is room for all of them.
+                        let result = self.load(self.base, self.offset(out) + PAYLOAD);
+                        let to = self.load(result, self.layout.data);
+                        let pair = self.take(v);
+                        let offset = self.b.ins().ishl_imm_u(at, 4);
+                        let to = self.b.ins().iadd(to, offset);
+                        self.put(to, 0, pair);
+                        let len = self.b.ins().iadd_imm_s(at, 1);
+                        self.b.ins().store(FLAGS, len, result, self.layout.len);
+                        self.jump(next, &[]);
+                    }
+                    Method::ListFold => {
+                        match &total {
+                            Some(vars) => {
+                                for (var, x) in vars.iter().zip(self.in_pieces(v, param(0))) {
+                                    self.b.def_var(*var, x);
+                                }
+                            }
+                            None => {
+                                let pair = self.take(v);
+                                self.put(self.base, self.offset(out), pair);
+                            }
                         }
-                        let answer = self.b.ins().iconst(I8, stop_at as i64);
-                        self.jump(exit, &[answer]);
+                        self.jump(next, &[]);
+                    }
+                    // Without a jump, because the processor can't guess what the items are.
+                    Method::ListFilter if count => {
+                        let c = self.scalar(v, Repr::Bool);
+                        let c = self.b.ins().uextend(I64, c);
+                        let found = self.b.use_var(found_so_far);
+                        let found = self.b.ins().iadd(found, c);
+                        self.b.def_var(found_so_far, found);
+                        self.jump(next, &[]);
+                    }
+                    _ => {
+                        let c = self.scalar(v, Repr::Bool);
+                        let found = self.b.create_block();
+                        if stop_at {
+                            self.branch(c, found, next);
+                        } else {
+                            self.branch(c, next, found);
+                        }
+                        self.b.switch_to_block(found);
+                        match m {
+                            Method::ListFilter => {
+                                match (kind_out, item) {
+                                    (Some(t), v) => {
+                                        let x = self.scalar(v, t.repr());
+                                        self.append_tight(self.base, self.offset(out), t, x);
+                                    }
+                                    (None, v) if open_out => {
+                                        let t = self.to_temp(v);
+                                        self.push_open(self.base, self.offset(out), t);
+                                        self.tmp = t;
+                                    }
+                                    (None, v) => self.append(self.base, self.offset(out), v),
+                                }
+                                self.jump(next, &[]);
+                            }
+                            m => {
+                                if m == Method::ListFind {
+                                    let pair = self.take(item);
+                                    let pair = self.some(pair);
+                                    self.put(self.base, self.offset(out), pair);
+                                }
+                                if answer.is_some() {
+                                    let answer = self.b.ins().iconst(I8, stop_at as i64);
+                                    self.jump(exit, &[answer]);
+                                } else {
+                                    self.jump(exit, &[]);
+                                }
+                            }
+                        }
                     }
                 }
+                self.tmp = first;
+                self.b.switch_to_block(next);
+            }
+            let at = self.b.ins().iadd_imm_s(begin, *many);
+            self.b.def_var(i, at);
+            let c = self.b.ins().icmp(IntCC::SignedLessThan, at, most);
+            self.b.ins().brif(c, inside, &[], after, args);
+            if *many > 1 {
+                self.b.switch_to_block(after);
             }
         }
-        self.tmp = first;
-        self.b.switch_to_block(next);
-        let at = self.b.use_var(i);
-        let at = self.b.ins().iadd_imm_s(at, 1);
-        self.b.def_var(i, at);
-        let c = self.b.ins().icmp(IntCC::UnsignedLessThan, at, len);
-        let end = self.b.ins().iconst(I8, !stop_at as i64);
-        self.b.ins().brif(c, inside, &[], exit, &[BlockArg::Value(end)]);
         if let Some(again) = again {
             self.fails.pop();
             self.b.switch_to_block(again);
@@ -3104,7 +3716,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             self.drop_at(self.base, self.offset(t));
         }
         let result = match (m, total) {
-            (Method::ListAny | Method::ListAll, _) => Val::Bool(answer),
+            (Method::ListAny | Method::ListAll, _) => Val::Bool(answer.expect("it has one")),
             (Method::ListFilter, _) if count => Val::Int(self.b.use_var(found_so_far)),
             (_, Some(vars)) => {
                 let parts: Vec<V> = vars.iter().map(|var| self.b.use_var(*var)).collect();
@@ -3142,6 +3754,7 @@ impl<'a, 'p> Gen<'a, 'p> {
         match m {
             Method::ListLen => {
                 if let Some((_, _, len)) = self.held_by(x) {
+                    self.facts[len] = self.length_of(x);
                     return Val::Int(len);
                 }
                 let v = self.eval(x);
@@ -3149,6 +3762,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 let list = self.load(at, offset + PAYLOAD);
                 let len = self.load(list, self.layout.len);
                 self.free(v);
+                self.facts[len] = self.length_of(x);
                 Val::Int(len)
             }
             Method::StrLen | Method::MapLen => {
@@ -3158,6 +3772,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 let at = self.address(at, offset);
                 let len = self.rt(f, &[at], Some(I64)).expect("returns a number");
                 self.free(v);
+                self.facts[len] = LENGTH;
                 Val::Int(len)
             }
             Method::MapHas => {
