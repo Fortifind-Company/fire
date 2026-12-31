@@ -1,11 +1,12 @@
 //! Checks names, types and services, and lowers the syntax tree to `ir`.
 
 use crate::ast::*;
+use crate::database::{self, Checker, Inside, Query};
 use crate::diag::{habit, method_habit, type_habit, Diag, Res, Span, BUILT_IN};
 use crate::exhaustive;
 use crate::gen::Gen;
 use crate::json::{Shape, JSON};
-use crate::ir::{self, Builtin, Flat, Kind, Loc, Math, Method, Node, Packed, Pat, Place, Program, Repr, Step, TypeId};
+use crate::ir::{self, Builtin, DbCall, Flat, Kind, Loc, Math, Method, Node, Packed, Pat, Place, Program, Repr, Step, TypeId};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use crate::text::Text;
@@ -205,6 +206,18 @@ pub struct Defs {
     fns: Vec<Sig>,
     /// Function values, in the order in which they were checked.
     lambdas: RefCell<Vec<Rc<ir::Func>>>,
+    /// Set when the program imports the library `database`.
+    db: Option<Db>,
+    /// SQL that the program has as a whole, and where.
+    queries: RefCell<Vec<(Query, Span)>>,
+    /// How many texts of SQL make or change tables. The ones in `queries` are taken off again.
+    unseen_tables: Cell<usize>,
+}
+
+/// What the checker needs to know of the library `database`.
+struct Db {
+    types: ir::DbTypes,
+    service: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -672,7 +685,44 @@ impl Defs {
                 errs.push(e);
             }
         }
+        d.db = d.find_db();
         d
+    }
+
+    fn find_db(&self) -> Option<Db> {
+        let find = |name: &str| self.type_names.map.get(&(name.to_string(), LIBRARY)).copied();
+        let number = |name: &str| match find(name) {
+            Some(TypeName::Struct(id) | TypeName::Enum(id)) => Some(id as u32),
+            _ => None,
+        };
+        let types = ir::DbTypes {
+            sql: number("Sql")?,
+            value: number("SqlValue")?,
+            changes: number("Changes")?,
+            rows: number("Rows")?,
+        };
+        match find("Db") {
+            Some(TypeName::Service(service)) => Some(Db { types, service }),
+            _ => None,
+        }
+    }
+
+    /// Finds mistakes in SQL, with the tables that the program itself makes.
+    pub fn check_sql(&self) -> Result<(), Vec<Diag>> {
+        let queries = self.queries.borrow();
+        if queries.is_empty() {
+            return Ok(());
+        }
+        let mut checker = Checker::new(queries.iter().map(|q| &q.0));
+        checker.is_unsure = self.unseen_tables.get() > 0;
+        let errs: Vec<Diag> = queries
+            .iter()
+            .filter_map(|(q, span)| {
+                let why = checker.mistake(q)?;
+                Some(Diag::new(*span, if why.starts_with("this SQL") || why.starts_with('`') { why } else { format!("mistake in this SQL: {why}") }))
+            })
+            .collect();
+        if errs.is_empty() { Ok(()) } else { Err(errs) }
     }
 
     fn collect_item(&mut self, item: &Item) -> Res<()> {
@@ -934,6 +984,10 @@ struct Cx<'a> {
     /// Whether a mistake was found in this function.
     failed: bool,
     told: Vec<String>,
+    /// The last text of SQL, if it had no other SQL put into it.
+    last_sql: Option<String>,
+    /// SQL for functions of the library `database`, with the type of its rows.
+    queries: RefCell<Vec<(String, Span, Option<Type>)>>,
 }
 
 type Typed = (Node, Type);
@@ -974,6 +1028,23 @@ fn native(name: &str) -> Option<(Builtin, Vec<Type>, Type)> {
         "native_is_letter" => (Builtin::IsLetter, vec![Type::Int], Type::Bool),
         _ => return None,
     })
+}
+
+/// The same for the library `database`.
+fn native_db(name: &str, db: &Db) -> Option<(Builtin, Vec<Type>, Type)> {
+    let plain = |id: u32| Type::Struct(id as usize, Rc::default());
+    let result = |t: Type| Type::Enum(RESULT, Rc::new(vec![t, Type::Str]));
+    let (sql, any) = (plain(db.types.sql), Type::Param("any".into()));
+    let (call, params, ret) = match name {
+        "native_db_insert" => (DbCall::Insert, vec![Type::Str, any], result(sql)),
+        "native_db_update" => (DbCall::Update, vec![Type::Str, any], result(sql)),
+        "native_db_run" => (DbCall::Run, vec![Type::Str, sql], result(plain(db.types.changes))),
+        "native_db_rows" => (DbCall::Rows, vec![Type::Str, sql, Type::Int], result(plain(db.types.rows))),
+        "native_db_begin" => (DbCall::Begin, vec![Type::Str], result(Type::Unit)),
+        "native_db_end" => (DbCall::End, vec![Type::Str, Type::Bool], result(Type::Unit)),
+        _ => return None,
+    };
+    Some((Builtin::Db(call, db.types), params, ret))
 }
 
 fn node(kind: Kind, span: Span) -> Node {
@@ -1017,6 +1088,8 @@ impl<'a> Cx<'a> {
             uses_broken: false,
             failed: false,
             told: vec![],
+            last_sql: None,
+            queries: RefCell::default(),
         }
     }
 
@@ -1128,8 +1201,10 @@ impl<'a> Cx<'a> {
                     let _ = place.set(shapes.out);
                     continue;
                 }
-                (Err(NoShape::Unknown), _) => Diag::new(*span, "can't tell which type to read here")
-                    .help("say it, for example `let user: User = from_json(text)?`"),
+                (Err(NoShape::Unknown), _) => Diag::new(*span, "can't tell which type to read here").help(match self.defs.db {
+                    Some(_) => "say it, for example `let users: [User] = find(\"select * from users\")?`",
+                    None => "say it, for example `let user: User = from_json(text)?`",
+                }),
                 (Err(NoShape::Param), _) => Diag::new(*span, "`from_json` can't read a type parameter")
                     .help("allow it with a limit: `<T: Json>`"),
                 (Err(NoShape::Fn), _) => Diag::new(*span, "a function can't be turned into JSON"),
@@ -1138,7 +1213,26 @@ impl<'a> Cx<'a> {
             };
             return Err(d);
         }
+        for (text, span, row) in self.queries.borrow_mut().drain(..) {
+            let is_run = row.is_none();
+            let row = row.and_then(|t| self.row_fields(&self.resolve(&t)));
+            self.defs.queries.borrow_mut().push((Query { text, row, is_run }, span));
+        }
         Ok(())
+    }
+
+    /// The name and the fields of a type that rows are read into, if they are known.
+    fn row_fields(&self, t: &Type) -> Option<(String, Vec<(String, bool)>)> {
+        Some(match t {
+            Type::Struct(id, args) => {
+                let (_, fields, names) = &self.defs.structs[*id];
+                let one = |(n, t): &(String, Type)| (n.clone(), matches!(t.subst(names, args), Type::Opt(_)));
+                (self.show(t), fields.iter().map(one).collect())
+            }
+            Type::Map(..) | Type::Param(_) | Type::Var(_) | Type::Never => return None,
+            Type::Enum(id, _) if *id == JSON => return None,
+            t => (self.show(t), vec![]),
+        })
     }
 
     fn allows(&self, t: &Type, limit: Limit) -> bool {
@@ -1268,6 +1362,9 @@ impl<'a> Cx<'a> {
             (_, Type::Unit) => "the last expression is the result; without one, or after an `if` without `else`, there is none",
             (Type::List(_), Type::Map(..)) => "an empty list is `[]`; `[:]` is an empty map",
             (Type::Map(..), Type::List(_)) => "an empty map is `[:]`; `[]` is an empty list",
+            (w, Type::Str) if self.is_sql(Some(w)) => {
+                "write the SQL here, with values in `${...}`, or give the text its type: `let q: Sql = \"...\"`"
+            }
             (&BYTES, Type::Str) => "write `text.to_bytes()`",
             (Type::Str, &BYTES) => "write `data.to_str()` if it is text, or `data.hex()` to show it",
             (&FLOATS, Type::List(_)) => "write `list.to_floats()`",
@@ -1656,6 +1753,83 @@ impl<'a> Cx<'a> {
         unknown(span, "name", n, vars.chain(self.defs.fn_names.names(span)))
     }
 
+    // ---- SQL ----
+
+    fn is_sql(&self, t: Option<&Type>) -> bool {
+        matches!((t, &self.defs.db), (Some(Type::Struct(id, _)), Some(db)) if *id == db.types.sql as usize)
+    }
+
+    /// A text where SQL is expected. Its values are kept apart from the SQL around them.
+    fn sql(&mut self, pieces: &[StrPiece], span: Span) -> Res<Typed> {
+        let types = self.defs.db.as_ref().expect("there is a type for SQL").types;
+        let ty = self.type_id(&Type::Str);
+        let part = |s: &str| Node { ty, ..node(Kind::Str(Text::from(s)), span) };
+        // SQL, a value, SQL, a value and so on.
+        let mut out = Vec::new();
+        let mut text = String::new();
+        let mut is_whole = true;
+        for p in pieces {
+            let e = match p {
+                StrPiece::Lit(s) => {
+                    text.push_str(s);
+                    if database::has_place(s) {
+                        return Err(Diag::new(span, "a `?` isn't needed for values")
+                            .help("write the value itself: `where id = ${id}`. It is passed safely"));
+                    }
+                    out.push(part(s));
+                    continue;
+                }
+                StrPiece::Expr(e) => e,
+            };
+            if out.len() % 2 == 0 {
+                out.push(part(""));
+            }
+            match database::ends_inside(&text) {
+                Inside::Nothing => {}
+                Inside::Note => return Err(Diag::new(e.span, "this value is in a note of the SQL")),
+                Inside::Quotes(_) => {
+                    return Err(Diag::new(e.span, "a value in SQL needs no quotes around it").help(
+                        "write `where name = ${name}`, and to put something around it `like '%' || ${part} || '%'`",
+                    ));
+                }
+            }
+            let (x, t) = self.infer(e, None)?;
+            let t = self.resolve(&t);
+            if self.is_sql(Some(&t)) {
+                is_whole = false;
+            } else if matches!(t, Type::Unit | Type::Enum(RESULT, _)) {
+                return Err(Diag::new(e.span, format!("a value in SQL can't be a `{}`", self.show(&t)))
+                    .help("take the value out first: `let id = work()?`"));
+            } else {
+                self.json.borrow_mut().push((t.clone(), e.span, None));
+                let inner = if let Type::Opt(t) = &t { t } else { &t };
+                text.push_str(database::place(&text, matches!(inner, Type::List(_) | &FLOATS)));
+            }
+            out.push(x);
+        }
+        if out.len() % 2 == 0 {
+            out.push(part(""));
+        }
+        if database::changes_tables(&text) {
+            self.defs.unseen_tables.update(|n| n + 1);
+        }
+        self.last_sql = is_whole.then_some(text);
+        let kind = Kind::CallBuiltin(Builtin::Db(DbCall::PutTogether, types), out);
+        let ty = Type::Struct(types.sql as usize, Rc::default());
+        Ok((Node { ty: self.type_id(&ty), ..node(kind, span) }, ty))
+    }
+
+    /// Remembers the SQL in the first argument of a call to the library `database`. `row` is the type
+    /// of its rows.
+    fn note_sql(&mut self, args: &[Expr], row: Option<Type>) {
+        if let (Some(text), Some(Expr { kind: ExprKind::Str(_), span })) = (self.last_sql.take(), args.first()) {
+            if database::changes_tables(&text) {
+                self.defs.unseen_tables.update(|n| n - 1);
+            }
+            self.queries.borrow_mut().push((text, *span, row));
+        }
+    }
+
     // ---- expressions ----
 
     fn infer(&mut self, e: &Expr, want: Option<&Type>) -> Res<Typed> {
@@ -1674,6 +1848,7 @@ impl<'a> Cx<'a> {
             ExprKind::Bool(b) => (Kind::Bool(*b), Type::Bool),
             ExprKind::Unit => (Kind::Unit, Type::Unit),
             ExprKind::None => (Kind::None, Type::opt(self.fresh())),
+            ExprKind::Str(pieces) if self.is_sql(want) => return self.sql(pieces, span),
             ExprKind::Str(pieces) => match pieces.as_slice() {
                 [StrPiece::Lit(s)] => (Kind::Str(Text::from(s.as_str())), Type::Str),
                 _ => {
@@ -1858,7 +2033,13 @@ impl<'a> Cx<'a> {
                 return Ok(r.clone());
             }
             if !self.unify(l, &Type::opt(inner.clone())) {
-                return Err(Diag::new(span, format!("the left side of `??` is `{}`, which is never `none`", show(l))));
+                let d = Diag::new(span, format!("the left side of `??` is `{}`, which is never `none`", show(l)));
+                return Err(match self.resolve(l) {
+                    Type::Enum(RESULT, _) => d.help(
+                        "it may be an error: write `x?` to pass that on, or `match x { .Ok(v) => v, .Err(why) => other }`",
+                    ),
+                    _ => d,
+                });
             }
             return self.join(&inner, r).ok_or_else(|| self.mismatch(span, &inner, r));
         }
@@ -1982,6 +2163,9 @@ impl<'a> Cx<'a> {
             .help(match (name, got) {
                 ("print", 0) => "write `print(\"\")` for an empty line".to_string(),
                 ("print", _) => "it prints one value: `print(\"${a} ${b}\")`".to_string(),
+                (_, 2) if self.is_sql(params.first().map(|p| &p.1)) && params.len() == 1 => {
+                    "the values are part of the text: `where id = ${id}`. They are passed safely".to_string()
+                }
                 ("range", 1) => "write `for i in 0..n { ... }`, or `range(0, n)` for a list".to_string(),
                 _ => format!("it is declared as `{name}({})`", list.join(", ")),
             }))
@@ -2173,6 +2357,24 @@ impl<'a> Cx<'a> {
             let params: Vec<_> = params.into_iter().map(|t| ("value".to_string(), t)).collect();
             return Ok((node(Kind::CallBuiltin(b, self.args(n, &params, args, span)?), span), ret));
         }
+        if let (true, Some(db)) = (at.src < BUILT_IN, &self.defs.db) {
+            if n == "native_db_read" {
+                // Like `from_json`, but from rows.
+                let row = self.fresh();
+                let rows = [("rows".to_string(), Type::Struct(db.types.rows as usize, Rc::default()))];
+                let x = self.args(n, &rows, args, span)?.remove(0);
+                let kind = Kind::FromJson(Box::new(x), self.shape_later(&row, span), self.shape_args(span));
+                return Ok((node(kind, span), Type::Enum(RESULT, Rc::new(vec![Type::list(row), Type::Str]))));
+            }
+            if let Some((b, params, ret)) = native_db(n, db) {
+                let any = Type::Param("any".into());
+                let params: Vec<_> = params
+                    .into_iter()
+                    .map(|t| ("value".to_string(), if t == any { self.fresh() } else { t }))
+                    .collect();
+                return Ok((node(Kind::CallBuiltin(b, self.args(n, &params, args, span)?), span), ret));
+            }
+        }
         let Some(&id) = self.defs.fn_names.get(n, at) else {
             if self.defs.type_names.has(n, at) {
                 return Err(Diag::new(at, format!("`{n}` isn't a function")));
@@ -2199,6 +2401,11 @@ impl<'a> Cx<'a> {
         for (t, a) in params.zip(args) {
             out.push(self.check(a, &t)?);
         }
+        if let (true, [row]) = (self.is_sql(sig.params.first().map(|p| &p.1)), targs.as_slice()) {
+            if self.defs.fn_names.map.get(&(sig.name.clone(), LIBRARY)) == Some(&id) {
+                self.note_sql(args, Some(row.clone()));
+            }
+        }
         for (t, _) in targs.iter().zip(sig.limits.iter()).filter(|(_, l)| **l == Some(Limit::Json)) {
             let kind = Kind::Shape(self.shape_later(t, span), self.shape_args(span));
             out.push(Node { ty: self.type_id(&Type::Int), ..node(kind, span) });
@@ -2212,12 +2419,23 @@ impl<'a> Cx<'a> {
         let Some(i) = service.methods.iter().position(|x| x.name == m.text) else {
             let mut d = Diag::new(m.span, format!("`{}` has no function `{}`", service.name, m.text));
             d.help = closest(&m.text, service.methods.iter().map(|x| x.name.as_str()));
+            if self.defs.db.as_ref().is_some_and(|db| db.service == id) {
+                d.help = Some(match m.text.as_str() {
+                    "insert" | "add" => "write `insert(\"users\", user)?`, which gives the new id",
+                    "execute" | "exec" | "update" | "delete" => "write `Db.run(\"delete from users where id = ${id}\")?`",
+                    "transaction" | "commit" | "rollback" => "write `transaction(() => { ... })`, which keeps all changes or none",
+                    _ => "write `let users: [User] = find(\"select * from users where age > ${age}\")?`",
+                }.to_string());
+            }
             return Err(d);
         };
         let sig = &service.methods[i];
-        let args = self.args(&sig.name, &sig.params, args, span)?;
+        let nodes = self.args(&sig.name, &sig.params, args, span)?;
+        if self.defs.db.as_ref().is_some_and(|db| db.service == id) && sig.name == "run" {
+            self.note_sql(args, None);
+        }
         self.need(&[id], "this call", span)?;
-        Ok((node(Kind::CallService(id, i, args), span), sig.ret.clone()))
+        Ok((node(Kind::CallService(id, i, nodes), span), sig.ret.clone()))
     }
 
     fn call_method(&mut self, recv: &Expr, m: &Name, args: &[Expr], span: Span) -> Res<Typed> {

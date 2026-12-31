@@ -6,7 +6,7 @@
     "inputSchema": {
       "type": "object",
       "properties": {
-        "topic": {"type": "string", "description": "One of: types, errors, methods, lists, services (files, time, layers for tests), json, libraries (what comes with Fire), dates, patterns (regular expressions), csv, math, collections (sets, queues), text, terminal, pages (websites and apps that look good), web (servers and APIs), ai (ask AI models), security, learning (train models), bits (bytes and fast numbers), cores, tests. Or a word to look up, such as sort_by. Leave it out for the basics."}
+        "topic": {"type": "string", "description": "One of: types, errors, methods, lists, services (files, time, layers for tests), json, libraries (what comes with Fire), dates, patterns (regular expressions), csv, math, collections (sets, queues), text, terminal, database (keep and find data with SQL), pages (websites and apps that look good), web (servers and APIs), ai (ask AI models), security, learning (train models), bits (bytes and fast numbers), cores, tests. Or a word to look up, such as sort_by. Leave it out for the basics."}
       },
       "additionalProperties": false
     },

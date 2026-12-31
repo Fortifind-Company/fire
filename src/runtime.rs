@@ -4,6 +4,7 @@
 use crate::ast::BinOp;
 use crate::check::REAL_SERVICES;
 use crate::crypto;
+use crate::database::{self, Database};
 use crate::diag::{Diag, Span};
 use crate::ir::*;
 use crate::json::{self, Shape};
@@ -21,7 +22,7 @@ use std::cell::{OnceCell, UnsafeCell};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::io::{BufRead, IsTerminal, Write};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 
 /// Values are copied on assignment. Lists and structs share memory until one copy changes.
@@ -233,6 +234,8 @@ struct Instance {
     /// Has room for every variable from the start, so pointers into it stay valid.
     state: UnsafeCell<Vec<Value>>,
     env: Env,
+    /// What a layer of the library `database` has opened. It closes with the layer.
+    database: OnceCell<Rc<Database>>,
 }
 
 /// The provider of each service, by service number.
@@ -269,6 +272,10 @@ pub struct Vm<'p> {
     /// A secret from the system and how many numbers were made.
     random: crypto::Random,
     connections: system::Connections,
+    /// All databases that were opened.
+    databases: Vec<Weak<Database>>,
+    /// Databases on the files of a `MemFs`, by their path. They last as long as the program.
+    pretended: Vec<(Rc<Instance>, String, Rc<Database>)>,
     /// Shapes of types for functions that read any type from JSON, and their numbers by where
     /// they come from.
     shapes: Vec<Rc<Vec<Shape>>>,
@@ -327,7 +334,12 @@ impl<'p> Vm<'p> {
         let env = (0..p.services)
             .map(|i| {
                 (i < REAL_SERVICES && real & (1 << i) != 0)
-                    .then(|| Rc::new(Instance { layer: None, state: UnsafeCell::default(), env: empty.clone() }))
+                    .then(|| Rc::new(Instance {
+                        layer: None,
+                        state: UnsafeCell::default(),
+                        env: empty.clone(),
+                        database: OnceCell::new(),
+                    }))
             })
             .collect();
         // Zeroed memory is a row of `Value::Int(0)`.
@@ -349,6 +361,8 @@ impl<'p> Vm<'p> {
             scratch: String::new(),
             random: Default::default(),
             connections: Default::default(),
+            databases: vec![],
+            pretended: vec![],
             shapes: vec![],
             shape_ids: HashMap::new(),
             out: std::io::BufWriter::new(std::io::stdout()),
@@ -686,7 +700,13 @@ impl<'p> Vm<'p> {
                 Err(RecvTimeoutError::Disconnected) => return result(Err("the server stopped".to_string())),
             };
             let place = format!("{} {}", request.method, request.url);
+            let open: Vec<_> = self.databases.iter().filter_map(Weak::upgrade).map(|d| (d.mark(), d)).collect();
             let r = self.call1(handle, &from_request(request), span).map(|v| to_response(&v));
+            if r.is_err() {
+                // The next request must not find half of a transaction.
+                open.iter().for_each(|(mark, d)| d.undo_to(mark));
+            }
+            drop(open);
             let r = r.and_then(|mut r| match web::check(&mut r) {
                 Some(why) => fail(span, format!("can't send the answer to {place}: {why}")),
                 None => Ok(r),
@@ -724,7 +744,12 @@ impl<'p> Vm<'p> {
         let layer = &p.layers[id];
         let mut state = Vec::with_capacity(args.len() + layer.state.len());
         state.extend(args.iter_mut().map(Value::take));
-        let inst = Rc::new(Instance { layer: Some(id), state: UnsafeCell::new(state), env: self.env.clone() });
+        let inst = Rc::new(Instance {
+            layer: Some(id),
+            state: UnsafeCell::new(state),
+            env: self.env.clone(),
+            database: OnceCell::new(),
+        });
         // Starting values can use the variables above them.
         let current = self.current.replace(inst.clone());
         let mut r = Ok(());
@@ -772,11 +797,16 @@ impl<'p> Vm<'p> {
                 return self.call_closure(&f, &mut args[1..], n.span);
             }
             Kind::CallService(s, m, _) => return self.call_service(*s, *m, args, n.span),
+            Kind::CallBuiltin(Builtin::Db(call, types), _) => return self.database(*call, *types, args, n.span),
             Kind::CallBuiltin(b, _) => return self.builtin(*b, args, n.span),
             Kind::FromJson(_, place, _) => {
                 let shapes = self.shape(place, &args[1..]);
-                let Value::Str(text) = &args[0] else { unreachable!("the checker saw a text") };
-                result(json::read(self.p, &self.shapes[shapes as usize], text))
+                let shapes = &self.shapes[shapes as usize];
+                result(match &args[0] {
+                    Value::Str(text) => json::read(self.p, shapes, text),
+                    Value::Struct(_, rows) => database::read(self.p, shapes, rows),
+                    v => unreachable!("the checker saw a text or rows, not {v:?}"),
+                })
             }
             Kind::Shape(place, _) => Value::Int(self.shape(place, args)),
             Kind::Method(m, ..) => {
@@ -788,6 +818,72 @@ impl<'p> Vm<'p> {
             }
             _ => unreachable!("`jit.rs` handles the rest"),
         })
+    }
+
+    /// What the library `database` calls.
+    #[inline(never)]
+    fn database(&mut self, call: DbCall, types: DbTypes, args: &[Value], span: Span) -> Run<Value> {
+        let p = self.p;
+        let sql = |v: &Value| {
+            let Value::Struct(_, f) = v else { unreachable!("expected a `Sql`, got {v:?}") };
+            let (Value::Str(text), Value::List(values)) = (&f[0], &f[1]) else { unreachable!("the fields of `Sql`") };
+            (text.clone(), values.clone())
+        };
+        let path = match (call, args) {
+            (DbCall::PutTogether, _) => return database::put_together(p, types, args).or_else(|why| fail(span, why)),
+            (DbCall::Insert, [Value::Str(table), row]) => return Ok(result(database::insert(p, types, table, row))),
+            (DbCall::Update, [Value::Str(table), row]) => return Ok(result(database::update(p, types, table, row))),
+            (_, [Value::Str(path), ..]) => path,
+            _ => unreachable!("the library has checked signatures"),
+        };
+        let db = match self.open_database(path) {
+            Ok(db) => db,
+            Err(why) => return Ok(result(Err(why))),
+        };
+        Ok(result(match (call, &args[1..]) {
+            (DbCall::Run, [q]) => {
+                let (text, values) = sql(q);
+                db.run(&text, &values).map(|(count, id)| record(types.changes, [Value::Int(count), Value::Int(id)]))
+            }
+            (DbCall::Rows, [q, Value::Int(limit)]) => {
+                let (text, values) = sql(q);
+                db.rows(&text, &values, *limit).map(|(columns, data)| record(types.rows, [texts(columns), raw(data)]))
+            }
+            (DbCall::Begin, []) => db.begin().map(|_| Value::Unit),
+            (DbCall::End, [Value::Bool(keep)]) => db.end(*keep).map(|_| Value::Unit),
+            _ => unreachable!("the library has checked signatures"),
+        }))
+    }
+
+    /// The database of the layer that is running. It opens when it is used for the first time.
+    fn open_database(&mut self, path: &str) -> Result<Rc<Database>, String> {
+        let layer = self.current.clone().expect("only layers use a database");
+        if let Some(db) = layer.database.get() {
+            return Ok(db.clone());
+        }
+        let files = if database::is_in_memory(path) { None } else { self.env[FS].clone() };
+        let db = match files {
+            // A program that is tested must not reach real files.
+            Some(files) if files.layer == Some(MEM_FS) => {
+                let same = |(f, p, _): &&(Rc<Instance>, String, Rc<Database>)| Rc::ptr_eq(f, &files) && p == path;
+                match self.pretended.iter().find(same) {
+                    Some((_, _, db)) => db.clone(),
+                    None => {
+                        let db = Rc::new(Database::open("")?);
+                        self.pretended.push((files, path.to_string(), db.clone()));
+                        db
+                    }
+                }
+            }
+            Some(files) if files.layer.is_some() => {
+                return Err(format!("can't open {path}: a database needs the real `Fs` or `MemFs`, not another layer"));
+            }
+            _ => Rc::new(Database::open(path)?),
+        };
+        self.databases.retain(|d| d.strong_count() > 0);
+        self.databases.push(Rc::downgrade(&db));
+        let _ = layer.database.set(db.clone());
+        Ok(db)
     }
 
     #[inline(never)]
@@ -890,6 +986,9 @@ fn result(r: Result<Value, String>) -> Value {
 const OUTPUT: u32 = 3;
 const FILE_INFO: u32 = 4;
 const CONNECTION: u32 = 5;
+/// The number of the service `Fs`, and of its layer `MemFs`.
+const FS: usize = 1;
+const MEM_FS: usize = 1;
 
 fn record<const N: usize>(id: u32, fields: [Value; N]) -> Value {
     Value::Struct(id, fields.into_iter().collect())

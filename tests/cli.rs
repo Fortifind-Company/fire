@@ -167,7 +167,7 @@ fn examples_pass() {
             continue;
         }
         // These run until they are stopped or need the internet, so only their tests run here.
-        let alone = ["site.fire", "cafe.fire", "tasks.fire", "weather.fire", "guard.fire", "tidy.fire"].iter().any(|n| f.ends_with(n));
+        let alone = ["site.fire", "shop.fire", "cafe.fire", "tasks.fire", "weather.fire", "guard.fire", "tidy.fire"].iter().any(|n| f.ends_with(n));
         for cmd in if alone { &["test"][..] } else { &["test", "run"] } {
             let mut args = vec![*cmd, f.to_str().unwrap()];
             if *cmd == "run" && f.ends_with("names.fire") {

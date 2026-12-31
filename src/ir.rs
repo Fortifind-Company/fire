@@ -135,6 +135,30 @@ pub enum Builtin {
     Product,
     // The library `patterns` calls this.
     IsLetter,
+    // The library `database` calls these.
+    Db(DbCall, DbTypes),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DbCall {
+    /// Makes a `Sql` from a text with values in it.
+    PutTogether,
+    Insert,
+    Update,
+    // The first argument of these is the path of the database.
+    Run,
+    Rows,
+    Begin,
+    End,
+}
+
+/// The numbers of the types `Sql`, `SqlValue`, `Changes` and `Rows`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DbTypes {
+    pub sql: u32,
+    pub value: u32,
+    pub changes: u32,
+    pub rows: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

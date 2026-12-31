@@ -68,7 +68,7 @@ pub fn fill(shapes: &[Shape], params: &[Rc<Vec<Shape>>]) -> Vec<Shape> {
 const MAX_DEPTH: usize = 500;
 
 /// The name of a field in JSON. A field called `in_` stands for `in`, which can't be a name in Fire.
-fn json_name(name: &str) -> &str {
+pub fn json_name(name: &str) -> &str {
     match name.strip_suffix('_') {
         Some(word) if crate::lexer::KEYWORDS.contains(&word) => word,
         _ => name,
@@ -579,5 +579,10 @@ pub fn parse(text: &str) -> Result<Json, String> {
 
 /// Reads a value of the first shape in `shapes`.
 pub fn read(p: &Program, shapes: &[Shape], text: &str) -> Result<Value, String> {
-    Builder { p, shapes, path: String::new() }.build(0, parse(text)?)
+    read_part(p, shapes, 0, text)
+}
+
+/// Reads a value of any shape in `shapes`.
+pub fn read_part(p: &Program, shapes: &[Shape], shape: usize, text: &str) -> Result<Value, String> {
+    Builder { p, shapes, path: String::new() }.build(shape, parse(text)?)
 }

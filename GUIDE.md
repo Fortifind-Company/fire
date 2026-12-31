@@ -100,7 +100,7 @@ Also `Fs.read_text(path) -> str?`, `Fs.write_text(path, text) -> bool`, `Random.
 
 ## Topics
 
-`fire guide <topic>` tells more, `fire guide sort_by` finds where a word is explained, and `fire guide all` gives everything. With tools, call `fire_guide` with a `topic`: `types` (your own, generic ones), `errors`, `methods` (all of them), `lists` (and maps), `services` (files, tests without real ones), `json`, `libraries` (what comes with Fire), `dates`, `patterns` (search in text), `csv`, `math`, `collections` (sets, queues), `text`, `terminal`, `pages` (websites and apps that look good, without HTML), `web` (servers and APIs), `ai` (ask AI models), `security`, `learning` (train models), `bits` (bytes, fast numbers), `cores` (use all processors), `tests` (tests, several files, making an `.exe`).
+`fire guide <topic>` tells more, `fire guide sort_by` finds where a word is explained, and `fire guide all` gives everything. With tools, call `fire_guide` with a `topic`: `types` (your own, generic ones), `errors`, `methods` (all of them), `lists` (and maps), `services` (files, tests without real ones), `json`, `libraries` (what comes with Fire), `dates`, `patterns` (search in text), `csv`, `math`, `collections` (sets, queues), `text`, `terminal`, `database` (keep and find data, SQL), `pages` (websites and apps that look good, without HTML), `web` (servers and APIs), `ai` (ask AI models), `security`, `learning` (train models), `bits` (bytes, fast numbers), `cores` (use all processors), `tests` (tests, several files, making an `.exe`).
 
 ## Types of your own
 
@@ -307,6 +307,7 @@ Each needs its `import` at the top of the file. Their functions can be called li
 | `import "collections"` | sets, queues, groups, shortest ways |
 | `import "text"` | padding, wrapping, words, numbers with 2 places |
 | `import "terminal"` | command line options, colors, tables, questions |
+| `import "database"` | keeping data in a file, with SQL: topic `database` |
 | `import "ui"` | pages and apps: topic `pages` |
 | `import "crypto"` | passwords, encryption: topic `security` |
 | `import "learn"` | training models: topic `learning` |
@@ -481,6 +482,87 @@ test "options" { assert greet(["Ada", "--times", "2"]) == .Ok("Hello Ada\nHello 
 - `text.paint(.Red)` (`.Green` `.Yellow` `.Blue` `.Violet` `.Cyan` `.Gray` `.Bold` `.Underlined`) `text_table(columns, rows)` `progress_line(part, width)`
 - `read_options(args, switches, names) -> Result<Options, str>`, then `words` `is_on(name)` `option(name) -> str?`
 - Questions need `Console`: `ask_person("Name?") -> str?` `confirm("Delete it?") -> bool` `pick_from("Which one?", ["tea", "cake"]) -> int?`
+
+## Database: keep data and find it again
+
+`import "database"` gives a program a SQLite database: one file, nothing to install. Use it for users, orders, messages and everything else that grows; for a few settings, `to_json` and a file are enough.
+
+```fire
+import "database"
+
+enum Level { Basic, Gold }
+struct NewUser { name: str, age: int?, level: Level, tags: [str] }
+struct User { id: int, name: str, age: int?, level: Level, tags: [str] }
+
+fn make_tables() -> Result<Changes, str> needs { Db } {
+    Db.run("
+        create table if not exists users (
+            id integer primary key, name text not null unique, age integer, level text not null, tags text not null
+        );
+        create table if not exists orders (
+            id integer primary key, user_id integer not null references users (id), cents integer not null
+        );
+        create index if not exists orders_of_user on orders (user_id);
+    ")
+}
+
+// `${...}` in SQL is always a value and never a piece of SQL, so what people type in is safe here.
+fn search(part: str, ids: [int]) -> Result<[User], str> needs { Db } {
+    find("select * from users where name like '%' || ${part} || '%' and id in ${ids} order by name")
+}
+
+fn buy(user_id: int, prices: [int]) -> Result<int, str> needs { Db } {
+    transaction(() => {                                     // all of it, or nothing if there is an error
+        for cents in prices {
+            Db.run("insert into orders (user_id, cents) values (${user_id}, ${cents})")?
+        }
+        let total: int? = find_one("select sum(cents) from orders where user_id = ${user_id}")?
+        .Ok(total ?? 0)
+    })
+}
+
+fn work() -> Result<(), str> needs { Db } {
+    make_tables()?
+    let id = insert("users", NewUser { name: "Ada", age: none, level: .Gold, tags: ["math"] })?
+    let user: User? = find_one("select * from users where id = ${id}")?
+    match user {
+        some(u) => { update("users", User { ..u, age: some(36) })? }    // the row with this `id`
+        none => print("nobody")
+    }
+    print(buy(id, [250, 1200])?)                            // 1450
+    let changed = Db.run("delete from orders where cents < ${1000}")?
+    print("${changed.count} removed")                       // 1 removed
+    .Ok(())
+}
+
+fn start() needs { Fs } {
+    provide { Database("shop.db") } {                       // the file is made if it isn't there
+        match work() {
+            .Ok(_) => print("done")
+            .Err(why) => print(why)
+        }
+    }
+}
+
+test "finds users" {
+    provide { MemDb } {                                     // an empty database, only in memory
+        assert work() == .Ok(())
+        assert search("AD", [1, 2]) == .Ok([User { id: 1, name: "Ada", age: some(36), level: .Gold, tags: ["math"] }])
+    }
+}
+```
+
+- `find(sql) -> Result<[T], str>` and `find_one(sql) -> Result<T?, str>` (the first row, or `none`, also for the `sum` of no rows) need the type of a row: `let users: [User] = find("...")?`. A struct takes the columns with the names of its fields. For one column write `[int]` or `[str]`, and for any columns `[[str: Json]]`.
+- `Db.run(sql) -> Result<Changes, str>` is for everything else, and runs several commands with `;` between them. `Changes { count: int, id: int }` has the number of changed rows and the id of the last new one.
+- `insert(table, row) -> Result<int, str>` gives the new id and leaves out fields that are `none`. `insert_all(table, rows)` is much faster for many. `update(table, row) -> Result<bool, str>` is false if no row has this `id`.
+- `transaction(work)` can be inside another. Many changes in one transaction are also many times faster than one by one.
+- In columns, `bool` is 0 or 1, a variant without values is its name as text, and lists, maps and structs are JSON, for `json_each` and `json_extract` in SQL. `bytes` and `floats` go into a `blob`.
+- `where age = ${age}` never finds a missing value. If `age` may be `none`, write `where age is ${age}`.
+- `fire check` compares the SQL with the tables that the program makes and with the fields of your structs.
+- To build SQL from parts: `let part: Sql = "age > ${18}"`, then `find("select * from users where ${part}")`. `joined_sql(parts, " and ")` puts a `[Sql]` together. `sql_name(name)` is for the name of a table or column that is only known later, and `raw_sql(text)` for SQL from a file. Never use `raw_sql` for what people type in.
+- Servers can use one `Database` around `Server.listen`. If a request stops with an error, its open transactions are undone.
+- Full-text search is there too: `create virtual table notes using fts5(title, body)`, then `where notes match ${words} order by rank`.
+- While a program runs, `shop.db-wal` and `shop.db-shm` belong to the file. Copy the database after the program has ended, or with `Db.run("vacuum into ${"copy.db"}")`. Several programs can use it at once, but writing is then much slower, so let one server write if there is a lot. After a power cut the last changes may be missing, but the file isn't damaged.
 
 ## Pages and apps that look good
 

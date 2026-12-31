@@ -4,6 +4,7 @@ mod ast;
 mod bytes;
 mod check;
 mod crypto;
+mod database;
 mod diag;
 mod exhaustive;
 mod files;
@@ -141,7 +142,7 @@ fn prelude(sources: &mut Sources) -> Vec<Item> {
 const _: () = assert!(LIBRARIES.len() as u32 + 1 == diag::BUILT_IN);
 
 /// `import "ui"` adds a library that is part of Fire and written in it.
-const LIBRARIES: [(&str, fn() -> String); 10] = [
+const LIBRARIES: [(&str, fn() -> String); 11] = [
     ("ui", ui_library),
     ("crypto", || include_str!("crypto.fire").to_string()),
     ("learn", || include_str!("learn.fire").to_string()),
@@ -152,6 +153,7 @@ const LIBRARIES: [(&str, fn() -> String); 10] = [
     ("collections", || include_str!("lib/collections.fire").to_string()),
     ("text", || include_str!("lib/text.fire").to_string()),
     ("terminal", || include_str!("lib/terminal.fire").to_string()),
+    ("database", || include_str!("lib/database.fire").to_string()),
 ];
 
 /// The library that declares this function or type, for a program that doesn't import it.
@@ -176,6 +178,7 @@ fn missing_import(path: &str) -> Option<String> {
         "hashlib" | "secrets" | "bcrypt" | "security" => "crypto",
         "html" | "web" | "pages" | "react" => "ui",
         "torch" | "learning" | "ml" => "learn",
+        "sqlite" | "sqlite3" | "sql" | "db" | "databases" | "sqlalchemy" | "rusqlite" | "better-sqlite3" | "orm" => "database",
         name => name,
     };
     if LIBRARIES.iter().any(|(name, _)| *name == instead) {
@@ -267,8 +270,9 @@ fn load(files: &Files, file: &str) -> Option<(ir::Program, Sources)> {
     let loaded = parse(&mut sources, file, &text).and_then(|own| {
         load_imports(files, &mut sources, own, path.parent().unwrap_or(Path::new("")), &mut seen, &mut items)
     });
-    let errs = match loaded.and_then(|_| check::check(&items)) {
-        Ok((mut p, _)) => {
+    let checked = loaded.and_then(|_| check::check(&items)).and_then(|(p, defs)| defs.check_sql().map(|_| p));
+    let errs = match checked {
+        Ok(mut p) => {
             p.items = Some(Arc::new(items));
             return Some((p, sources));
         }

@@ -22,6 +22,7 @@ const HABITS: &[(&str, &str, &str)] = &[
     ("for i, x in enumerate([1]) { }", "for i, x in list", "for i, x in [1] { print(\"ok\") }"),
     ("print(sqrt(4.0))", "it is a method: `x.sqrt(...)`", "if 4.0.sqrt() == 2.0 { print(\"ok\") }"),
     ("let m = [\"a\": 1]\nfor k, v in m.items() { }", "for key, value in map", "let m = [\"ok\": 1]\nfor key, value in m { print(key) }"),
+    ("let f: Result<int, str> = .Ok(1)\nprint(f ?? 2)", "`match x { .Ok(v) => v, .Err(why) => other }`", "let f: Result<int, str> = .Err(\"no\")\nif match f { .Ok(v) => v, .Err(why) => 2 } == 2 { print(\"ok\") }"),
     ("if true { pass }", "an empty block is `{ }`", "if true { }\nprint(\"ok\")"),
     ("let a: int? = none\nif a is none { }", "x.is_none()", "let a: int? = none\nif a.is_none() && a == none { print(\"ok\") }"),
     ("if 1 = 1 { }", "write `==`", "if 1 == 1 { print(\"ok\") }"),

@@ -6,7 +6,7 @@ mod common;
 use common::*;
 use std::time::Instant;
 
-const ALL: [&str; 10] = ["ui", "crypto", "learn", "dates", "patterns", "csv", "math", "collections", "text", "terminal"];
+const ALL: [&str; 11] = ["database", "ui", "crypto", "learn", "dates", "patterns", "csv", "math", "collections", "text", "terminal"];
 
 /// `main` with these libraries prints exactly these lines.
 fn with(libraries: &[&str], body: &str, want: &str) {

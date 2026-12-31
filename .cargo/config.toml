@@ -1,3 +1,8 @@
 # Programs made with `fire build` must run on computers without the Visual C++ runtime.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# How SQLite is compiled: without counting its memory, which takes time, with functions such as
+# `sqrt`, and with "names" in double quotes that are never taken for texts.
+[env]
+LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_ENABLE_MATH_FUNCTIONS -DSQLITE_DQS=0"
