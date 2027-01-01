@@ -167,7 +167,25 @@ async function start(what, uri) {
   const execution = new vscode.ProcessExecution(fire, [what, file], { cwd: path.dirname(file) })
   const task = new vscode.Task({ type: 'fire', what, file }, vscode.TaskScope.Workspace, `${what} ${path.basename(file)}`, 'fire', execution, [])
   task.presentationOptions = { clear: true, focus: what === 'run', panel: vscode.TaskPanelKind.Shared }
-  return vscode.tasks.executeTask(task)
+  return launch(task)
+}
+
+/** In some editors (Kiro 1.6) the first program of a window ends before it began: no process, no exit code. Then once more. */
+async function launch(task, again = true) {
+  const dead = new Set()
+  const ended = new Set()
+  let ours
+  const look = () => {
+    if (!ended.has(ours)) return
+    listeners.forEach((listener) => listener.dispose())
+    if (again && dead.has(ours)) launch(task, false)
+  }
+  const listeners = [
+    vscode.tasks.onDidStartTaskProcess((event) => event.processId === undefined && dead.add(event.execution)),
+    vscode.tasks.onDidEndTask((event) => { ended.add(event.execution); look() })
+  ]
+  ours = await vscode.tasks.executeTask(task)
+  look()
 }
 
 module.exports = { activate, findFire, read }
