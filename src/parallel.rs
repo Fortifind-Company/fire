@@ -12,7 +12,7 @@ use crate::memory;
 use crate::rows::Rows;
 use crate::runtime::{fail, Closure, Run, Value, Vm};
 use crate::text::Text;
-use crate::values::Key;
+use crate::values::{Key, Map};
 use std::cell::UnsafeCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -219,7 +219,14 @@ fn in_functions(v: &Value, look: &mut impl FnMut(&Closure) -> Option<usize>) -> 
         Value::Some(v) => in_functions(v, look),
         Value::List(vs) => vs.iter().find_map(|v| in_functions(v, look)),
         Value::Struct(_, vs) | Value::Variant(_, _, vs) => vs.iter().find_map(|v| in_functions(v, look)),
-        Value::Map(m) => m.unordered().find_map(|(k, v)| in_functions(&k.0, look).or_else(|| in_functions(v, look))),
+        Value::Map(m) => {
+            let mut found = None;
+            m.all(|k, v| {
+                found = in_functions(k, look).or_else(|| in_functions(v, look));
+                found.is_none()
+            });
+            found
+        }
         _ => None,
     }
 }
@@ -241,7 +248,12 @@ fn copy(vm: &Vm, v: &Value) -> Value {
         Value::Bools(vs) => Value::Bools(Rc::new(Vec::clone(vs))),
         Value::Rows(vs) => Value::Rows(Rc::new(Rows::clone(vs))),
         Value::Map(m) => {
-            Value::Map(Rc::new(m.unordered().map(|(k, v)| (Key(copy(vm, &k.0)), copy(vm, v))).collect()))
+            let mut new = Map::default();
+            m.all(|k, v| {
+                new.set(&Key(copy(vm, k)), copy(vm, v));
+                true
+            });
+            Value::Map(Rc::new(new))
         }
         Value::Fn(c) => {
             compiled(vm.program(), c.func.number.get());
@@ -267,13 +279,15 @@ fn unshare(v: &mut Value) {
         Value::Bools(vs) => drop(Rc::make_mut(vs)),
         Value::Rows(vs) => drop(Rc::make_mut(vs)),
         Value::Map(m) => {
-            let one = |(k, v): (&Key, &Value)| {
-                let (mut k, mut v) = (k.0.clone(), v.clone());
+            let mut new = Map::default();
+            m.all(|k, v| {
+                let (mut k, mut v) = (k.clone(), v.clone());
                 unshare(&mut k);
                 unshare(&mut v);
-                (Key(k), v)
-            };
-            *m = Rc::new(m.unordered().map(one).collect());
+                new.set(&Key(k), v);
+                true
+            });
+            *m = Rc::new(new);
         }
         Value::Struct(_, vs) | Value::Variant(_, _, vs) => vs.own_mut().iter_mut().for_each(unshare),
         Value::Bytes(b) => drop(Rc::make_mut(b)),

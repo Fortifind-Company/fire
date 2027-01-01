@@ -28,6 +28,7 @@ mod parser;
 mod repl;
 mod rows;
 mod runtime;
+mod start;
 mod state;
 mod system;
 mod text;

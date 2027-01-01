@@ -414,3 +414,79 @@ test "enums inside enums" {
     assert size(.Both(.Dot, .Dot)) == 2 && size(.Both(.Dot, .Circle(1))) == 4 && size(.Both(.Box(9, 1), .Circle(2))) == 7
     assert size(.Both(.Box(9, 2), .Circle(1))) == 21 && size(.Both(.Both(.Dot, .Dot), .Dot)) == 3
 }
+
+// The condition and the body read the same place. In between it may have changed.
+fn read(v: [int], i: int) -> int { v.slice(i, i + 1).fold(0, (a, b) => a + b) }
+
+test "what a condition has just read" (xs: [int]) {
+    let all = xs.map(x => x % 50)
+    let mut sum = 0
+    let mut same = 0
+    let mut v = all
+    let mut i = 0
+    while i < v.len() && v[i] > 0 {
+        sum += v[i]
+        same += read(v, i)
+        v[i] = v[i] - 7
+        sum += v[i]
+        same += read(v, i)
+        if v[i] <= 0 || v[i] % 3 == 0 { i += 1 }
+    }
+    i = 0
+    while i + 1 < v.len() && v[i] < 30 {
+        let old = v[i]
+        i += 1
+        sum += v[i] - old
+        same += read(v, i) - read(v, i - 1)
+        let i = 0
+        sum += v[i]
+        same += read(v, 0)
+    }
+    i = 0
+    while i < v.len() && (v[i] > 9 || i < 5) {
+        let before = v
+        v = all
+        sum += v[i] * 3
+        same += read(all, i) * 3
+        v = before
+        v[i] += 1
+        sum += v[i] + before[i]
+        same += read(before, i) * 2 + 1
+        i += 1
+    }
+    assert sum == same
+}
+
+test "what a condition has just read elsewhere" {
+    let mut rows = [[5, 1], [4, 2]]
+    let mut y = 0
+    let mut seen = []
+    while y < 2 && rows[y][0] > 0 {
+        seen.push(rows[y][0])
+        rows[y][0] -= 3
+        seen.push(rows[y][0])
+        rows[y] = [rows[y][0], 0]
+        if rows[y][0] < 2 { y += 1 }
+    }
+    assert seen == [5, 2, 2, -1, 4, 1]
+    let mut ps = [P { x: 3, y: 0.5 }, P { x: 1, y: 2.5 }]
+    let mut total = 0.0
+    while ps[0].x > 0 && ps[1].y < 9.0 {
+        total += ps[1].y
+        ps[0] = P { x: ps[0].x - 1, y: ps[1].y }
+        ps[1].y += ps[0].x.to_float()
+        total += ps[1].y
+    }
+    assert total == 2.5 + 4.5 + 4.5 + 5.5 + 5.5 + 5.5 && ps == [P { x: 0, y: 5.5 }, P { x: 1, y: 5.5 }]
+    let mut left = [7: 3]
+    let mut k = 7
+    let mut found = []
+    while left[k] > 0 {
+        left[k] -= 1
+        left[k + 1] = left[k] - 1
+        found.push(left[k])
+        k += 1
+        found.push(left[k])
+    }
+    assert found == [2, 1, 0, -1]
+}

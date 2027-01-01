@@ -124,7 +124,7 @@ fn write_map(p: &Program, m: &Map, out: &mut String) -> Result<(), String> {
             k => write_str(&show_text(p, k), out),
         }
         out.push(':');
-        write(p, v, out)
+        write(p, &v, out)
     })
 }
 

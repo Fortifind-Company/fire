@@ -18,11 +18,13 @@ use crate::diag::Diag;
 use crate::foreign::{self, Word};
 use crate::known::{Known, ANY, LENGTH};
 use crate::moves;
+use crate::start::{self, Memory, Start, MOST_HEAT};
 use crate::state::{calm, same, State};
 use crate::runtime::{rt, Failure, Value, MAX_CALLS, MAX_FRAME};
 use crate::ir::*;
 use cranelift_codegen::entity::SecondaryMap;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
+use cranelift_codegen::ir::SourceLoc;
 use cranelift_codegen::ir::types::{F32, F64, I64, I8};
 use cranelift_codegen::ir::{
     self, AbiParam, BlockArg, InstBuilder, MemFlagsData, SigRef, Signature, TrapCode, Type, Value as V,
@@ -33,7 +35,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{default_libcall_names, FuncId, Module};
 use crate::text::Text;
-use crate::values::Fields;
+use crate::values::{Fields, Map};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -210,6 +212,8 @@ enum Stepped<'p> {
     /// A field of an item in a list of small structs: the kind, the field, and the item.
     Part(Flat, usize, V, &'p Node),
     Key(usize, &'p Node),
+    /// A key that is an int in a register.
+    Number(V, &'p Node),
 }
 
 impl<'p> Stepped<'p> {
@@ -290,7 +294,7 @@ struct Jit<'p> {
     todo: Vec<(&'p Func, bool)>,
 }
 
-fn new_module() -> JITModule {
+fn new_module() -> (JITModule, Start) {
     let mut flags = settings::builder();
     let check = if cfg!(debug_assertions) { "true" } else { "false" };
     for (name, value) in [
@@ -298,25 +302,33 @@ fn new_module() -> JITModule {
         ("enable_verifier", check),
         ("probestack_strategy", "inline"),
         ("enable_probestack", "true"),
-        // The start of a line in the processor's cache, or the speed depends on what is before it.
-        ("log2_min_function_alignment", "6"),
+        // For `start.rs`.
+        ("machine_code_cfg_info", "true"),
     ] {
         flags.set(name, value).expect("a known setting");
     }
     let isa = cranelift_native::builder().expect("Fire supports this processor");
     let isa = isa.finish(settings::Flags::new(flags)).expect("the settings go together");
-    JITModule::new(JITBuilder::with_isa(isa, default_libcall_names()))
+    let mut builder = JITBuilder::with_isa(isa, default_libcall_names());
+    let start = Start::default();
+    // Other processors need more care with new code.
+    if cfg!(target_arch = "x86_64") {
+        builder.memory_provider(Box::new(Memory::new(&start)));
+    }
+    (JITModule::new(builder), start)
 }
 
 /// A few small functions with a module of their own. Their code is never freed.
 pub struct Small {
     pub module: JITModule,
+    start: Start,
     table: Table,
 }
 
 impl Small {
     pub fn new() -> Small {
-        Small { module: new_module(), table: Table::default() }
+        let (module, start) = new_module();
+        Small { module, start, table: Table::default() }
     }
 
     pub fn add(&mut self, sig: Signature, build: impl FnOnce(&mut FunctionBuilder)) -> FuncId {
@@ -327,7 +339,7 @@ impl Small {
         build(&mut b);
         b.seal_all_blocks();
         b.finalize(self.module.target_config());
-        self.module.define_function(id, &mut ctx).expect("the code is valid");
+        start::define(&mut self.module, &self.start, id, &mut ctx);
         self.table.note(&self.module, id, &ctx);
         id
     }
@@ -343,7 +355,7 @@ impl Small {
 
 /// Compiles these functions and everything they use. The code is never freed.
 pub fn compile<'p>(p: &'p Program, roots: impl Iterator<Item = &'p Func>) -> Result<(), Diag> {
-    let module = new_module();
+    let (module, start) = new_module();
     let mut table = Table::default();
     // Only a crash in a library looks at the frames.
     let watched = !p.libraries.is_empty();
@@ -358,7 +370,7 @@ pub fn compile<'p>(p: &'p Program, roots: impl Iterator<Item = &'p Func>) -> Res
         let id = if fast { jit.fast_id(f).expect("it has one") } else { jit.id(f) };
         ctx.func.signature = jit.signature(f, fast);
         Gen::new(FunctionBuilder::new(&mut ctx.func, &mut fctx), &mut jit, f, fast).function()?;
-        jit.module.define_function(id, &mut ctx).expect("the code is valid");
+        start::define(&mut jit.module, &start, id, &mut ctx);
         if watched {
             table.note(&jit.module, id, &ctx);
         }
@@ -373,7 +385,7 @@ pub fn compile<'p>(p: &'p Program, roots: impl Iterator<Item = &'p Func>) -> Res
         let entry = jit.module.declare_anonymous_function(&sig).expect("a valid signature");
         ctx.func.signature = sig;
         jit.entry(FunctionBuilder::new(&mut ctx.func, &mut fctx), f, id);
-        jit.module.define_function(entry, &mut ctx).expect("the code is valid");
+        start::define(&mut jit.module, &start, entry, &mut ctx);
         if watched {
             table.note(&jit.module, entry, &ctx);
         }
@@ -470,6 +482,12 @@ fn is_short(s: &str) -> bool {
     (1..=8).contains(&s.len())
 }
 
+/// How often the body of a loop probably runs, how seldom a version of it is needed that was made for
+/// the worst case, and how seldom one of several branches. All as a power of two.
+const LOOP: i32 = 4;
+const RARE: i32 = 6;
+const HALF: i32 = 1;
+
 /// The most work that is done for nothing to save a jump.
 const MOST_BOTH: usize = 4;
 
@@ -498,6 +516,74 @@ fn always<'a>(n: &'a Node, found: &mut Vec<&'a Node>) {
         }
         _ => {}
     }
+}
+
+/// The items of lists in variables that this condition read when it was true.
+fn read_by<'a>(c: &'a Node, found: &mut Vec<&'a Node>) {
+    if let Kind::Binary(BinOp::And, a, b) = &c.kind {
+        read_by(a, found);
+        return read_by(b, found);
+    }
+    let mut all = vec![];
+    always(c, &mut all);
+    let in_list = |n: &&Node| matches!(&n.kind, Kind::Index(l, _) | Kind::Item(_, l, _) if matches!(l.kind, Kind::Load(Loc::Local(_))));
+    found.extend(all.into_iter().filter(in_list));
+}
+
+/// An item that the condition of a loop reads, and that the body reads again.
+struct Read<'p> {
+    first: &'p Node,
+    again: Vec<&'p Node>,
+    parts: Vec<Variable>,
+    /// Whether there already is code that puts it into these variables.
+    done: bool,
+}
+
+fn has_variable(n: &Node, slot: usize) -> bool {
+    let (mut inside, mut here) = (false, false);
+    moves::parts(n, &mut |x, _| inside |= has_variable(x, slot), &mut |i| here |= i == slot);
+    inside || here
+}
+
+/// Finds where the body of a loop reads items that the condition has just read, before anything
+/// changes them. Gives the node in the condition and the one in the body.
+fn read_again<'a>(c: &'a Node, body: &'a Node) -> Vec<(&'a Node, &'a Node)> {
+    fn find<'a>(n: &'a Node, read: &[&'a Node], found: &mut Vec<(&'a Node, &'a Node)>) {
+        match read.iter().find(|r| same(r, n)) {
+            Some(r) => found.push((r, n)),
+            None => moves::parts(n, &mut |x, _| find(x, read, found), &mut |_| {}),
+        }
+    }
+    let (mut read, mut found) = (vec![], vec![]);
+    read_by(c, &mut read);
+    let body = one(body);
+    let steps = if let Kind::Block(xs, _) = &body.kind { xs } else { std::slice::from_ref(body) };
+    for x in steps {
+        let changed = match &x.kind {
+            Kind::Let(slot, v) if quiet(v) => {
+                find(v, &read, &mut found);
+                *slot
+            }
+            Kind::Assign(Place { root: Loc::Local(slot), steps, .. }, _, v) if quiet(v) => {
+                let calm = steps.iter().all(|s| match s {
+                    Step::Field(..) => true,
+                    Step::Index(i) | Step::Item(_, i) | Step::Key(i) => quiet(i),
+                });
+                if !calm {
+                    break;
+                }
+                find(v, &read, &mut found);
+                *slot
+            }
+            Kind::If(c, ..) if quiet(c) => {
+                find(c, &read, &mut found);
+                break;
+            }
+            _ => break,
+        };
+        read.retain(|r| !has_variable(r, changed));
+    }
+    found
 }
 
 /// For a number that is some variable times `a` plus `b`: the variable, `a`, `b`, and between which
@@ -845,6 +931,13 @@ struct Gen<'a, 'p> {
     max_tmp: usize,
     loops: Vec<Loop>,
     held: Vec<Held>,
+    /// Where an int was found in the map in a variable. Programs often read `m[k]` and then change it.
+    /// This can be wrong, so the key there is always compared.
+    looked: Vec<(usize, &'p Node, Variable)>,
+    /// How often the code that is being made probably runs, as a power of two.
+    heat: i32,
+    /// What the conditions of the loops around this read, for use in their bodies.
+    read: Vec<Read<'p>>,
     /// Of these, the ones that nothing else shares while the loop runs.
     owned: Vec<usize>,
     proof: Proof<'p>,
@@ -913,6 +1006,9 @@ impl<'a, 'p> Gen<'a, 'p> {
             max_tmp: 0,
             loops: vec![],
             held: vec![],
+            looked: vec![],
+            heat: 0,
+            read: vec![],
             owned: vec![],
             proof: Proof::default(),
             seen: vec![],
@@ -1460,6 +1556,12 @@ impl<'a, 'p> Gen<'a, 'p> {
         for _ in provides..self.fails.len() - 1 {
             self.rt(rt::pop_env as *const u8, &[self.vm], None);
         }
+    }
+
+    /// The code from here on runs this much more often, as a power of two.
+    fn heat(&mut self, more: i32) {
+        self.heat += more;
+        self.b.set_srcloc(SourceLoc::new(self.heat.clamp(0, MOST_HEAT as i32) as u32));
     }
 
     /// Runs the body of a loop. It continues at `next`.
@@ -2157,20 +2259,17 @@ impl<'a, 'p> Gen<'a, 'p> {
     fn get_or(&mut self, map: &'p Node, key: &'p Node, other: &'p Node, r: Repr) -> Val {
         let tmp = self.tmp;
         let (whole, i) = self.both(map, key);
-        let map = self.place_of(whole);
-        let (found, key) = self.find(map, i);
-        if !matches!(i, Val::Borrow(..)) {
-            self.drop_at(key.0, key.1);
-        }
+        let place = self.place_of(whole);
+        let (no, join) = (self.b.create_block(), self.join_block(r));
+        let (found, at) = self.find(place, (map, key), i, no);
         let used = tmp + matches!(whole, Val::Temp(_)) as usize;
-        let (yes, no, join) = (self.b.create_block(), self.b.create_block(), self.join_block(r));
-        self.branch(found, yes, no);
+        self.drop_key(i, at);
         self.tmp = used;
-        self.b.switch_to_block(yes);
         let x = self.part(whole, found, 0, r);
         self.end_branch(x, r, join, tmp);
-        self.tmp = used;
         self.b.switch_to_block(no);
+        self.drop_key(i, at);
+        self.tmp = used;
         self.free(whole);
         let x = self.eval(other);
         self.known.unsure(other);
@@ -2392,6 +2491,25 @@ impl<'a, 'p> Gen<'a, 'p> {
 
     /// `whole[index]`, for lists, maps and packed lists.
     fn index(&mut self, n: &'p Node, whole: &'p Node, index: &'p Node, kind: Whole) -> Val {
+        let r = self.f.repr(n.ty);
+        if let Some(read) = self.read.iter().find(|x| x.again.iter().any(|a| std::ptr::eq(*a, n)) && x.done) {
+            let parts: Vec<V> = read.parts.iter().map(|v| self.b.use_var(*v)).collect();
+            if kind == Whole::Tight(Tight::Bytes) {
+                self.facts[parts[0]] = Known::between(0, 255);
+            }
+            return Self::of_pieces(r, &parts);
+        }
+        let v = self.find_item(n, whole, index, kind);
+        let Some(i) = self.read.iter().position(|x| std::ptr::eq(x.first, n)) else { return v };
+        let parts = self.in_pieces(v, r);
+        for (i, v) in self.read[i].parts.iter().zip(&parts) {
+            self.b.def_var(*i, *v);
+        }
+        self.read[i].done = true;
+        Self::of_pieces(r, &parts)
+    }
+
+    fn find_item(&mut self, n: &'p Node, whole: &'p Node, index: &'p Node, kind: Whole) -> Val {
         let row = match &whole.kind {
             Kind::Index(list, row) => match list.kind {
                 Kind::Load(Loc::Local(slot)) => self.row(slot, row),
@@ -2437,24 +2555,34 @@ impl<'a, 'p> Gen<'a, 'p> {
             i = key(self);
             v = self.eval(whole);
         } else {
-            let whole = self.eval(whole);
-            v = if quiet(index) || !matches!(whole, Val::Borrow(..)) { whole } else { Val::Temp(self.to_temp(whole)) };
+            let x = self.eval(whole);
+            v = if quiet(index) || !matches!(x, Val::Borrow(..)) { x } else { Val::Temp(self.to_temp(x)) };
             i = key(self);
         }
         let (at, offset) = self.place_of(v);
         let found = if is_map {
-            let (found, key) = self.find((at, offset), i);
             let (bad, ok) = (self.b.create_block(), self.b.create_block());
             self.b.set_cold_block(bad);
-            self.branch(found, ok, bad);
+            let (found, key) = self.find((at, offset), (whole, index), i, bad);
+            self.jump(ok, &[]);
             self.b.switch_to_block(bad);
-            let args = [self.vm, self.pin(n), self.address(key.0, key.1)];
+            let used = self.tmp;
+            let place = key.unwrap_or_else(|| self.place_of(i));
+            let args = [self.vm, self.pin(n), self.address(place.0, place.1)];
             self.rt(rt::no_key as *const u8, &args, None);
             self.jump(self.fail_block(), &[]);
+            self.tmp = used;
             self.b.switch_to_block(ok);
-            if !matches!(i, Val::Borrow(..)) {
-                self.drop_at(key.0, key.1);
+            if self.f.is_open(n.ty) {
+                // It can be in the place that `find` used for it.
+                let pair = self.copy(found, 0);
+                self.drop_key(i, key);
+                self.free(v);
+                self.put(self.base, self.offset(tmp), pair);
+                self.set_tmp(tmp + 1);
+                return Val::Temp(tmp);
             }
+            self.drop_key(i, key);
             found
         } else {
             let i = self.scalar(i, Repr::Int);
@@ -2506,11 +2634,100 @@ impl<'a, 'p> Gen<'a, 'p> {
         (out[0], out[1])
     }
 
-    /// Looks up a key. Also returns where the key is, for the caller to drop.
-    fn find(&mut self, map: (V, i32), key: Val) -> (V, (V, i32)) {
+    /// The address of a key's value, for the nodes of the map and the key. Goes to `missing` if there
+    /// is none. Also returns where the key is, for `drop_key` in both cases. A number in a register
+    /// isn't anywhere.
+    fn find(&mut self, map: (V, i32), (whole, index): (&Node, &'p Node), key: Val, missing: ir::Block) -> (V, Option<(V, i32)>) {
+        let (r, is_open) = self.f.values(whole.ty);
+        if let (Val::Int(k), false) = (key, is_open) {
+            let map = self.load(map.0, map.1 + PAYLOAD);
+            let name = if let Kind::Load(Loc::Local(slot)) = whole.kind { Some((slot, index)) } else { None };
+            return (self.probe(map, k, missing, name, matches!(r, Repr::Int | Repr::Float)), None);
+        }
         let key = self.place_of(key);
-        let args = [self.address(map.0, map.1), self.address(key.0, key.1)];
-        (self.rt(rt::map_find as *const u8, &args, Some(I64)).expect("returns an address"), key)
+        let mut args = vec![self.address(map.0, map.1), self.address(key.0, key.1)];
+        let f = if is_open {
+            self.max_tmp = self.max_tmp.max(self.tmp + 1);
+            args.push(self.temp_address(self.tmp));
+            rt::map_find_any as *const u8
+        } else {
+            rt::map_find as *const u8
+        };
+        let found = self.rt(f, &args, Some(I64)).expect("returns an address");
+        let yes = self.b.create_block();
+        self.branch(found, yes, missing);
+        self.b.switch_to_block(yes);
+        (found, Some(key))
+    }
+
+    fn drop_key(&mut self, key: Val, place: Option<(V, i32)>) {
+        if let (Some((at, offset)), false) = (place, matches!(key, Val::Borrow(..))) {
+            self.drop_at(at, offset);
+        }
+    }
+
+    /// Finds an int in a map without calling anything, like `Table::find` in `values.rs`. `numbers`
+    /// says that the values are numbers. They have no tags there. `name` is the map in a variable and
+    /// the key.
+    fn probe(&mut self, map: V, key: V, missing: ir::Block, name: Option<(usize, &'p Node)>, numbers: bool) -> V {
+        let which = !numbers as usize;
+        let table = self.layout.inner + Map::TABLES[which] as i32;
+        let start = self.load(map, table + Map::START as i32);
+        let mask = self.load(map, table + Map::MASK as i32);
+        let [search, look, other, next, found] = [(); 5].map(|_| self.b.create_block());
+        let i = self.b.append_block_param(look, I64);
+        let out = self.b.append_block_param(found, I64);
+        // This one marks free places, and has its own place behind the others.
+        let c = self.b.ins().icmp_imm_s(IntCC::Equal, key, Map::FREE);
+        let (special, usual) = (self.b.create_block(), self.b.create_block());
+        self.b.set_cold_block(special);
+        self.branch(c, special, usual);
+        self.b.switch_to_block(special);
+        let end = self.b.ins().iadd_imm_s(mask, 1);
+        let end = self.scaled(start, end, Map::SLOTS[which] as i64);
+        let c = self.b.ins().load(I8, FLAGS, map, table + Map::HAS_FREE as i32);
+        self.b.ins().brif(c, found, &[BlockArg::Value(end)], missing, &[]);
+        self.b.switch_to_block(usual);
+        let before = name.and_then(|(slot, n)| self.looked.iter().find(|l| l.0 == slot && same(l.1, n)).map(|l| l.2));
+        if let Some(before) = before {
+            let i = self.b.use_var(before);
+            let i = self.b.ins().band(i, mask);
+            let at = self.scaled(start, i, Map::SLOTS[which] as i64);
+            let k = self.load(at, 0);
+            let c = self.b.ins().icmp(IntCC::Equal, k, key);
+            self.b.ins().brif(c, found, &[BlockArg::Value(at)], search, &[]);
+        } else {
+            self.jump(search, &[]);
+        }
+        self.b.switch_to_block(search);
+        let (seed, mix) = (self.int(Map::seed() as i64), self.int(Map::MIX as i64));
+        let x = self.b.ins().bxor(key, seed);
+        let (low, high) = (self.b.ins().imul(x, mix), self.b.ins().umulhi(x, mix));
+        let hash = self.b.ins().bxor(low, high);
+        let home = self.b.ins().band(hash, mask);
+        self.jump(look, &[home]);
+        self.b.switch_to_block(look);
+        let at = self.scaled(start, i, Map::SLOTS[which] as i64);
+        let k = self.load(at, 0);
+        if let Some((slot, n)) = name {
+            let place = before.unwrap_or_else(|| {
+                let place = self.b.declare_var(I64);
+                self.looked.push((slot, n, place));
+                place
+            });
+            self.b.def_var(place, i);
+        }
+        let c = self.b.ins().icmp(IntCC::Equal, k, key);
+        self.b.ins().brif(c, found, &[BlockArg::Value(at)], other, &[]);
+        self.b.switch_to_block(other);
+        let c = self.b.ins().icmp_imm_s(IntCC::Equal, k, Map::FREE);
+        self.branch(c, missing, next);
+        self.b.switch_to_block(next);
+        let i = self.b.ins().iadd_imm_s(i, 1);
+        let i = self.b.ins().band(i, mask);
+        self.jump(look, &[i]);
+        self.b.switch_to_block(found);
+        if numbers { out } else { self.b.ins().iadd_imm_s(out, Map::VALUE as i64) }
     }
 
     fn steps(&mut self, place: &'p Place) -> Vec<Stepped<'p>> {
@@ -2544,7 +2761,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 }
                 Step::Key(n) => {
                     let v = self.eval(n);
-                    Stepped::Key(self.to_temp(v), n)
+                    if let Val::Int(k) = v { Stepped::Number(k, n) } else { Stepped::Key(self.to_temp(v), n) }
                 }
             })
             .collect()
@@ -2616,6 +2833,29 @@ impl<'a, 'p> Gen<'a, 'p> {
                     self.check(Some(missing));
                     self.drop_at(self.base, self.offset(*key));
                     (at, 0)
+                }
+                Stepped::Number(key, n) => {
+                    let map = self.own(at, offset);
+                    let (add, end) = (self.b.create_block(), self.b.create_block());
+                    let out = self.b.append_block_param(end, I64);
+                    let name = if let (Loc::Local(slot), 0) = (place.root, i) { Some((slot, *n)) } else { None };
+                    let is_last = i + 1 == steps.len();
+                    let tag = match self.f.repr(place.ty) {
+                        Repr::Int if is_last => INT,
+                        Repr::Float if is_last => FLOAT,
+                        _ => UNIT,
+                    };
+                    let found = self.probe(map, *key, add, name, tag != UNIT);
+                    self.jump(end, &[found]);
+                    self.b.switch_to_block(add);
+                    let insert = self.b.ins().iconst(I8, (insert && is_last) as i64);
+                    let args = [self.vm, self.pin(*n), self.address(at, offset), *key, insert, self.int(tag)];
+                    let new = self.rt(rt::map_add as *const u8, &args, Some(I64)).expect("returns an address");
+                    let missing = self.b.ins().icmp_imm_u(IntCC::Equal, new, 0);
+                    self.check(Some(missing));
+                    self.jump(end, &[new]);
+                    self.b.switch_to_block(end);
+                    (out, 0)
                 }
             };
         }
@@ -2691,6 +2931,27 @@ impl<'a, 'p> Gen<'a, 'p> {
                 return;
             }
         }
+        let (number, whole) = (matches!(r, Repr::Int | Repr::Float), self.f.is_open(place.ty));
+        if let Some((last @ (Stepped::Key(..) | Stepped::Number(..)), outer)) = steps.split_last() {
+            // Maps keep ints with numbers in another way than the rest.
+            let any_key = matches!(last, Stepped::Key(_, k) if self.f.is_open(k.ty));
+            if whole || (any_key && number && op.is_none()) {
+                let t = self.to_temp(v);
+                let (key, at) = match *last {
+                    Stepped::Number(k, at) => (self.to_temp(Val::Int(k)), at),
+                    Stepped::Key(key, at) => (key, at),
+                    _ => unreachable!("one of these"),
+                };
+                let map = self.walk(place, outer, false);
+                self.own(map.0, map.1);
+                let args = [self.vm, self.pin(n), self.pin(at), self.address(map.0, map.1), self.temp_address(key), self.temp_address(t)];
+                let status = self.rt(rt::map_set as *const u8, &args, Some(I8));
+                self.check(status);
+                self.drop_at(self.base, self.offset(key));
+                self.tmp = tmp;
+                return;
+            }
+        }
         // The place can be inside what `v` borrows from.
         let v = match v {
             Val::Borrow(..) if in_registers(r) => {
@@ -2742,6 +3003,9 @@ impl<'a, 'p> Gen<'a, 'p> {
                 let (at, offset) = self.walk(place, &steps, true);
                 if let Val::Flat(parts, f) = v {
                     self.put_fields(at, offset, parts, f);
+                } else if let (Some(Stepped::Number(..)), true) = (steps.last(), number) {
+                    let v = self.scalar(v, r);
+                    self.b.ins().store(FLAGS, v, at, offset + PAYLOAD);
                 } else {
                     let pair = self.take(v);
                     if !matches!(r, Repr::Int | Repr::Float | Repr::Bool) {
@@ -3107,19 +3371,14 @@ impl<'a, 'p> Gen<'a, 'p> {
             }
             Kind::Map(xs) if xs.len() > MAX_LITERAL => {
                 self.op(n, tmp, 0);
-                let insert = self.b.ins().iconst(I8, 1);
                 for (k, v) in xs {
                     let key = self.eval(k);
                     let key = self.to_temp(key);
                     let v = self.eval(v);
                     let t = self.to_temp(v);
-                    let args =
-                        [self.vm, self.pin(n), self.temp_address(tmp), self.temp_address(key), insert];
-                    let at = self.rt(rt::map_place as *const u8, &args, Some(I64)).expect("returns an address");
+                    let args = [self.temp_address(tmp), self.temp_address(key), self.temp_address(t)];
+                    self.rt(rt::map_put as *const u8, &args, None);
                     self.drop_at(self.base, self.offset(key));
-                    let pair = self.take(Val::Temp(t));
-                    self.drop_at(at, 0);
-                    self.put(at, 0, pair);
                     self.tmp = tmp + 1;
                 }
                 Val::Temp(tmp)
@@ -3254,10 +3513,14 @@ impl<'a, 'p> Gen<'a, 'p> {
                 let before = self.known.clone();
                 let mut after: Option<State> = None;
                 let variant = arms.iter().find_map(|(pat, _)| self.variant(pat, look));
-                for (pat, body) in arms {
+                for (i, (pat, body)) in arms.iter().enumerate() {
                     let next = self.b.create_block();
+                    // Each arm is as likely as the others. The later ones are tested less often.
+                    let (test, arm) = ((arms.len() / (arms.len() - i)).ilog2() as i32, arms.len().ilog2() as i32);
+                    self.heat(-test);
                     self.pattern(pat, look, variant, next);
                     self.free(whole);
+                    self.heat(test - arm);
                     let v = self.eval(body);
                     // After an arm that jumps away, only the other ones count.
                     let known = std::mem::replace(&mut self.known, before.clone());
@@ -3267,6 +3530,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                         None => after = Some(known),
                     }
                     self.end_branch(v, r, join, tmp);
+                    self.heat(arm);
                     self.tmp = used;
                     self.b.switch_to_block(next);
                 }
@@ -3393,10 +3657,20 @@ impl<'a, 'p> Gen<'a, 'p> {
                 let (head, inside, exit) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
                 let held = self.hold(&[], &[&**c, &**body]);
                 let after = self.known.every_round(self.f, Some(&**c), body, &[]);
+                self.heat(LOOP);
                 let round = self.known.clone();
                 if quiet(c) {
                     // Testing at the end of each round takes one jump less.
                     let start = self.b.create_block();
+                    let read = self.read.len();
+                    for (first, n) in read_again(c, body) {
+                        if let Some(r) = self.read[read..].iter_mut().find(|r| std::ptr::eq(r.first, first)) {
+                            r.again.push(n);
+                        } else if in_registers(self.f.repr(n.ty)) {
+                            let parts = registers(self.f.repr(n.ty)).map(|t| self.b.declare_var(t)).collect();
+                            self.read.push(Read { first, again: vec![n], parts, done: false });
+                        }
+                    }
                     self.cond(c, start, exit);
                     self.b.switch_to_block(start);
                     let owned = self.own_first(body);
@@ -3407,7 +3681,10 @@ impl<'a, 'p> Gen<'a, 'p> {
                     self.owned.truncate(owned);
                     self.b.switch_to_block(head);
                     self.known.clone_from(&round);
+                    let done = self.read[read..].iter_mut().map(|r| std::mem::take(&mut r.done)).collect::<Vec<_>>();
                     self.cond(c, inside, exit);
+                    let again = self.read.drain(read..).map(|r| r.done);
+                    assert!(again.eq(done), "both read the same");
                 } else {
                     self.jump(head, &[]);
                     self.b.switch_to_block(head);
@@ -3416,6 +3693,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                     self.known.assume(self.f, c, true);
                     self.body(body, head, exit);
                 }
+                self.heat(-LOOP);
                 self.known = after;
                 self.held.truncate(held);
                 self.b.switch_to_block(exit);
@@ -3450,8 +3728,12 @@ impl<'a, 'p> Gen<'a, 'p> {
                     self.rounds(&range, body, exit);
                     self.proof = outer;
                     self.b.switch_to_block(normal);
+                    self.heat(-RARE);
+                    self.rounds(&range, body, exit);
+                    self.heat(RARE);
+                } else {
+                    self.rounds(&range, body, exit);
                 }
-                self.rounds(&range, body, exit);
                 self.known = after;
                 self.held.truncate(held);
                 self.b.switch_to_block(exit);
@@ -3494,6 +3776,7 @@ impl<'a, 'p> Gen<'a, 'p> {
         self.b.switch_to_block(yes);
         let before = self.known.clone();
         self.known.assume(self.f, c, true);
+        self.heat(-HALF);
         let v = self.eval(t);
         // After a branch that jumps away, only the other one counts.
         let first = (!matches!(v, Val::Never)).then(|| std::mem::take(&mut self.known));
@@ -3501,6 +3784,7 @@ impl<'a, 'p> Gen<'a, 'p> {
         self.known.assume(self.f, c, false);
         let Some(e) = e else {
             self.end_branch(v, Repr::Unit, join, tmp);
+            self.heat(HALF);
             first.iter().for_each(|s| self.known.meet(s));
             return self.joined(Repr::Unit, join);
         };
@@ -3520,6 +3804,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             first.iter().for_each(|s| self.known.meet(s));
         }
         self.end_branch(v, r, join, tmp);
+        self.heat(HALF);
         let v = self.joined(r, join);
         if left {
             return Val::Never;
@@ -3717,6 +4002,7 @@ impl<'a, 'p> Gen<'a, 'p> {
         let owned = self.own_first(body);
         let (inside, next) = (self.b.create_block(), self.b.create_block());
         self.jump(inside, &[]);
+        self.heat(LOOP);
         self.b.switch_to_block(inside);
         let x = self.b.use_var(i);
         self.facts[x] = r.known;
@@ -3732,6 +4018,7 @@ impl<'a, 'p> Gen<'a, 'p> {
         let c = if r.inclusive { x } else { after };
         let c = self.b.ins().icmp(IntCC::SignedLessThan, c, r.high);
         self.branch(c, inside, exit);
+        self.heat(-LOOP);
     }
 
     /// Goes on when this isn't so, and to another block when it is.
@@ -3904,6 +4191,7 @@ impl<'a, 'p> Gen<'a, 'p> {
         self.b.def_var(i, zero);
         let (inside, next, exit) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
         self.branch(len, inside, exit);
+        self.heat(LOOP);
         self.b.switch_to_block(inside);
         let x = self.b.use_var(i);
         if let Some(index) = index {
@@ -3932,6 +4220,7 @@ impl<'a, 'p> Gen<'a, 'p> {
         self.b.def_var(i, x);
         let c = self.b.ins().icmp(IntCC::UnsignedLessThan, x, len);
         self.branch(c, inside, exit);
+        self.heat(-LOOP);
         self.b.switch_to_block(exit);
     }
 
@@ -4117,6 +4406,9 @@ impl<'a, 'p> Gen<'a, 'p> {
             } else {
                 self.jump(inside, &[]);
             }
+            // At most three rounds are left after the others.
+            let heat = if rounds.len() > 1 && *many == 1 { 0 } else { LOOP };
+            self.heat(heat);
             self.b.switch_to_block(inside);
             let begin = self.b.use_var(i);
             for k in 0..*many {
@@ -4277,6 +4569,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             self.b.def_var(i, at);
             let c = self.b.ins().icmp(IntCC::SignedLessThan, at, most);
             self.b.ins().brif(c, inside, &[], after, args);
+            self.heat(-heat);
             if *many > 1 {
                 self.b.switch_to_block(after);
             }
@@ -4360,8 +4653,15 @@ impl<'a, 'p> Gen<'a, 'p> {
                 let tmp = self.tmp;
                 let (map, key) = self.both(x, &args[0]);
                 let place = self.place_of(map);
-                let (found, _) = self.find(place, key);
-                let c = self.b.ins().icmp_imm_u(IntCC::NotEqual, found, 0);
+                let (no, end) = (self.b.create_block(), self.b.create_block());
+                let c = self.b.append_block_param(end, I8);
+                self.find(place, (x, &args[0]), key, no);
+                let yes = self.b.ins().iconst(I8, 1);
+                self.jump(end, &[yes]);
+                self.b.switch_to_block(no);
+                let zero = self.b.ins().iconst(I8, 0);
+                self.jump(end, &[zero]);
+                self.b.switch_to_block(end);
                 for t in tmp..self.tmp {
                     self.drop_at(self.base, self.offset(t));
                 }

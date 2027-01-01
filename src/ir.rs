@@ -413,7 +413,7 @@ pub struct Func {
     /// The place in `Program::function`, which is the same whenever the program is checked.
     pub number: Cell<usize>,
     /// Known once the function around it is checked.
-    pub types: Rc<OnceCell<Vec<(Repr, bool)>>>,
+    pub types: Rc<OnceCell<Vec<Kept>>>,
     /// Keep every variable in memory, so the REPL can read them afterwards.
     pub in_memory: bool,
     /// The machine code, called with the VM and the frame.
@@ -422,13 +422,25 @@ pub struct Func {
 
 impl Func {
     pub fn repr(&self, t: TypeId) -> Repr {
-        self.types.get().expect("set after checking")[t as usize].0
+        self.types.get().expect("set after checking")[t as usize].repr
     }
 
     /// Whether this can be any type, as in `fn first<T>(xs: [T])`.
     pub fn is_open(&self, t: TypeId) -> bool {
-        self.types.get().expect("set after checking")[t as usize].1
+        self.types.get().expect("set after checking")[t as usize].is_open
     }
+
+    /// What `repr` and `is_open` say about the values of a map.
+    pub fn values(&self, map: TypeId) -> (Repr, bool) {
+        self.types.get().expect("set after checking")[map as usize].values
+    }
+}
+
+/// How values of a type are kept.
+pub struct Kept {
+    pub repr: Repr,
+    pub is_open: bool,
+    pub values: (Repr, bool),
 }
 
 pub struct Layer {

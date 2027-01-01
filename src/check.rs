@@ -1010,7 +1010,7 @@ struct Cx<'a> {
     in_test: bool,
     /// The types that the code refers to by number, and what they turn into.
     used: RefCell<Vec<Type>>,
-    types: Rc<OnceCell<Vec<(Repr, bool)>>>,
+    types: Rc<OnceCell<Vec<ir::Kept>>>,
     /// What each type variable turned out to be.
     subst: RefCell<Vec<Option<Type>>>,
     /// Whether this statement uses a variable whose own line has a mistake.
@@ -1220,7 +1220,12 @@ impl<'a> Cx<'a> {
             }
             t => (simple(&t), any(&t)),
         };
-        let _ = self.types.set(self.used.borrow().iter().map(repr).collect());
+        let kept = |t: &Type| {
+            let values = if let Type::Map(_, v) = self.resolve(t) { repr(&v) } else { (Repr::Boxed, false) };
+            let (repr, is_open) = repr(t);
+            ir::Kept { repr, is_open, values }
+        };
+        let _ = self.types.set(self.used.borrow().iter().map(kept).collect());
         for (t, limit, span, text) in self.pending.borrow().iter() {
             // A type that is still unknown has no values, so it can't go wrong.
             if !matches!(self.resolve(t), Type::Var(_)) && !self.allows(t, *limit) {

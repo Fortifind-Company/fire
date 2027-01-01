@@ -18,7 +18,7 @@ fn lists() {
 
 #[test]
 fn loops() {
-    passes("tests/loops.fire", "20");
+    passes("tests/loops.fire", "22");
     // The steps of a list share one loop, but the first error is the one that comes first when each
     // step is done for the whole list.
     let steps = "xs.map(x => 10 / x).filter(x => 9223372036854775807 + x > 0)";
@@ -51,6 +51,24 @@ fn lists_of_structs() {
     let any = "struct Pair<T> { a: T, b: T }\nfn change<T>(ps: [Pair<T>], i: int) -> [Pair<T>] {\nlet mut all = ps\nall[i].a = all[0].b\nall\n}\n";
     let (ok, _, err) = on("run", &format!("{any}fn main() {{ print(change([Pair {{ a: 1, b: 2 }}], 1)) }}"));
     assert!(!ok && err.contains(outside), "{err}");
+}
+
+#[test]
+fn maps() {
+    passes("tests/maps.fire", "6");
+    let stops = |body: &str, error: &str| {
+        let (ok, _, err) = on("run", &format!("fn main() {{\nlet mut m = [1: 2]\nlet mut b = [1: true]\nlet mut n = 7\n{body}\nprint(m)\nprint(b)\nprint(n)\n}}"));
+        assert!(!ok && err.contains(error), "{body}: {err}");
+    };
+    let none = "the map has no key 7";
+    for body in ["n = m[n]", "m[n] += 1", "b[1] = b[n]", "for i in 1..9 { n += m[i * n] }", "print([1: \"a\"][n])", "print([1: [1: 2]][1][n])"] {
+        stops(body, none);
+    }
+    stops("m[1] *= 9223372036854775807", "this result is too large for `int`");
+    stops("print(m[-9223372036854775807 - 1])", "the map has no key -9223372036854775808");
+    let any = "fn add<K, V: Num>(m: [K: V], k: K, v: V) -> [K: V] {\nlet mut all = m\nall[k] += v\nall\n}\n";
+    let (ok, _, err) = on("run", &format!("{any}fn main() {{ print(add([1: 2], 7, 1)) }}"));
+    assert!(!ok && err.contains(none), "{err}");
 }
 
 #[test]

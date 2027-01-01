@@ -508,13 +508,13 @@ pub fn put_together(p: &Program, types: DbTypes, parts: &[Value]) -> Result<Valu
 }
 
 /// The names and values of a row that comes from a struct or a map.
-fn fields<'a>(p: &'a Program, row: &'a Value) -> Result<Vec<(Cow<'a, str>, &'a Value)>, String> {
+fn fields<'a>(p: &'a Program, row: &'a Value) -> Result<Vec<(Cow<'a, str>, Cow<'a, Value>)>, String> {
     match row {
         Value::Struct(id, values) => {
             let names = p.structs[*id as usize].1.iter().map(|n| Cow::Borrowed(json::json_name(n)));
-            Ok(names.zip(values.iter()).collect())
+            Ok(names.zip(values.iter().map(Cow::Borrowed)).collect())
         }
-        Value::Map(m) => Ok(m.iter().map(|(k, v)| (Cow::Owned(show_text(p, &k.0)), v)).collect()),
+        Value::Map(m) => Ok(m.iter().map(|(k, v)| (Cow::Owned(show_text(p, &k.0)), Cow::Owned(v))).collect()),
         _ => Err("a row is a struct, with a field for each column".to_string()),
     }
 }
@@ -525,10 +525,10 @@ pub fn insert(p: &Program, types: DbTypes, table: &str, row: &Value) -> Result<V
     text.push_str("insert into ");
     write_name(table, &mut text);
     let mut values = Vec::new();
-    for (name, v) in fields(p, row)?.into_iter().filter(|(_, v)| !matches!(v, Value::None)) {
+    for (name, v) in fields(p, row)?.into_iter().filter(|(_, v)| !matches!(**v, Value::None)) {
         text.push_str(if values.is_empty() { " (" } else { ", " });
         write_name(&name, &mut text);
-        values.push(to_sql(p, types, v)?);
+        values.push(to_sql(p, types, &v)?);
     }
     if values.is_empty() {
         text.push_str(" default values");
@@ -558,7 +558,7 @@ pub fn update(p: &Program, types: DbTypes, table: &str, row: &Value) -> Result<V
         text.push_str(" = ?");
     }
     text.push_str(" where \"id\" = ?");
-    let values = all.iter().map(|(_, v)| *v).chain([id]).map(|v| to_sql(p, types, v)).collect::<Result<_, _>>()?;
+    let values = all.iter().map(|(_, v)| v).chain([&id]).map(|v| to_sql(p, types, v)).collect::<Result<_, _>>()?;
     Ok(sql(types, text, values))
 }
 

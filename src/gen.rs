@@ -151,7 +151,7 @@ impl Gen {
                 std::iter::once(Value::None).chain(inner).collect()
             }
             (Gen::Map(Some(kv)), Value::Map(m)) => {
-                let pairs: Vec<(Value, Value)> = m.iter().map(|(k, v)| (k.0.clone(), v.clone())).collect();
+                let pairs: Vec<(Value, Value)> = m.iter().map(|(k, v)| (k.0, v)).collect();
                 let mut out = shorter(&pairs);
                 for (i, (k, v)) in pairs.iter().enumerate() {
                     let keys = kv.0.simpler(k).into_iter().map(|k| (k, v.clone()));

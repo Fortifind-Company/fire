@@ -1135,7 +1135,7 @@ fn to_text(v: &Value) -> String {
 
 fn to_headers(v: &Value) -> web::Headers {
     match v {
-        Value::Map(m) => m.iter().map(|(k, v)| (to_text(&k.0), to_text(v))).collect(),
+        Value::Map(m) => m.iter().map(|(k, v)| (to_text(&k.0), to_text(&v))).collect(),
         v => unreachable!("expected headers, got {v:?}"),
     }
 }
@@ -1388,6 +1388,9 @@ pub mod rt {
             Value::Rows(l) => {
                 Rc::make_mut(l);
             }
+            Value::Map(m) => {
+                Rc::make_mut(m);
+            }
             v => unreachable!("can't change {v:?}"),
         }
     }
@@ -1402,10 +1405,45 @@ pub mod rt {
         Rc::into_raw(Rc::new(Value::Unit))
     }
 
-    /// The value of a key, or null.
+    /// The value of a key, or null. See `Map::address` for which of them have no tag.
     pub extern "C" fn map_find(map: &Value, key: &Value) -> *const Value {
         let Value::Map(m) = map else { unreachable!("the checker saw a map") };
-        m.get(Key::of(key)).map_or(std::ptr::null(), |v| v)
+        m.address(Key::of(key))
+    }
+
+    /// The same for values of any type. Some are written to `out` first, which needs no cleaning up.
+    pub unsafe extern "C" fn map_find_any(map: &Value, key: &Value, out: *mut Value) -> *const Value {
+        let Value::Map(m) = map else { unreachable!("the checker saw a map") };
+        let found = m.address(Key::of(key));
+        if found.is_null() || !m.has_numbers() {
+            return found;
+        }
+        out.write(m.get(Key::of(key)).expect("just found"));
+        out
+    }
+
+    /// `map[key] = v` or `map[key] += v` for any types, when the map is where nothing else shares it.
+    pub extern "C" fn map_set(vm: &mut Vm, node: &Node, at: &Node, map: &mut Value, key: &Value, v: &mut Value) -> u8 {
+        let Kind::Assign(_, op, _) = &node.kind else { unreachable!("only for assignments") };
+        let Value::Map(m) = map else { unreachable!("the checker saw a map") };
+        if op.is_some() {
+            let Some(mut now) = m.get(Key::of(key)) else {
+                no_key(vm, at, key);
+                return 1;
+            };
+            if update(vm, node, &mut now, v) != 0 {
+                return 1;
+            }
+            *v = now;
+        }
+        Rc::make_mut(m).set(Key::of(key), v.take());
+        0
+    }
+
+    /// An item of a map that is being made.
+    pub extern "C" fn map_put(map: &mut Value, key: &Value, v: &mut Value) {
+        let Value::Map(m) = map else { unreachable!("the checker saw a map") };
+        Rc::make_mut(m).set(Key::of(key), v.take());
     }
 
     pub extern "C" fn no_key(vm: &mut Vm, node: &Node, key: &Value) {
@@ -1419,12 +1457,28 @@ pub mod rt {
         if insert != 0 {
             return Rc::make_mut(m).place(Key::of(key));
         }
-        match Rc::make_mut(m).get_mut(Key::of(key)) {
-            Some(v) => v,
-            None => {
-                let r = super::no_key::<()>(vm.p, key, node.span);
-                done(vm, r);
-                std::ptr::null_mut()
+        let found = Rc::make_mut(m).address_mut(Key::of(key));
+        if found.is_null() {
+            no_key(vm, node, key);
+        }
+        found
+    }
+
+    /// Like `map_place` for an int that machine code didn't find. Nothing else shares the map. `tag`
+    /// is the one of the values if they are numbers.
+    pub extern "C" fn map_add(vm: &mut Vm, node: &Node, map: &mut Value, key: i64, insert: u8, tag: u64) -> *mut Value {
+        let Value::Map(m) = map else { unreachable!("the checker saw a map") };
+        let m = Rc::make_mut(m);
+        let key = Value::Int(key);
+        let found = m.address_mut(Key::of(&key));
+        match key {
+            Value::Int(k) if insert != 0 && tag <= 1 => m.address_of_number(k, tag == 1),
+            _ if insert != 0 => m.place(Key::of(&key)),
+            _ => {
+                if found.is_null() {
+                    no_key(vm, node, &key);
+                }
+                found
             }
         }
     }
@@ -1432,8 +1486,8 @@ pub mod rt {
     /// Splits a map into a list of keys and a list of values, for a loop. All items are values.
     pub unsafe extern "C" fn map_items(map: *mut Value) {
         let Value::Map(m) = (*map).take() else { unreachable!("the checker saw a map") };
-        map.write(Value::List(Rc::new(m.keys().map(|k| k.0.clone()).collect())));
-        map.add(1).write(Value::List(Rc::new(m.values().cloned().collect())));
+        map.write(Value::List(Rc::new(m.keys().collect())));
+        map.add(1).write(Value::List(Rc::new(m.values().collect())));
     }
 
     /// Gets ready to call a function value whose arguments are at `base`. Returns its machine code,
@@ -1685,7 +1739,7 @@ pub fn total_order(a: &Value, b: &Value) -> Ordering {
         (Struct(_, a), Struct(_, b)) => lists(a, b),
         (Variant(i, _, a), Variant(j, _, b)) => i.cmp(j).then_with(|| lists(a, b)),
         (Map(a), Map(b)) => {
-            let pairs = |((k, v), (l, w)): ((&Key, &Value), (&Key, &Value))| k.cmp(l).then_with(|| total_order(v, w));
+            let pairs = |((k, v), (l, w)): ((Key, Value), (Key, Value))| k.cmp(&l).then_with(|| total_order(&v, &w));
             let first = a.iter().zip(b.iter()).map(pairs).find(|o| o.is_ne());
             first.unwrap_or(a.len().cmp(&b.len()))
         }
@@ -1998,12 +2052,12 @@ fn method(m: Method, recv: Value, args: &[Value], span: Span) -> Run<Value> {
         (Method::FloatAbs, Value::Float(f), _) => Value::Float(f.abs()),
         (Method::OptIsSome, v, _) => Value::Bool(matches!(v, Value::Some(_))),
         (Method::MapLen, Value::Map(m), _) => Value::Int(m.len() as i64),
-        (Method::MapHas, Value::Map(m), [k]) => Value::Bool(m.get(Key::of(k)).is_some()),
+        (Method::MapHas, Value::Map(m), [k]) => Value::Bool(m.has(Key::of(k))),
         (Method::MapGet, Value::Map(m), [k]) => {
-            m.get(Key::of(k)).map_or(Value::None, |v| Value::Some(Rc::new(v.clone())))
+            m.get(Key::of(k)).map_or(Value::None, |v| Value::Some(Rc::new(v)))
         }
-        (Method::MapKeys, Value::Map(m), _) => list(m.keys().map(|k| k.0.clone()).collect()),
-        (Method::MapValues, Value::Map(m), _) => list(m.values().cloned().collect()),
+        (Method::MapKeys, Value::Map(m), _) => list(m.keys().collect()),
+        (Method::MapValues, Value::Map(m), _) => list(m.values().collect()),
         (Method::OptIsNone, v, _) => Value::Bool(matches!(v, Value::None)),
         _ => unreachable!("{m:?} doesn't work on {recv:?}"),
     })
@@ -2067,7 +2121,7 @@ fn show(p: &Program, v: &Value, quoted: bool, out: &mut String) {
                 }
                 show(p, &k.0, true, out);
                 out.push_str(": ");
-                show(p, v, true, out);
+                show(p, &v, true, out);
             }
             out.push(']');
         }
