@@ -249,6 +249,15 @@ mod system {
 }
 
 pub use system::{last_error, set_last_error};
+#[cfg(windows)]
+pub use system::folder as system_folder;
+
+/// A function that is needed so rarely that its library isn't loaded at every start.
+#[cfg(windows)]
+pub fn of_system(file: &str, name: &str) -> Option<*const u8> {
+    let f = system::function(open(&in_system(file)?).ok()?, name);
+    (!f.is_null()).then_some(f)
+}
 
 /// The path of a library that belongs to the system.
 #[cfg(windows)]

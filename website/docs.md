@@ -234,6 +234,16 @@ Programs from the AI can't use your files, the web or your environment variables
 
 There are also packages for Python and JavaScript that [put these tools into your own app](https://github.com/Fortifind-Company/fire/blob/main/sdk/README.md).
 
+### fire setup
+
+Tells Windows what `.fire` files are. They get the Fire icon and the name "Fire program", and a double click opens them in your editor. To run one, click it with the right button and choose **Run with Fire**. Windows 11 has that under **Show more options**.
+
+```usage
+fire setup [remove]
+```
+
+It changes only the settings of your user, and `fire setup remove` takes them back. Run it again after you move `fire.exe`.
+
 ### fire licenses
 
 Shows the license of Fire, which is MIT, and those of the packages inside. An app that you made with `fire build` shows them with `--fire-licenses`.
@@ -245,6 +255,14 @@ fire licenses
 ### fire help
 
 `fire help` lists the commands, and `fire version` says which version you have.
+
+## VS Code
+
+The extension for VS Code also works in the editors made from it, such as Cursor, Windsurf and Antigravity. It gives Fire code its colors, shows the mistakes that `fire check` finds when you open or save a file, and adds a button that runs the program.
+
+[Download fire.vsix](https://github.com/Fortifind-Company/fire/releases/latest/download/fire.vsix). In the editor, press `Ctrl+Shift+P`, choose **Extensions: Install from VSIX...** and take that file.
+
+It finds `fire.exe` in your `PATH`, or where you have run `fire setup`. If it is somewhere else, write the place into the setting `fire.path`.
 
 ## Exit codes
 

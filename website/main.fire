@@ -186,7 +186,7 @@ fn website() -> Page needs { Fs } {
             bullets([
                 "Mac and Linux. Fire has only been tried on Windows."
                 , "A store for packages, like npm or PyPI."
-                , "Colors and hints in editors such as VS Code."
+                , "Help while you type. VS Code shows colors and mistakes, but doesn't complete names yet."
                 , "Training on graphics cards. Models learn on the processor."
             ])
         ]))

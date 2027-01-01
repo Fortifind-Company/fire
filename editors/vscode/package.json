@@ -1,0 +1,75 @@
+{
+  "name": "fire-language",
+  "displayName": "Fire",
+  "description": "Colors, errors and a run button for the Fire programming language",
+  "version": "0.1.0",
+  "publisher": "fortifind-company",
+  "license": "MIT",
+  "icon": "icon.png",
+  "homepage": "https://fortifind-company.github.io/fire/",
+  "repository": { "type": "git", "url": "https://github.com/Fortifind-Company/fire.git" },
+  "bugs": { "url": "https://github.com/Fortifind-Company/fire/issues" },
+  "engines": { "vscode": "^1.74.0" },
+  "categories": ["Programming Languages"],
+  "keywords": ["fire", "language"],
+  "main": "./extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Files have colors, but are only checked and run after you trust the folder."
+    },
+    "virtualWorkspaces": { "supported": "limited", "description": "Only files on this computer can be checked and run." }
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "fire",
+        "aliases": ["Fire", "fire"],
+        "extensions": [".fire"],
+        "configuration": "./language-configuration.json",
+        "icon": { "light": "./fire.svg", "dark": "./fire.svg" }
+      }
+    ],
+    "grammars": [{ "language": "fire", "scopeName": "source.fire", "path": "./fire.tmLanguage.json" }],
+    "commands": [
+      { "command": "fire.run", "title": "Run Program", "category": "Fire", "icon": "$(play)" },
+      { "command": "fire.test", "title": "Run Tests", "category": "Fire", "icon": "$(beaker)" }
+    ],
+    "menus": {
+      "editor/title/run": [
+        { "command": "fire.run", "when": "resourceLangId == fire && resourceScheme == file", "group": "1_run@1" },
+        { "command": "fire.test", "when": "resourceLangId == fire && resourceScheme == file", "group": "1_run@2" }
+      ],
+      "commandPalette": [
+        { "command": "fire.run", "when": "editorLangId == fire" },
+        { "command": "fire.test", "when": "editorLangId == fire" }
+      ]
+    },
+    "taskDefinitions": [
+      {
+        "type": "fire",
+        "required": ["what", "file"],
+        "properties": {
+          "what": { "type": "string", "enum": ["run", "test"], "description": "What to do with the program" },
+          "file": { "type": "string", "description": "The program" }
+        }
+      }
+    ],
+    "configuration": {
+      "title": "Fire",
+      "properties": {
+        "fire.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Where fire.exe is. When this is empty, it is looked for in the PATH and where `fire setup` was run."
+        },
+        "fire.check": {
+          "type": "boolean",
+          "default": true,
+          "description": "Look for mistakes when a file is opened or saved."
+        }
+      }
+    }
+  }
+}

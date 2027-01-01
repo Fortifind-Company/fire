@@ -800,6 +800,18 @@ fn docs() {
     assert!(fire(&["mcp", "--allow", &names.join(",")], "").status.success(), "{names:?}");
 }
 
+#[test]
+fn extension() {
+    let o = fire(&["test", "tools/extension.fire"], "");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
+    let file = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("fire.vsix");
+    let o = fire(&["run", "tools/extension.fire", file.to_str().unwrap()], "");
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).starts_with("made "));
+    assert!(std::fs::read(&file).unwrap().starts_with(b"PK\x03\x04"));
+    let read = |name: &str| std::fs::read_to_string(name).unwrap().replace("\r\n", "\n");
+    assert_eq!(read("assets/logo.svg"), read("editors/vscode/fire.svg"));
+}
+
 /// The notices are for the packages that are really built in. If this fails: `fire run tools/notices.fire`.
 #[test]
 fn notices() {

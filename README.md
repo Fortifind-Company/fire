@@ -63,6 +63,7 @@ bin\fire run examples/hello.fire
 | `bin\fire build examples/words.fire` | Makes `words.exe`, which runs on Windows computers without Fire |
 | `bin\fire guide` | The language on two pages. `guide web` or `guide sort_by` tells more |
 | `bin\fire mcp` | Says how to connect AI apps |
+| `bin\fire setup` | Shows `.fire` files with the Fire icon in Windows |
 | `bin\fire licenses` | The licenses of Fire and of the packages inside |
 
 <details>
@@ -70,7 +71,7 @@ bin\fire run examples/hello.fire
 
 <br>
 
-Run `build.ps1` once. It needs [Rust](https://rustup.rs) with the Visual C++ build tools, and takes a few minutes the first time.
+Run `build.ps1` once, which also makes the extension for VS Code. It needs [Rust](https://rustup.rs) with the Visual C++ build tools, and takes a few minutes the first time.
 
 On Windows, linking fails if this folder's full path is very long. Point the build somewhere shorter first: `$env:CARGO_TARGET_DIR = "C:\fire-build"`.
 
@@ -97,6 +98,12 @@ On Windows, linking fails if this folder's full path is very long. Point the bui
 | **All of it on one page** | [Campfire](Campfire/new%20test/main.fire), a live website with a zoomable fractal, a race against JavaScript, the weather and saved messages. Double-click `Campfire/new test/start.cmd` |
 
 `fire build <file>` makes one `.exe` with everything in it. The text of the program is inside and can be read, so keep no secrets in it. The licenses of Fire and of the packages inside come along, and the `.exe` shows them with `--fire-licenses`.
+
+## Editors and Windows
+
+`editors/vscode` is an extension for VS Code and the editors made from it, such as Cursor, Windsurf and Antigravity. It gives Fire code its colors, shows the mistakes that `fire check` finds, and has a button that runs the program. `bin\fire run tools/extension.fire` packs it into `bin/fire.vsix`, and **Extensions: Install from VSIX...** in the editor installs that file.
+
+`bin\fire setup` tells Windows what `.fire` files are. They get the Fire icon, a double click opens them in your editor, and **Run with Fire** is in the menu of the right mouse button. `bin\fire setup remove` takes it back.
 
 ## Libraries
 
@@ -278,7 +285,7 @@ Your program answers one web request at a time, so `handle` never has to think a
 ## Not there yet
 
 - **Packages:** there is no store of ready-made libraries like npm or PyPI, only the thirteen libraries that come with Fire, your own files, and libraries of other languages.
-- **Editors:** no colors, hints or debugger in editors such as VS Code yet.
+- **Editors:** VS Code shows colors and mistakes, but doesn't complete names while you type, and there is no debugger.
 - **Models:** they train on the processor. Large ones need graphics cards, which Fire can't use.
 - **Waiting for several things at once:** `parallel_map` shares calculations, but services such as `Http` do one thing at a time. Answers from AI models come in one piece.
 - **Other places:** only Windows has been tried. Pages are made on the server, not in the browser, because there is no WebAssembly yet. Phones can open the websites, but there are no phone apps.
@@ -286,7 +293,7 @@ Your program answers one web request at a time, so `handle` never has to think a
 
 ## How it works
 
-`lexer.rs` → `parser.rs` → `check.rs` (types and services, with `exhaustive.rs` for `match`) → `jit.rs` (machine code, made in memory each time a program starts, with [Cranelift](https://cranelift.dev); `moves.rs` finds the last use of each variable, so that its value moves on instead of being copied, `known.rs` and `state.rs` work out which numbers an int can be, so that checks that can't fail are left out, `ahead.rs` finds what can be tested once before a loop, and `start.rs` chooses where in memory a function starts) → `runtime.rs` (what that code calls for text, maps, services and errors), with the containers for structs and maps in `values.rs`, lists of small structs in `rows.rs`, texts in `text.rs` and the allocator in `memory.rs`. Small functions that only use numbers become part of the code that calls them. `parallel.rs` gives every processor core the whole program for itself, so nothing is shared while they work. The built-in services and layers are declared in `prelude.fire`. JSON is in `json.rs`, bytes in `bytes.rs`, files, programs and connections in `system.rs`, the library `crypto` in `crypto.fire` and `crypto.rs`, the library `learn` in `learn.fire` and `matrix.rs`, the library `database` in `lib/database.fire` and `database.rs`, the libraries for everyday work in `lib/`, libraries in other languages in `check/library.rs` (their declarations), `dll.rs` (finding and loading), `foreign.rs` (calls there and back) and `crash.rs`, the web client and server in `web.rs`, app windows in `window.rs`, pages and apps in `ui/` (most of it is Fire), apps made by `fire build` in `files.rs`, the connection for AI apps in `mcp.rs`, and the guide by topic in `guide.rs`.
+`lexer.rs` → `parser.rs` → `check.rs` (types and services, with `exhaustive.rs` for `match`) → `jit.rs` (machine code, made in memory each time a program starts, with [Cranelift](https://cranelift.dev); `moves.rs` finds the last use of each variable, so that its value moves on instead of being copied, `known.rs` and `state.rs` work out which numbers an int can be, so that checks that can't fail are left out, `ahead.rs` finds what can be tested once before a loop, and `start.rs` chooses where in memory a function starts) → `runtime.rs` (what that code calls for text, maps, services and errors), with the containers for structs and maps in `values.rs`, lists of small structs in `rows.rs`, texts in `text.rs` and the allocator in `memory.rs`. Small functions that only use numbers become part of the code that calls them. `parallel.rs` gives every processor core the whole program for itself, so nothing is shared while they work. The built-in services and layers are declared in `prelude.fire`. JSON is in `json.rs`, bytes in `bytes.rs`, files, programs and connections in `system.rs`, the library `crypto` in `crypto.fire` and `crypto.rs`, the library `learn` in `learn.fire` and `matrix.rs`, the library `database` in `lib/database.fire` and `database.rs`, the libraries for everyday work in `lib/`, libraries in other languages in `check/library.rs` (their declarations), `dll.rs` (finding and loading), `foreign.rs` (calls there and back) and `crash.rs`, the web client and server in `web.rs`, app windows in `window.rs`, pages and apps in `ui/` (most of it is Fire), apps made by `fire build` in `files.rs`, what Windows knows about `.fire` files in `setup.rs`, the icon in `build.rs`, the connection for AI apps in `mcp.rs`, and the guide by topic in `guide.rs`.
 
 `cargo test` runs everything.
 
