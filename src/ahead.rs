@@ -225,7 +225,7 @@ impl<'p> Look<'_, 'p> {
                 _ => self.all(n),
             },
             Kind::Assign(Place { root: Loc::Local(slot), steps, .. }, _, x) if (self.held)(*slot) => match steps.as_slice() {
-                [Step::Index(i) | Step::Item(_, i)] => {
+                [Step::Index(i) | Step::Item(_, i)] | [Step::Index(i), Step::Field(..)] => {
                     self.index(List::Variable(*slot), i, (i, true));
                     self.go(x);
                 }

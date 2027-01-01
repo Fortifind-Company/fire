@@ -181,6 +181,7 @@ impl Hash for Key {
             Value::Ints(_) | Value::Reals(_) | Value::Bools(_) => {
                 self.0.items().for_each(|v| Key::of(&v).hash(h));
             }
+            Value::Rows(l) => l.fields().for_each(|v| Key::of(&v).hash(h)),
             Value::Struct(_, vs) => all(vs, h),
             Value::Variant(i, _, vs) => {
                 i.hash(h);

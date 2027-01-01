@@ -190,7 +190,7 @@ impl Moves<'_> {
 }
 
 /// The variables with lists that the parts of a loop only use item by item, or for their length.
-/// Only items that are numbers or bools can change. Such a list keeps its length, and its items stay where they are, except that
+/// Only items that are numbers, bools or small structs of them can change. Such a list keeps its length, and its items stay where they are, except that
 /// the first change makes a copy when something else has the same list. The loop itself sets `own`
 /// in every round.
 pub fn steady(f: &Func, own: &[usize], parts: &[&Node]) -> Vec<usize> {
@@ -207,7 +207,7 @@ pub fn steady(f: &Func, own: &[usize], parts: &[&Node]) -> Vec<usize> {
 
 /// Adds the lists that are used by item to one set, and what is used in any other way to the other.
 fn by_item(f: &Func, n: &Node, items: &mut Slots, other: &mut Slots) {
-    let numbers = |t| matches!(f.repr(t), Repr::Int | Repr::Float | Repr::Bool);
+    let numbers = |t| matches!(f.repr(t), Repr::Int | Repr::Float | Repr::Bool | Repr::Flat(_));
     match &n.kind {
         Kind::Index(list, i) | Kind::Item(_, list, i) if !f.is_open(n.ty) => {
             if let Kind::Load(Loc::Local(slot)) = list.kind {
@@ -216,7 +216,12 @@ fn by_item(f: &Func, n: &Node, items: &mut Slots, other: &mut Slots) {
             }
         }
         Kind::Assign(Place { root: Loc::Local(slot), steps, ty, .. }, _, x) if numbers(*ty) => {
-            if let [Step::Index(i) | Step::Item(_, i)] = steps.as_slice() {
+            let item = match steps.as_slice() {
+                [Step::Index(i) | Step::Item(_, i)] => Some(i),
+                [Step::Index(i), Step::Field(_, whole)] if matches!(f.repr(*whole), Repr::Flat(_)) => Some(i),
+                _ => None,
+            };
+            if let Some(i) = item {
                 items.add(*slot);
                 by_item(f, i, items, other);
                 return by_item(f, x, items, other);
@@ -304,7 +309,7 @@ pub fn parts<'a>(n: &'a Node, node: &mut dyn FnMut(&'a Node, bool), slot: &mut d
         }
         for step in &p.steps {
             match step {
-                Step::Field(_) => {}
+                Step::Field(..) => {}
                 Step::Index(x) | Step::Item(_, x) | Step::Key(x) => node(x, false),
             }
         }

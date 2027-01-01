@@ -140,7 +140,7 @@ impl Gen {
                 out.into_iter().map(|b| Value::Bytes(Rc::new(b))).collect()
             }
             (_, Value::Floats(f)) => shorter(f).into_iter().map(|f| Value::Floats(Rc::new(f))).collect(),
-            (Gen::List(Some(g)), Value::List(_) | Value::Ints(_) | Value::Reals(_) | Value::Bools(_)) => {
+            (Gen::List(Some(g)), Value::List(_) | Value::Ints(_) | Value::Reals(_) | Value::Bools(_) | Value::Rows(_)) => {
                 let l = v.unpacked();
                 let mut out = shorter(&l);
                 out.extend(one_simpler(&mut l.iter().map(|v| (&**g, v))));

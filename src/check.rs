@@ -1207,13 +1207,18 @@ impl<'a> Cx<'a> {
             Type::Unit => Repr::Unit,
             _ => Repr::Boxed,
         };
+        let any = |t: &Type| matches!(t, Type::Param(_) | Type::Var(_) | Type::Never);
         let repr = |t: &Type| match self.resolve(t) {
             Type::Struct(i, args) => {
                 let (_, fields, names) = &self.defs.structs[i];
-                let flat = Flat::new(i, fields.iter().map(|(_, t)| simple(&t.subst(names, &args))));
-                (flat.map_or(Repr::Boxed, Repr::Flat), false)
+                let fields: Vec<Type> = fields.iter().map(|(_, t)| self.resolve(&t.subst(names, &args))).collect();
+                let flat = Flat::new(i, fields.iter().map(simple));
+                // With other types for its parameters it can be one that lists keep in another way.
+                let could = |t: &Type| any(t) || matches!(simple(t), Repr::Int | Repr::Float | Repr::Bool);
+                let is_open = flat.is_none() && fields.len() <= Flat::MOST && !fields.is_empty() && fields.iter().all(could);
+                (flat.map_or(Repr::Boxed, Repr::Flat), is_open)
             }
-            t => (simple(&t), matches!(t, Type::Param(_) | Type::Var(_) | Type::Never)),
+            t => (simple(&t), any(&t)),
         };
         let _ = self.types.set(self.used.borrow().iter().map(repr).collect());
         for (t, limit, span, text) in self.pending.borrow().iter() {
@@ -1697,8 +1702,8 @@ impl<'a> Cx<'a> {
             ExprKind::Field(inner, f) => {
                 let (mut place, ty) = self.place(inner)?;
                 let (i, ty) = self.field(&ty, f)?;
+                place.steps.push(Step::Field(i, place.ty));
                 place.ty = self.type_id(&ty);
-                place.steps.push(Step::Field(i));
                 place.span = e.span;
                 Ok((place, ty))
             }

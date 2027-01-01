@@ -5,6 +5,7 @@ use crate::diag::Span;
 use crate::gen::Gen;
 use crate::json::Shape;
 use crate::parallel::Pool;
+use crate::runtime::Value;
 use crate::text::Text;
 use std::cell::{Cell, OnceCell};
 use std::collections::BTreeMap;
@@ -62,6 +63,30 @@ impl Flat {
         (flat.len > 0 && whole <= Flat::MOST_WHOLE).then_some(flat)
     }
 
+    /// The same for a struct that exists. Its values say what its type says.
+    pub fn of(v: &Value) -> Option<Flat> {
+        let Value::Struct(id, fields) = v else { return None };
+        if fields.len() > Flat::MOST {
+            return None;
+        }
+        Flat::new(*id as usize, fields.iter().map(|v| match v {
+            Value::Int(_) => Repr::Int,
+            Value::Float(_) => Repr::Float,
+            Value::Bool(_) => Repr::Bool,
+            _ => Repr::Boxed,
+        }))
+    }
+
+    /// Everything about it in one number, with nothing in the lowest 8 bits.
+    pub fn code(self) -> i64 {
+        (self.id as i64) << 32 | (self.bools as i64) << 24 | (self.floats as i64) << 16 | (self.len as i64) << 8
+    }
+
+    pub fn from_code(code: i64) -> Flat {
+        let part = |at: i64| (code >> at) as u8;
+        Flat { id: (code >> 32) as u32, len: part(8) as usize, floats: part(16), bools: part(24) }
+    }
+
     pub fn field(self, i: usize) -> Repr {
         match (self.floats >> i & 1, self.bools >> i & 1) {
             (1, _) => Repr::Float,
@@ -93,7 +118,8 @@ pub enum Packed {
 }
 
 pub enum Step {
-    Field(usize),
+    /// Its number, and the type of the struct.
+    Field(usize, TypeId),
     Index(Node),
     /// The number at a place in `bytes` or `floats`. It is always the last step.
     Item(Packed, Node),

@@ -35,6 +35,25 @@ fn loops() {
 }
 
 #[test]
+fn lists_of_structs() {
+    passes("tests/rows.fire", "8");
+    let p = "struct P { x: int, y: float }\n";
+    let both = |body: &str, error: &str| {
+        let (ok, _, err) = on("run", &format!("{p}fn main() {{\nlet mut ps = [P {{ x: 1, y: 0.5 }}]\nlet mut n = 0\n{body}\n}}"));
+        assert!(!ok && err.contains(error), "{body}: {err}");
+    };
+    let outside = "index 1 is out of range: the list has 1 item";
+    both("for i in 0..2 { ps[i].x = 2 }", outside);
+    both("for i in 0..2 { n += ps[i].x }", outside);
+    both("for i in 0..2 { ps[i] = ps[0] }", outside);
+    both("while n < 3 { n += 1\nps[0].x *= 4000000000000 }", "this result is too large for `int`");
+    both("ps[0].x /= n", "division by zero");
+    let any = "struct Pair<T> { a: T, b: T }\nfn change<T>(ps: [Pair<T>], i: int) -> [Pair<T>] {\nlet mut all = ps\nall[i].a = all[0].b\nall\n}\n";
+    let (ok, _, err) = on("run", &format!("{any}fn main() {{ print(change([Pair {{ a: 1, b: 2 }}], 1)) }}"));
+    assert!(!ok && err.contains(outside), "{err}");
+}
+
+#[test]
 fn recursion() {
     let down = "fn down(n: int) -> int { if n == 0 { 0 } else { 1 + down(n - 1) } }\nfn main() { print(down(DEEP)) }";
     program(&down.replace("DEEP", "9900"), "9900");

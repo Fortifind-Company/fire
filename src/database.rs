@@ -490,7 +490,7 @@ pub fn put_together(p: &Program, types: DbTypes, parts: &[Value]) -> Result<Valu
                 values.extend(vs.iter().cloned());
             }
             v => {
-                let is_list = matches!(v, Value::List(_) | Value::Ints(_) | Value::Reals(_) | Value::Bools(_) | Value::Floats(_));
+                let is_list = matches!(v, Value::List(_) | Value::Ints(_) | Value::Reals(_) | Value::Bools(_) | Value::Rows(_) | Value::Floats(_));
                 let place = place(&text, is_list);
                 // These are the only lists that JSON would change.
                 if place != "?" && matches!(v, Value::List(all) if matches!(all.first(), Some(Value::Bytes(_)))) {

@@ -9,6 +9,7 @@ use crate::diag::Span;
 use crate::ir::Program;
 use crate::jit;
 use crate::memory;
+use crate::rows::Rows;
 use crate::runtime::{fail, Closure, Run, Value, Vm};
 use crate::text::Text;
 use crate::values::Key;
@@ -238,6 +239,7 @@ fn copy(vm: &Vm, v: &Value) -> Value {
         Value::Ints(vs) => Value::Ints(Rc::new(Vec::clone(vs))),
         Value::Reals(vs) => Value::Reals(Rc::new(Vec::clone(vs))),
         Value::Bools(vs) => Value::Bools(Rc::new(Vec::clone(vs))),
+        Value::Rows(vs) => Value::Rows(Rc::new(Rows::clone(vs))),
         Value::Map(m) => {
             Value::Map(Rc::new(m.unordered().map(|(k, v)| (Key(copy(vm, &k.0)), copy(vm, v))).collect()))
         }
@@ -263,6 +265,7 @@ fn unshare(v: &mut Value) {
         Value::Ints(vs) => drop(Rc::make_mut(vs)),
         Value::Reals(vs) => drop(Rc::make_mut(vs)),
         Value::Bools(vs) => drop(Rc::make_mut(vs)),
+        Value::Rows(vs) => drop(Rc::make_mut(vs)),
         Value::Map(m) => {
             let one = |(k, v): (&Key, &Value)| {
                 let (mut k, mut v) = (k.0.clone(), v.clone());

@@ -26,6 +26,7 @@ mod moves;
 mod parallel;
 mod parser;
 mod repl;
+mod rows;
 mod runtime;
 mod state;
 mod system;

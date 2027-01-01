@@ -65,6 +65,8 @@ const MAX_LITERAL: usize = 64;
 
 /// Where the parts of a struct or a variant start, from its pointer.
 const PARTS: i32 = Fields::START as i32;
+/// How many bytes a field takes in a list of small structs.
+const FIELD: i32 = 8;
 
 /// Where the parts of a shared vector are, from the pointer inside a `Value`. Rust doesn't
 /// promise an order, so this looks at a real one. The count is at 0.
@@ -131,7 +133,8 @@ enum Slot {
     Nothing,
 }
 
-/// How a list keeps numbers or bools next to each other, without a tag for each.
+/// How a list keeps numbers or bools next to each other, without a tag for each. `Rows` has several
+/// for each item, see `rows.rs`.
 #[derive(Clone, Copy, PartialEq)]
 enum Tight {
     Bytes,
@@ -139,6 +142,7 @@ enum Tight {
     Ints,
     Reals,
     Bools,
+    Rows(Flat),
 }
 
 impl Tight {
@@ -148,7 +152,8 @@ impl Tight {
             Repr::Int => Some(Tight::Ints),
             Repr::Float => Some(Tight::Reals),
             Repr::Bool => Some(Tight::Bools),
-            _ => None,
+            Repr::Flat(f) => Some(Tight::Rows(f)),
+            Repr::Unit | Repr::Boxed => None,
         }
     }
 
@@ -157,23 +162,34 @@ impl Tight {
             Tight::Bytes | Tight::Ints => Repr::Int,
             Tight::Floats | Tight::Reals => Repr::Float,
             Tight::Bools => Repr::Bool,
+            Tight::Rows(f) => Repr::Flat(f),
         }
     }
 
     /// How many bytes one item takes.
     fn size(self) -> i64 {
-        if matches!(self, Tight::Bytes | Tight::Bools) { 1 } else { 8 }
+        match self {
+            Tight::Bytes | Tight::Bools => 1,
+            Tight::Rows(f) => FIELD as i64 * f.len as i64,
+            _ => 8,
+        }
     }
 
-    /// The tag of the list, and the function that adds an item when it isn't simple.
-    fn list(self) -> (i64, *const u8) {
+    /// The tag of the list.
+    fn tag(self) -> i64 {
         match self {
-            Tight::Bytes => (12, rt::push_byte as *const u8),
-            Tight::Floats => (13, rt::push_float as *const u8),
-            Tight::Ints => (14, rt::push_int as *const u8),
-            Tight::Reals => (15, rt::push_real as *const u8),
-            Tight::Bools => (16, rt::push_bool as *const u8),
+            Tight::Bytes => 12,
+            Tight::Floats => 13,
+            Tight::Ints => 14,
+            Tight::Reals => 15,
+            Tight::Bools => 16,
+            Tight::Rows(_) => 17,
         }
+    }
+
+    /// The tag, and what else `rt::new_list` has to know.
+    fn code(self) -> i64 {
+        self.tag() | if let Tight::Rows(f) = self { f.code() } else { 0 }
     }
 }
 
@@ -191,7 +207,20 @@ enum Stepped<'p> {
     Field(usize),
     Index(V, &'p Node),
     Item(Tight, V, &'p Node),
+    /// A field of an item in a list of small structs: the kind, the field, and the item.
+    Part(Flat, usize, V, &'p Node),
     Key(usize, &'p Node),
+}
+
+impl<'p> Stepped<'p> {
+    /// Where something without a tag is: the list, the item, and how far into the item.
+    fn tight(&self) -> Option<(Tight, V, &'p Node, i32)> {
+        match *self {
+            Stepped::Item(t, i, n) => Some((t, i, n, 0)),
+            Stepped::Part(f, field, i, n) => Some((Tight::Rows(f), i, n, FIELD * field as i32)),
+            _ => None,
+        }
+    }
 }
 
 /// What `whole[index]` looks into.
@@ -537,7 +566,7 @@ fn simple(f: &Func) -> Option<usize> {
             // These have no value, but the one at the end of a block has.
             Kind::Let(_, x) => return all(f, [&**x]),
             Kind::Assign(Place { root: Loc::Local(_), steps, .. }, _, x)
-                if matches!(steps.as_slice(), [] | [Step::Field(_)]) =>
+                if matches!(steps.as_slice(), [] | [Step::Field(..)]) =>
             {
                 return all(f, [&**x]);
             }
@@ -2214,12 +2243,12 @@ impl<'a, 'p> Gen<'a, 'p> {
     }
 
     fn item_at(&mut self, data: V, i: V, t: Option<Tight>) -> V {
-        if let Some(t) = t { self.tight_at(data, i, t) } else { self.scaled(data, i, 4) }
+        self.scaled(data, i, t.map_or(SIZE, Tight::size))
     }
 
-    /// The address `data + (i << shift)`. For `xs[i - 1]` and the like the processor can take away
+    /// The address `data + i * size`. For `xs[i - 1]` and the like the processor can take away
     /// the 1 itself while it reads the item.
-    fn scaled(&mut self, data: V, mut i: V, shift: i64) -> V {
+    fn scaled(&mut self, data: V, mut i: V, size: i64) -> V {
         let mut by = 0i64;
         for _ in 0..3 {
             let dfg = &self.b.func.dfg;
@@ -2237,9 +2266,13 @@ impl<'a, 'p> Gen<'a, 'p> {
             }
             (i, by) = (x, by + more);
         }
-        let offset = if shift == 0 { i } else { self.b.ins().ishl_imm_u(i, shift) };
+        let offset = match size {
+            1 => i,
+            _ if size & (size - 1) == 0 => self.b.ins().ishl_imm_u(i, size.trailing_zeros() as i64),
+            _ => self.b.ins().imul_imm_s(i, size),
+        };
         let at = self.b.ins().iadd(data, offset);
-        if by == 0 { at } else { self.b.ins().iadd_imm_s(at, by << shift) }
+        if by == 0 { at } else { self.b.ins().iadd_imm_s(at, by * size) }
     }
 
     /// The items and the length of a row that the loop around this looked up before it started.
@@ -2292,7 +2325,7 @@ impl<'a, 'p> Gen<'a, 'p> {
     }
 
     fn tight_at(&mut self, data: V, i: V, t: Tight) -> V {
-        self.scaled(data, i, if t.size() == 1 { 0 } else { 3 })
+        self.scaled(data, i, t.size())
     }
 
     fn load_tight(&mut self, at: V, t: Tight) -> Val {
@@ -2305,23 +2338,44 @@ impl<'a, 'p> Gen<'a, 'p> {
             Tight::Ints => Val::Int(self.b.ins().load(I64, FLAGS, at, 0)),
             Tight::Floats | Tight::Reals => Val::Float(self.b.ins().load(F64, FLAGS, at, 0)),
             Tight::Bools => Val::Bool(self.b.ins().load(I8, FLAGS, at, 0)),
+            // The code generator leaves out the fields that nothing uses.
+            Tight::Rows(f) => {
+                let parts: Vec<V> = (0..f.len)
+                    .map(|i| self.b.ins().load(register(f.field(i)).expect("a scalar"), FLAGS, at, FIELD * i as i32))
+                    .collect();
+                Self::of_pieces(Repr::Flat(f), &parts)
+            }
         }
     }
 
     /// The caller checks bytes.
-    fn store_tight(&mut self, at: V, t: Tight, v: V) {
-        if t == Tight::Bytes {
-            self.b.ins().istore8(FLAGS, v, at, 0);
-        } else {
-            self.b.ins().store(FLAGS, v, at, 0);
+    fn store_tight(&mut self, at: V, t: Tight, parts: &[V]) {
+        match t {
+            Tight::Bytes => {
+                self.b.ins().istore8(FLAGS, parts[0], at, 0);
+            }
+            Tight::Rows(f) => {
+                for (i, v) in parts.iter().enumerate() {
+                    self.store_field(at, FIELD * i as i32, f.field(i), *v);
+                }
+            }
+            _ => {
+                self.b.ins().store(FLAGS, parts[0], at, 0);
+            }
         }
+    }
+
+    /// Changes one field in a list of small structs. A bool takes as much room as a number.
+    fn store_field(&mut self, at: V, offset: i32, r: Repr, v: V) {
+        let v = if r == Repr::Bool { self.b.ins().uextend(I64, v) } else { v };
+        self.b.ins().store(FLAGS, v, at, offset);
     }
 
     /// In debug builds, stops when the list at this address isn't kept in the way its type says.
     fn trust(&mut self, at: V, offset: i32, t: Tight) {
         if cfg!(debug_assertions) {
             let found = self.b.ins().load(I8, FLAGS, at, offset);
-            let wrong = self.b.ins().icmp_imm_u(IntCC::NotEqual, found, t.list().0);
+            let wrong = self.b.ins().icmp_imm_u(IntCC::NotEqual, found, t.tag());
             let list = self.load(at, offset + PAYLOAD);
             let len = self.load(list, self.layout.len);
             let zero = self.b.ins().iconst(I8, 0);
@@ -2439,12 +2493,14 @@ impl<'a, 'p> Gen<'a, 'p> {
         let (head, payload) = self.copy(item, 0);
         self.jump(end, &[head, payload]);
         self.b.switch_to_block(other);
-        // Only numbers and bools, so the temporary needs no cleaning up.
         let t = self.tmp;
         self.max_tmp = self.max_tmp.max(t + 1);
         let args = [self.address(at, offset), i, self.temp_address(t)];
         self.rt(rt::item as *const u8, &args, None);
         let (head, payload) = (self.load(self.base, self.offset(t)), self.load(self.base, self.offset(t) + PAYLOAD));
+        // It moves out of the temporary.
+        let (unit, offset) = (self.int(UNIT), self.offset(t));
+        self.b.ins().store(FLAGS, unit, self.base, offset);
         self.jump(end, &[head, payload]);
         self.b.switch_to_block(end);
         (out[0], out[1])
@@ -2460,15 +2516,26 @@ impl<'a, 'p> Gen<'a, 'p> {
     fn steps(&mut self, place: &'p Place) -> Vec<Stepped<'p>> {
         let last = place.steps.len().wrapping_sub(1);
         let item = Tight::of(self.f.repr(place.ty));
-        (place.steps.iter().enumerate())
+        let small = |s: Option<&Step>| match s {
+            Some(Step::Field(i, whole)) => if let Repr::Flat(f) = self.f.repr(*whole) { Some((f, *i)) } else { None },
+            _ => None,
+        };
+        // A field of a small struct in a list is one step together with the item.
+        let part = match place.steps.split_last() {
+            Some((field, [.., Step::Index(_)])) => small(Some(field)),
+            _ => None,
+        };
+        let steps = if part.is_some() { &place.steps[..last] } else { &place.steps[..] };
+        (steps.iter().enumerate())
             .map(|(k, s)| match s {
-                Step::Field(i) => Stepped::Field(*i),
+                Step::Field(i, _) => Stepped::Field(*i),
                 Step::Index(n) => {
                     let v = self.eval(n);
                     let i = self.scalar(v, Repr::Int);
-                    match item.filter(|_| k == last) {
-                        Some(t) => Stepped::Item(t, i, n),
-                        None => Stepped::Index(i, n),
+                    match (item.filter(|_| k == last), part.filter(|_| k + 1 == last)) {
+                        (_, Some((f, field))) => Stepped::Part(f, field, i, n),
+                        (Some(t), _) => Stepped::Item(t, i, n),
+                        _ => Stepped::Index(i, n),
                     }
                 }
                 Step::Item(p, n) => {
@@ -2503,18 +2570,23 @@ impl<'a, 'p> Gen<'a, 'p> {
 
     /// The address of a place that is about to change. With `insert`, a missing key at the end is added.
     fn walk(&mut self, place: &'p Place, steps: &[Stepped<'p>], insert: bool) -> (V, i32) {
-        if let (Loc::Local(slot), [Stepped::Item(t, i, n)]) = (place.root, steps) {
-            if let Some(held) = self.held(slot) {
-                if !self.owned.contains(&slot) {
-                    self.own_held(slot, held);
+        if let (Loc::Local(slot), Some((last, outer))) = (place.root, steps.split_last()) {
+            match (last.tight(), outer) {
+                (Some((t, i, n, more)), []) => {
+                    if let Some(held) = self.held(slot) {
+                        if !self.owned.contains(&slot) {
+                            self.own_held(slot, held);
+                        }
+                        return (self.held_item(slot, held, i, n, true, Some(t)), more);
+                    }
                 }
-                return (self.held_item(slot, held, *i, n, true, Some(*t)), 0);
-            }
-        }
-        if let (Loc::Local(slot), [Stepped::Index(_, row), Stepped::Item(t, i, n)]) = (place.root, steps) {
-            if let Some((data, len)) = self.row(slot, row) {
-                self.check_index(*i, len, n, true, false);
-                return (self.tight_at(data, *i, *t), 0);
+                (Some((t, i, n, more)), [Stepped::Index(_, row)]) => {
+                    if let Some((data, len)) = self.row(slot, row) {
+                        self.check_index(i, len, n, true, false);
+                        return (self.tight_at(data, i, t), more);
+                    }
+                }
+                _ => {}
             }
         }
         let Val::Borrow(mut at, mut offset) = self.read(place.root) else {
@@ -2530,10 +2602,11 @@ impl<'a, 'p> Gen<'a, 'p> {
                     let list = self.own(at, offset);
                     (self.item(list, *i, n), 0)
                 }
-                Stepped::Item(t, i, n) => {
-                    self.trust(at, offset, *t);
+                Stepped::Item(..) | Stepped::Part(..) => {
+                    let (t, i, n, more) = s.tight().expect("one of these");
+                    self.trust(at, offset, t);
                     let list = self.own(at, offset);
-                    (self.tight_item(list, *i, n, *t), 0)
+                    (self.tight_item(list, i, n, t), more)
                 }
                 Stepped::Key(key, n) => {
                     let insert = self.b.ins().iconst(I8, (insert && i + 1 == steps.len()) as i64);
@@ -2571,7 +2644,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             }
             if let Slot::Flat(vars, f) = self.slots[i] {
                 let v = self.eval(x);
-                let Some(Step::Field(field)) = place.steps.first() else { return self.set_slot(i, v) };
+                let Some(Step::Field(field, _)) = place.steps.first() else { return self.set_slot(i, v) };
                 let (var, r) = (vars[*field], f.field(*field));
                 let mut v = self.scalar(v, r);
                 if let Some(op) = op {
@@ -2603,6 +2676,21 @@ impl<'a, 'p> Gen<'a, 'p> {
             self.tmp = tmp;
             return;
         }
+        if let ([outer @ .., Stepped::Index(i, at), Stepped::Field(k)], Some(Step::Field(_, whole))) = (steps.as_slice(), place.steps.last()) {
+            if self.f.is_open(*whole) {
+                // With other types the same struct can be one that lists keep without a tag.
+                let t = self.to_temp(v);
+                let whole = self.walk(place, outer, false);
+                let list = self.own(whole.0, whole.1);
+                self.item(list, *i, at);
+                let field = self.int(*k as i64);
+                let args = [self.vm, self.pin(n), self.address(whole.0, whole.1), *i, field, self.temp_address(t)];
+                let status = self.rt(rt::set_part as *const u8, &args, Some(I8));
+                self.check(status);
+                self.tmp = tmp;
+                return;
+            }
+        }
         // The place can be inside what `v` borrows from.
         let v = match v {
             Val::Borrow(..) if in_registers(r) => {
@@ -2612,21 +2700,26 @@ impl<'a, 'p> Gen<'a, 'p> {
             Val::Borrow(..) => Val::Temp(self.to_temp(v)),
             v => v,
         };
-        if let Some(Stepped::Item(t, ..)) = steps.last() {
-            let mut v = self.scalar(v, r);
-            let (at, _) = self.walk(place, &steps, false);
-            if let (Loc::Local(slot), [Stepped::Item(_, _, i)], true) = (place.root, steps.as_slice(), calm(x)) {
+        if let Some((t, _, i, _)) = steps.last().and_then(Stepped::tight) {
+            let mut parts = self.in_pieces(v, r);
+            let (at, offset) = self.walk(place, &steps, false);
+            if let (Loc::Local(slot), 1, true) = (place.root, steps.len(), calm(x)) {
                 self.known.checked(slot, i);
             }
+            let field = matches!(steps.last(), Some(Stepped::Part(..)));
             if let Some(op) = op {
-                let old = self.load_tight(at, *t);
+                let old = if field { Self::of_scalar(r, self.b.ins().load(register(r).expect("a scalar"), FLAGS, at, offset)) } else { self.load_tight(at, t) };
                 let old = self.scalar(old, r);
-                v = self.arith(op, n, r, old, v, by);
+                parts[0] = self.arith(op, n, r, old, parts[0], by);
             }
-            if *t == Tight::Bytes {
-                self.check_byte(v, n);
+            if t == Tight::Bytes {
+                self.check_byte(parts[0], n);
             }
-            self.store_tight(at, *t, v);
+            if field {
+                self.store_field(at, offset, r, parts[0]);
+            } else {
+                self.store_tight(at, t, &parts);
+            }
             self.tmp = tmp;
             return;
         }
@@ -2759,8 +2852,8 @@ impl<'a, 'p> Gen<'a, 'p> {
         let tmp = self.tmp;
         let v = self.eval(x);
         if let Some(t) = Tight::of(self.f.repr(x.ty)) {
-            let v = self.scalar(v, t.repr());
-            return self.push_tight(place, t, v);
+            let parts = self.in_pieces(v, t.repr());
+            return self.push_tight(place, t, &parts);
         }
         let open = self.f.is_open(x.ty);
         let v = if matches!(v, Val::Borrow(..)) || open { Val::Temp(self.to_temp(v)) } else { v };
@@ -2780,23 +2873,22 @@ impl<'a, 'p> Gen<'a, 'p> {
         self.rt(rt::push as *const u8, &args, None);
     }
 
-    fn push_tight(&mut self, place: &'p Place, t: Tight, v: V) {
+    fn push_tight(&mut self, place: &'p Place, t: Tight, parts: &[V]) {
         let tmp = self.tmp;
         let steps = self.steps(place);
         let (at, offset) = self.walk(place, &steps, false);
-        self.append_tight(at, offset, t, v);
+        self.append_tight(at, offset, t, parts);
         self.tmp = tmp;
     }
 
-    /// Adds a number or a bool to the end of the list at an address.
-    fn append_tight(&mut self, at: V, offset: i32, t: Tight, v: V) {
-        let (tag, helper) = t.list();
+    /// Adds a number, a bool or a small struct to the end of the list at an address.
+    fn append_tight(&mut self, at: V, offset: i32, t: Tight, parts: &[V]) {
         let list = self.load(at, offset + PAYLOAD);
         let count = self.load(list, 0);
         let len = self.load(list, self.layout.len);
         let cap = self.load(list, self.layout.cap);
         // It is kept in the right way, nothing else shares it, and there is room.
-        let a = self.has_tag(at, offset, tag);
+        let a = self.has_tag(at, offset, t.tag());
         let b = self.b.ins().icmp_imm_u(IntCC::Equal, count, 1);
         let c = self.b.ins().icmp(IntCC::UnsignedLessThan, len, cap);
         let c = self.b.ins().band(b, c);
@@ -2807,13 +2899,28 @@ impl<'a, 'p> Gen<'a, 'p> {
         self.b.switch_to_block(fits);
         let data = self.load(list, self.layout.data);
         let to = self.tight_at(data, len, t);
-        self.store_tight(to, t, v);
+        self.store_tight(to, t, parts);
         let len = self.b.ins().iadd_imm_s(len, 1);
         self.b.ins().store(FLAGS, len, list, self.layout.len);
         self.jump(end, &[]);
         self.b.switch_to_block(other);
-        let args = [self.address(at, offset), v];
-        self.rt(helper, &args, None);
+        let helper = match t {
+            Tight::Bytes => rt::push_byte as *const u8,
+            Tight::Floats => rt::push_float as *const u8,
+            Tight::Ints => rt::push_int as *const u8,
+            Tight::Reals => rt::push_real as *const u8,
+            Tight::Bools => rt::push_bool as *const u8,
+            Tight::Rows(_) => std::ptr::null(),
+        };
+        if helper.is_null() {
+            let used = self.tmp;
+            let v = self.to_temp(Self::of_pieces(t.repr(), parts));
+            self.push_open(at, offset, v);
+            self.tmp = used;
+        } else {
+            let args = [self.address(at, offset), parts[0]];
+            self.rt(helper, &args, None);
+        }
         self.jump(end, &[]);
         self.b.switch_to_block(end);
     }
@@ -3229,7 +3336,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 if t == Tight::Bytes {
                     self.check_byte(v, n);
                 }
-                self.push_tight(place, t, v);
+                self.push_tight(place, t, &[v]);
                 self.known.unsure(n);
                 Val::Tag(UNIT)
             }
@@ -3941,7 +4048,7 @@ impl<'a, 'p> Gen<'a, 'p> {
         };
         let kind = stages.first().map_or(kind, |s| Tight::of(s.f.repr(s.f.slots[0])));
         self.get_items(list, kind, f.is_open(item));
-        let tag_out = self.int(kind_out.map_or(LIST, |t| t.list().0));
+        let tag_out = self.int(kind_out.map_or(LIST, Tight::code));
         let whole = self.load(self.base, self.offset(list) + PAYLOAD);
         let len = self.load(whole, self.layout.len);
         let data = self.load(whole, self.layout.data);
@@ -4071,17 +4178,17 @@ impl<'a, 'p> Gen<'a, 'p> {
                 match m {
                     Method::ListMap if direct.is_some() => {
                         let (t, _, to) = direct.expect("just checked");
-                        let x = self.scalar(v, t.repr());
+                        let parts = self.in_pieces(v, t.repr());
                         let to = self.tight_at(to, begin, t);
                         let to = self.b.ins().iadd_imm_s(to, k * t.size());
-                        self.store_tight(to, t, x);
+                        self.store_tight(to, t, &parts);
                         self.jump(next, &[]);
                     }
                     Method::ListMap if sieved => {
                         match kind_out {
                             Some(t) => {
-                                let x = self.scalar(v, t.repr());
-                                self.append_tight(self.base, self.offset(out), t, x);
+                                let parts = self.in_pieces(v, t.repr());
+                                self.append_tight(self.base, self.offset(out), t, &parts);
                             }
                             None => self.append(self.base, self.offset(out), v),
                         }
@@ -4135,8 +4242,8 @@ impl<'a, 'p> Gen<'a, 'p> {
                             Method::ListFilter => {
                                 match (kind_out, item) {
                                     (Some(t), v) => {
-                                        let x = self.scalar(v, t.repr());
-                                        self.append_tight(self.base, self.offset(out), t, x);
+                                        let parts = self.in_pieces(v, t.repr());
+                                        self.append_tight(self.base, self.offset(out), t, &parts);
                                     }
                                     (None, v) if open_out => {
                                         let t = self.to_temp(v);
