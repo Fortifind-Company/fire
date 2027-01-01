@@ -1,0 +1,65 @@
+// Functions of a list that `range` makes, which then isn't made.
+
+struct P { x: int, y: float }
+
+fn twice(x: int) -> int { x * 2 }
+fn plain(from: int, to: int) -> [int] {
+    let mut all = []
+    let mut i = from
+    while i < to {
+        all.push(i)
+        i += 1
+    }
+    all
+}
+
+test "the same as with a list" (a: int, b: int) {
+    let from = a % 50
+    let to = b % 50
+    let all = plain(from, to)
+    assert range(from, to) == all
+    assert range(from, to).map(x => x * 3 - 1) == all.map(x => x * 3 - 1)
+    assert range(from, to).map(twice).filter(x => x % 3 == 0) == all.map(twice).filter(x => x % 3 == 0)
+    assert range(from, to).filter(x => x % 2 == 0).len() == all.filter(x => x % 2 == 0).len()
+    assert range(from, to).fold(7, (t, x) => t * 3 % 1001 + x) == all.fold(7, (t, x) => t * 3 % 1001 + x)
+    assert range(from, to).map(x => "${x}") == all.map(x => "${x}")
+    assert range(from, to).map(x => P { x: x, y: x.to_float() }) == all.map(x => P { x: x, y: x.to_float() })
+    assert range(from, to).any(x => x == 7) == all.any(x => x == 7)
+    assert range(from, to).all(x => x < 30) == all.all(x => x < 30)
+    assert range(from, to).find(x => x > 9) == all.find(x => x > 9)
+    assert range(from, to).filter(x => x > 3).map(x => x.to_float()).fold(0.5, (t, x) => t + x) == all.filter(x => x > 3).map(x => x.to_float()).fold(0.5, (t, x) => t + x)
+    let mut seen = []
+    for x in range(from, to) { seen.push(x) }
+    assert seen == all
+    seen = []
+    for i, x in range(from, to) { seen.push(x - i) }
+    assert seen == all.map(x => from)
+}
+
+test "ends" {
+    let least = -9223372036854775807 - 1
+    let most = 9223372036854775807
+    assert range(most - 2, most).map(x => x - most) == [-2, -1]
+    assert range(least, least + 2).map(x => x - least) == [0, 1]
+    assert range(most, least).map(x => x + 1) == [] && range(5, 5).fold(3, (t, x) => t * x) == 3
+    // So many that no list could hold them.
+    assert range(least, most).find(x => x > least + 5) == some(least + 6)
+    assert range(0, most).any(x => x * x > 1000) && !range(-3, most).all(x => x < 40)
+}
+
+test "what happens in between" {
+    let mut n = 0
+    let next = () => 4
+    let all = range(n, { n += 3
+        n + next() }).map(x => x + n)
+    assert all == range(3, 10)
+    assert range(0, range(0, 5).fold(0, (t, x) => t + x)).len() == 10
+    assert range(0, 4).map(x => range(0, x).map(y => x * y)) == [[], [0], [0, 2], [0, 3, 6]]
+    for x in range(0, 3) { n += x }
+    assert n == 6
+}
+
+test "one instruction or two" (x: int) {
+    let x = x % 1000
+    assert [3 * x + 1, x * 5 - 7, 9 * x + 100000, x + x * 2 + 1] == [x + x + x + 1, x + x + x + x + x - 7, 100000 + x * 10 - x, 1 + x * 4 - x]
+}

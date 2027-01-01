@@ -140,14 +140,37 @@ fn main() needs { Kernel } { print("On for ${Kernel.GetTickCount64() / 3600000} 
 
 | | Fire | Python | Node |
 |---|---|---|---|
-| Function calls (`fib(30)`) | 3 | 194 | 18 |
-| List updates (sieve) | 10 | 379 | 47 |
-| Lists with `map`, `filter`, `fold` | 2 | 61 | 27 |
-| Text and maps | 16 | 64 | 21 |
-| Structs | 3 | 280 | 14 |
-| Float arithmetic | 25 | 1946 | 36 |
+| Function calls (`fib(30)`) | 3 | 182 | 17 |
+| List updates (sieve) | 8 | 346 | 43 |
+| Lists with `map`, `filter`, `fold` | 2 | 55 | 26 |
+| Text and maps | 17 | 56 | 19 |
+| Structs | 3 | 260 | 13 |
+| Float arithmetic | 24 | 1723 | 34 |
 
 These are small tests that measure one thing each, so a whole program can turn out differently. With floats, the processor itself is the limit.
+
+And 16 kinds of work compared with Rust 1.99 (`bench/rust.fire` and `bench/rust.rs`), the middle of 15 runs in turns. Rust is compiled with `-O`. Each program times its own work, so the time to translate it doesn't count for either:
+
+| | Fire | Rust |
+|---|---|---|
+| Making and walking trees | 148 | 460 |
+| Putting a long text together | 45 | 89 |
+| Maps with ints as keys | 144 | 208 |
+| Edit distance | 61 | 88 |
+| Multiplying matrices | 72 | 93 |
+| Calls that call themselves (`ack(3, 9)`) | 27 | 35 |
+| Taking texts apart | 189 | 238 |
+| Sorting | 73 | 74 |
+| Hashing numbers | 119 | 119 |
+| Fractal | 48 | 48 |
+| Sorting by hand | 56 | 55 |
+| Collatz | 59 | 57 |
+| Planets | 51 | 49 |
+| Lists of structs | 44 | 42 |
+| Lists in lists | 50 | 47 |
+| A small virtual machine | 120 | 94 |
+
+The Rust programs are written in the usual way, with its standard library. Someone who spends time on them can make several of them faster, for example with another hash function or a store for the trees. Fire also stops when an int gets too large, which Rust doesn't check with `-O`.
 
 Calls into the library of C (`bench/library.fire`), in nanoseconds for each, the middle of 3 runs. Python uses `ctypes`, which comes with it; packages written in C for Python are faster than that. Node has nothing built in to compare with:
 
@@ -163,7 +186,7 @@ Calls into the library of C (`bench/library.fire`), in nanoseconds for each, the
 
 <br>
 
-Ints, floats, bools and structs of up to 7 of them live in registers. Lists of them, also of such structs, keep the bare numbers next to each other. List functions like `map` become plain loops when the function is written in place or given by name, and several in a row, like `map`, `filter` and `fold`, share one loop when their functions only use numbers. A loop that uses a list only item by item looks up once where the list is. A function that calls itself and only calculates with numbers is made twice: a fast version that contains a few copies of itself, so fewer real calls are left, and an exact one that takes over when something goes wrong and finds out what. Checks are left out only where the code before them already makes sure, like `xs[i]` after `i >= 0 && i < xs.len()`. A loop like `for k in 0..n { s += a[i * n + k] }` is tested once before it starts: when its first and last round are fine, all of them are, and it runs without checks. Otherwise the usual version runs and finds the exact error. Too large numbers, wrong indexes and too much recursion still stop the program with the same error. On Windows, very large lists grow in place instead of being copied. Maps are hash tables that work out their sorted order when a program goes over them, so repeated passes over a very large map are slower than looking things up in it. With ints as keys, the program looks in the table itself, without a call. And since some processors run a small loop up to twice as slowly when its jumps lie badly in memory, every function starts where its loops run well.
+Ints, floats, bools and structs of up to 7 of them live in registers. Lists of them, also of such structs, keep the bare numbers next to each other. List functions like `map` become plain loops when the function is written in place or given by name, and several in a row, like `map`, `filter` and `fold`, share one loop when their functions only use numbers, and `range(0, n).map(...)` doesn't make a list of the numbers first. What the condition of a loop has just read or multiplied isn't worked out again in its body. A loop that uses a list only item by item looks up once where the list is. A function that calls itself and only calculates with numbers is made twice: a fast version that contains a few copies of itself, so fewer real calls are left, and an exact one that takes over when something goes wrong and finds out what. Checks are left out only where the code before them already makes sure, like `xs[i]` after `i >= 0 && i < xs.len()`. A loop like `for k in 0..n { s += a[i * n + k] }` is tested once before it starts: when its first and last round are fine, all of them are, and it runs without checks. Otherwise the usual version runs and finds the exact error. Too large numbers, wrong indexes and too much recursion still stop the program with the same error. On Windows, very large lists grow in place instead of being copied. Maps are hash tables that work out their sorted order when a program goes over them, so repeated passes over a very large map are slower than looking things up in it. With ints as keys, the program looks in the table itself, without a call. And since some processors run a small loop up to twice as slowly when its jumps lie badly in memory, every function starts where its loops run well.
 
 </details>
 

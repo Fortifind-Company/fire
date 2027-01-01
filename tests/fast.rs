@@ -18,7 +18,7 @@ fn lists() {
 
 #[test]
 fn loops() {
-    passes("tests/loops.fire", "22");
+    passes("tests/loops.fire", "24");
     // The steps of a list share one loop, but the first error is the one that comes first when each
     // step is done for the whole list.
     let steps = "xs.map(x => 10 / x).filter(x => 9223372036854775807 + x > 0)";
@@ -51,6 +51,24 @@ fn lists_of_structs() {
     let any = "struct Pair<T> { a: T, b: T }\nfn change<T>(ps: [Pair<T>], i: int) -> [Pair<T>] {\nlet mut all = ps\nall[i].a = all[0].b\nall\n}\n";
     let (ok, _, err) = on("run", &format!("{any}fn main() {{ print(change([Pair {{ a: 1, b: 2 }}], 1)) }}"));
     assert!(!ok && err.contains(outside), "{err}");
+}
+
+#[test]
+fn ranges() {
+    passes("tests/ranges.fire", "4");
+    // No list is made, but the error is the one that a list would lead to: each step is done for
+    // everything before the next one.
+    for (steps, error) in [
+        ("range(0, 6).map(x => 7 / (x - 5)).map(x => 7 / x)", "division by zero"),
+        ("range(0, 6).map(x => [1, 2, 3][x])", "index 3"),
+        ("range(0, 6).map(x => [1, 2, 3][x]).map(x => 1 / (x - 1))", "index 3"),
+        ("range(0, 6).fold(1, (t, x) => t * 4000000000)", "this result is too large for `int`"),
+        ("range(0, 6 / range(0, 0).len())", "division by zero"),
+        ("range(0, 4).map(x => range(0, x).map(y => 10 / (y - 2)).len())", "division by zero"),
+    ] {
+        let (ok, _, err) = on("run", &format!("fn main() {{ print({steps}) }}"));
+        assert!(!ok && err.contains(error), "{steps}: {err}");
+    }
 }
 
 #[test]

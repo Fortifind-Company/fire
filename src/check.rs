@@ -102,7 +102,7 @@ enum Limit {
 type Limits = Rc<Vec<Option<Limit>>>;
 
 /// The prelude is always the first file.
-const PRELUDE: u32 = 0;
+pub const PRELUDE: u32 = 0;
 /// In place of a file number, for the public names of the prelude and other built-in files.
 const LIBRARY: Option<u32> = Some(u32::MAX);
 
@@ -1609,8 +1609,17 @@ impl<'a> Cx<'a> {
                         Kind::ForRange { slot, low, high, inclusive: *inclusive, body }
                     }
                     Iter::List(e) => {
-                        let (list, ty) = self.infer(e, None)?;
+                        let (mut list, ty) = self.infer(e, None)?;
                         match (self.resolve(&ty), second) {
+                            // Nobody needs the list.
+                            (_, None) if self.is_range(&list) => {
+                                let Kind::CallFn(_, ends) = &mut list.kind else { unreachable!("just checked") };
+                                let (high, low) = (ends.pop().map(Box::new), ends.pop().map(Box::new));
+                                let (low, high) = low.zip(high).expect("it has two parameters");
+                                let slot = self.declare(&var.text, Type::Int, false);
+                                let body = Box::new(self.loop_body(body)?);
+                                Kind::ForRange { slot, low, high, inclusive: false, body }
+                            }
                             (Type::List(item), _) => {
                                 // With two variables the first is the index.
                                 let index = second.as_ref().map(|_| self.declare(&var.text, Type::Int, false));
@@ -2441,6 +2450,12 @@ impl<'a> Cx<'a> {
             return Err(self.defs.fn_names.unknown(at, "function", n, BUILTIN_FNS));
         };
         self.call_fn(id, None, args, span)
+    }
+
+    /// Whether this calls the `range` of the prelude.
+    fn is_range(&self, n: &Node) -> bool {
+        let range = self.defs.fn_names.map.get(&("range".to_string(), LIBRARY));
+        matches!(n.kind, Kind::CallFn(id, _) if range == Some(&id))
     }
 
     /// Calls a declared function. `first` is the value before the dot in `x.f()`.

@@ -490,3 +490,92 @@ test "what a condition has just read elsewhere" {
     }
     assert found == [2, 1, 0, -1]
 }
+
+// The same calculations in a condition and in the body, step by step and with other names.
+fn escape(cx: float, cy: float, most: int) -> [float] {
+    let mut x = 0.0
+    let mut y = 0.0
+    let mut i = 0
+    while i < most && x * x + y * y < 4.0 {
+        let old = x
+        x = x * x - y * y + cx
+        y = 2.0 * old * y + cy
+        i += 1
+    }
+    [x, y, i.to_float()]
+}
+
+fn escape_slowly(cx: float, cy: float, most: int) -> [float] {
+    let mut x = 0.0
+    let mut y = 0.0
+    let mut i = 0
+    while true {
+        if i >= most { break }
+        let far = [x, y].map(a => a * a).fold(0.0, (t, a) => t + a)
+        if !(far < 4.0) { break }
+        let next = x * x - y * y + cx
+        y = 2.0 * x * y + cy
+        x = next
+        i += 1
+    }
+    [x, y, i.to_float()]
+}
+
+test "what a condition has just worked out" (a: int, b: int) {
+    let cx = (a % 300).to_float() / 100.0
+    let cy = (b % 300).to_float() / 100.0
+    assert escape(cx, cy, 60) == escape_slowly(cx, cy, 60)
+    // Changed before it is needed again, and in only one of two ways through the body.
+    let mut x = cx
+    let mut n = 0
+    let mut seen = []
+    while n < 20 && x * 1.5 < 90.0 {
+        n += 1
+        x = x + 1.0
+        seen.push(x * 1.5)
+        if n % 3 == 0 { continue }
+        x = x * 1.5
+    }
+    let mut y = cx
+    let mut m = 0
+    let mut other = []
+    for _ in 0..20 {
+        let by = 1.5
+        if y * by >= 90.0 { break }
+        m += 1
+        y += 1.0
+        other.push(y * by)
+        if m % 3 != 0 { y *= by }
+    }
+    assert seen == other && n == m && x == y
+}
+
+test "comparisons at the ends of int" {
+    let least = -9223372036854775807 - 1
+    let most = 9223372036854775807
+    let mut i = most - 3
+    let mut n = 0
+    while i < 9223372036854775807 && n < 10 {
+        i += 1
+        n += 1
+    }
+    assert i == most && n == 3
+    i = least + 3
+    while i > -9223372036854775807 && n < 10 {
+        i -= 1
+        n += 1
+    }
+    assert i == least + 1 && n == 5
+    i = least + 4
+    while i >= -9223372036854775807 && n < 100 {
+        i -= 2
+        n += 1
+    }
+    assert i == least && n == 7
+    let xs = [3, 1, 2]
+    let mut j = 2
+    while j > 0 && xs[j - 1] < 3 { j -= 1 }
+    assert j == 1
+    while j > 0 && xs[j - 1] > 0 { j -= 1 }
+    assert j == 0
+}

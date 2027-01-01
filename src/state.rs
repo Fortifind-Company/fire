@@ -10,6 +10,11 @@ use crate::moves;
 
 /// In functions with more variables, nothing is known about them, so that compiling stays fast.
 const MOST_KNOWN: usize = 400;
+/// A variable that changes by at most `STEPS` in each round of a loop never gets further than this
+/// from where it was. Each round takes the processor some time, and so many take more than a year.
+/// Several such loops can come after each other before an int is too small.
+const FAR: i64 = 1 << 60;
+const STEPS: i64 = 4;
 /// With more variables, loops are only looked at in the simple way.
 const MOST_WALKED: usize = 100;
 
@@ -40,7 +45,7 @@ pub fn same(a: &Node, b: &Node) -> bool {
         (Kind::Load(a), Kind::Load(b)) => a == b && matches!(a, Loc::Local(_)),
         (Kind::Neg(a), Kind::Neg(b)) => same(a, b),
         (Kind::Field(a, i), Kind::Field(b, j)) => i == j && same(a, b),
-        (Kind::Binary(p, a, b), Kind::Binary(q, c, d)) => p == q && a.ty == c.ty && same(a, c) && same(b, d),
+        (Kind::Binary(p, a, b), Kind::Binary(q, c, d)) => p == q && same(a, c) && same(b, d),
         (Kind::Index(a, b), Kind::Index(c, d)) | (Kind::Item(_, a, b), Kind::Item(_, c, d)) => same(a, c) && same(b, d),
         (Kind::Method(Method::ListLen, a, _), Kind::Method(Method::ListLen, b, _)) => same(a, b),
         _ => false,
@@ -209,30 +214,34 @@ impl State {
     // ---- loops ----
 
     /// These parts run any number of times. A variable that only grows stays at least what it was,
-    /// and one that only gets smaller at most.
+    /// and one that only gets smaller at most. One that counts stays near it.
     fn repeat(&mut self, parts: &[&Node]) {
         let mut all = vec![];
         parts.iter().for_each(|n| moves::changes(n, &mut |i, how| all.push((i, how))));
         // First forget everything that changes, because a step can depend on it too.
         let before = self.clone();
         all.iter().for_each(|(slot, _)| self.changed(*slot));
-        let mut stays: Vec<(usize, bool, bool)> = vec![];
+        let mut stays: Vec<(usize, bool, bool, i64)> = vec![];
         for (slot, how) in &all {
-            let (up, down) = match how {
+            let (up, down, steps) = match how {
                 Some((op @ (BinOp::Add | BinOp::Sub), x)) => {
                     let by = self.about(x);
                     let (up, down) = (by.low >= 0, by.high <= 0);
-                    if *op == BinOp::Add { (up, down) } else { (down, up) }
+                    let steps = by.high.max(by.low.saturating_neg());
+                    if *op == BinOp::Add { (up, down, steps) } else { (down, up, steps) }
                 }
-                _ => (false, false),
+                _ => (false, false, i64::MAX),
             };
             match stays.iter_mut().find(|s| s.0 == *slot) {
-                Some(s) => (s.1, s.2) = (s.1 && up, s.2 && down),
-                None => stays.push((*slot, up, down)),
+                Some(s) => (s.1, s.2, s.3) = (s.1 && up, s.2 && down, s.3.saturating_add(steps)),
+                None => stays.push((*slot, up, down, steps)),
             }
         }
-        for (slot, up, down) in stays {
+        for (slot, up, down, steps) in stays {
             let (mut k, old) = (self.of(slot), all.iter().fold(before.of(slot), |k, (i, _)| k.without(*i)));
+            if steps <= STEPS {
+                (k.low, k.high) = (old.low.saturating_sub(FAR), old.high.saturating_add(FAR));
+            }
             if up {
                 k.low = old.low;
             }

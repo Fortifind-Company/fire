@@ -13,6 +13,7 @@
 
 use crate::ahead::{self, List, Plan, User};
 use crate::ast::BinOp;
+use crate::check::PRELUDE;
 use crate::crash::Table;
 use crate::diag::Diag;
 use crate::foreign::{self, Word};
@@ -491,6 +492,8 @@ const HALF: i32 = 1;
 /// The most work that is done for nothing to save a jump.
 const MOST_BOTH: usize = 4;
 
+const MOST_ITEMS: i64 = 1 << 56;
+
 /// The only thing in a block.
 fn one(n: &Node) -> &Node {
     match &n.kind {
@@ -518,19 +521,28 @@ fn always<'a>(n: &'a Node, found: &mut Vec<&'a Node>) {
     }
 }
 
-/// The items of lists in variables that this condition read when it was true.
-fn read_by<'a>(c: &'a Node, found: &mut Vec<&'a Node>) {
+/// The items of lists in variables that this condition read when it was true, and the decimal
+/// numbers that it multiplied.
+fn read_by<'a>(f: &Func, c: &'a Node, found: &mut Vec<&'a Node>) {
     if let Kind::Binary(BinOp::And, a, b) = &c.kind {
-        read_by(a, found);
-        return read_by(b, found);
+        read_by(f, a, found);
+        return read_by(f, b, found);
     }
     let mut all = vec![];
     always(c, &mut all);
-    let in_list = |n: &&Node| matches!(&n.kind, Kind::Index(l, _) | Kind::Item(_, l, _) if matches!(l.kind, Kind::Load(Loc::Local(_))));
-    found.extend(all.into_iter().filter(in_list));
+    found.extend(all.into_iter().filter(|n| match &n.kind {
+        Kind::Index(l, _) | Kind::Item(_, l, _) => matches!(l.kind, Kind::Load(Loc::Local(_))),
+        Kind::Binary(op, ..) => is_slow(f, n, op),
+        _ => false,
+    }));
 }
 
-/// An item that the condition of a loop reads, and that the body reads again.
+/// Whether to keep the result of this calculation for the body of a loop.
+fn is_slow(f: &Func, n: &Node, op: &BinOp) -> bool {
+    matches!(op, BinOp::Mul | BinOp::Div) && f.repr(n.ty) == Repr::Float
+}
+
+/// Something that the condition of a loop reads or calculates, and that the body needs again.
 struct Read<'p> {
     first: &'p Node,
     again: Vec<&'p Node>,
@@ -547,7 +559,7 @@ fn has_variable(n: &Node, slot: usize) -> bool {
 
 /// Finds where the body of a loop reads items that the condition has just read, before anything
 /// changes them. Gives the node in the condition and the one in the body.
-fn read_again<'a>(c: &'a Node, body: &'a Node) -> Vec<(&'a Node, &'a Node)> {
+fn read_again<'a>(f: &Func, c: &'a Node, body: &'a Node) -> Vec<(&'a Node, &'a Node)> {
     fn find<'a>(n: &'a Node, read: &[&'a Node], found: &mut Vec<(&'a Node, &'a Node)>) {
         match read.iter().find(|r| same(r, n)) {
             Some(r) => found.push((r, n)),
@@ -555,7 +567,7 @@ fn read_again<'a>(c: &'a Node, body: &'a Node) -> Vec<(&'a Node, &'a Node)> {
         }
     }
     let (mut read, mut found) = (vec![], vec![]);
-    read_by(c, &mut read);
+    read_by(f, c, &mut read);
     let body = one(body);
     let steps = if let Kind::Block(xs, _) = &body.kind { xs } else { std::slice::from_ref(body) };
     for x in steps {
@@ -938,6 +950,12 @@ struct Gen<'a, 'p> {
     heat: i32,
     /// What the conditions of the loops around this read, for use in their bodies.
     read: Vec<Read<'p>>,
+    /// Numbers that are another one plus a fixed number, without an overflow.
+    moved: HashMap<V, (V, i128)>,
+    /// Whether this is the first part of the condition at the end of a loop's round.
+    early: bool,
+    /// Blocks to which all jumps were there before the end of the function.
+    sealed: SecondaryMap<ir::Block, bool>,
     /// Of these, the ones that nothing else shares while the loop runs.
     owned: Vec<usize>,
     proof: Proof<'p>,
@@ -1009,6 +1027,9 @@ impl<'a, 'p> Gen<'a, 'p> {
             looked: vec![],
             heat: 0,
             read: vec![],
+            moved: HashMap::new(),
+            early: false,
+            sealed: SecondaryMap::new(),
             owned: vec![],
             proof: Proof::default(),
             seen: vec![],
@@ -1069,7 +1090,7 @@ impl<'a, 'p> Gen<'a, 'p> {
         let mut out = vec![self.b.ins().iconst(I8, 1)];
         out.extend(self.in_pieces(Val::Never, ret));
         self.b.ins().return_(&out);
-        self.b.seal_all_blocks();
+        self.seal();
         let config = self.jit.module.target_config();
         self.b.finalize(config);
         if frame > MAX_FRAME {
@@ -1094,6 +1115,16 @@ impl<'a, 'p> Gen<'a, 'p> {
 
     fn int(&mut self, i: i64) -> V {
         self.b.ins().iconst(I64, i)
+    }
+
+    /// A number to compare with. One that is too large for an instruction would be read from memory
+    /// in every round of a loop. On this way it is made once and stays in a register.
+    fn limit(&mut self, i: i64) -> V {
+        if self.heat < LOOP || i32::try_from(i).is_ok() {
+            return self.int(i);
+        }
+        let v = self.b.ins().f64const(ir::immediates::Ieee64::with_bits(i as u64));
+        self.b.ins().bitcast(I64, ir::MemFlagsData::new(), v)
     }
 
     /// The address of something that outlives the code.
@@ -1510,11 +1541,18 @@ impl<'a, 'p> Gen<'a, 'p> {
         match &n.kind {
             Kind::Binary(op @ (BinOp::And | BinOp::Or), l, r) => {
                 let more = self.b.create_block();
-                if *op == BinOp::And {
+                if *op == BinOp::And && self.early {
+                    // What only the code after the loop needs is worked out on the way there.
+                    let out = self.b.create_block();
+                    self.cond(l, more, out);
+                    self.b.switch_to_block(out);
+                    self.jump(no, &[]);
+                } else if *op == BinOp::And {
                     self.cond(l, more, no);
                 } else {
                     self.cond(l, yes, more);
                 }
+                self.early = false;
                 self.b.switch_to_block(more);
                 let before = self.known.clone();
                 self.known.assume(self.f, l, *op == BinOp::And);
@@ -1556,6 +1594,31 @@ impl<'a, 'p> Gen<'a, 'p> {
         for _ in provides..self.fails.len() - 1 {
             self.rt(rt::pop_env as *const u8, &[self.vm], None);
         }
+    }
+
+    /// Says that all jumps are there. Cranelift then finds out which variables stay the same in a
+    /// loop, and moves what is made of them out of it. For that the blocks inside have to come
+    /// before the start of the loop, and a loop before the one around it.
+    fn seal(&mut self) {
+        let func = &self.b.func;
+        let blocks: Vec<ir::Block> = func.layout.blocks().collect();
+        let mut seen: SecondaryMap<ir::Block, bool> = SecondaryMap::new();
+        let mut loops: SecondaryMap<ir::Block, bool> = SecondaryMap::new();
+        for block in &blocks {
+            seen[*block] = true;
+            let Some(last) = func.layout.last_inst(*block) else { continue };
+            for to in func.dfg.insts[last].branch_destination(&func.dfg.jump_tables, &func.dfg.exception_tables) {
+                let to = to.block(&func.dfg.value_lists);
+                loops[to] |= seen[to];
+            }
+        }
+        for block in blocks.iter().filter(|b| !loops[**b]).chain(blocks.iter().rev().filter(|b| loops[**b])) {
+            if !self.sealed[*block] {
+                self.b.seal_block(*block);
+            }
+        }
+        // Blocks that nothing jumps to.
+        self.b.seal_all_blocks();
     }
 
     /// The code from here on runs this much more often, as a power of two.
@@ -2036,6 +2099,18 @@ impl<'a, 'p> Gen<'a, 'p> {
                     BinOp::Gt => IntCC::SignedGreaterThan,
                     _ => IntCC::SignedGreaterThanOrEqual,
                 };
+                let known = self.facts[y];
+                let fixed = known.low == known.high && matches!(*a, Val::Int(_));
+                if fixed && self.early {
+                    // `i - 1 > 0` is `i > 1`, and `i - 1` can wait until it is needed.
+                    let x = self.b.func.dfg.resolve_aliases(x);
+                    let before = self.moved.get(&x).map(|(x, by)| (*x, i64::try_from(known.low as i128 - by)));
+                    if let Some((x, Ok(i))) = before {
+                        let y = self.limit(i);
+                        return self.b.ins().icmp(cc, x, y);
+                    }
+                }
+                let y = if fixed { self.limit(known.low) } else { y };
                 return self.b.ins().icmp(cc, x, y);
             }
             (Val::Float(x), Val::Float(y)) => {
@@ -2046,6 +2121,11 @@ impl<'a, 'p> Gen<'a, 'p> {
                     BinOp::Le => FloatCC::LessThanOrEqual,
                     BinOp::Gt => FloatCC::GreaterThan,
                     _ => FloatCC::GreaterThanOrEqual,
+                };
+                // The processor only has the comparison for larger numbers, so it swaps the sides.
+                let (x, y) = match op {
+                    BinOp::Lt | BinOp::Le => (x, self.in_register(y, x)),
+                    _ => (self.in_register(x, y), y),
                 };
                 return self.b.ins().fcmp(cc, x, y);
             }
@@ -2114,6 +2194,20 @@ impl<'a, 'p> Gen<'a, 'p> {
         v
     }
 
+    /// Whether this is `a + (a << k)`.
+    fn has_two_parts(&self, v: V) -> bool {
+        let dfg = &self.b.func.dfg;
+        let parts = |v: V, op: ir::Opcode| {
+            let i = dfg.value_def(v).inst().filter(|i| dfg.insts[*i].opcode() == op)?;
+            match dfg.inst_args(i) {
+                [a, b] => Some((*a, *b)),
+                _ => None,
+            }
+        };
+        let Some((a, more)) = parts(v, ir::Opcode::Iadd) else { return false };
+        cfg!(target_arch = "x86_64") && parts(more, ir::Opcode::Ishl).is_some_and(|(x, _)| x == a)
+    }
+
     /// The processor can read a fixed number on the right from memory, but on the left it needs a
     /// register. As a constant it would be made again in every round of a loop, and like this once.
     fn in_register(&mut self, a: V, b: V) -> V {
@@ -2148,8 +2242,18 @@ impl<'a, 'p> Gen<'a, 'p> {
         }
         if fits && !cfg!(debug_assertions) {
             match op {
-                BinOp::Add => return self.b.ins().iadd(a, b),
-                BinOp::Sub => return self.b.ins().isub(a, b),
+                // As in `3 * x + 1`. One instruction for all of it takes longer than two.
+                BinOp::Add if y.low == y.high && y.low != 0 && self.has_two_parts(a) => {
+                    return self.b.ins().uadd_overflow(a, b).0;
+                }
+                BinOp::Add | BinOp::Sub => {
+                    let add = op == BinOp::Add;
+                    let v = if add { self.b.ins().iadd(a, b) } else { self.b.ins().isub(a, b) };
+                    if y.low == y.high {
+                        self.moved.insert(v, (a, if add { y.low as i128 } else { -(y.low as i128) }));
+                    }
+                    return v;
+                }
                 BinOp::Mul => {
                     // A shift and an addition in one step take less time than a multiplication.
                     let small = |k: Known| (k.low == k.high && matches!(k.low, 3 | 5 | 9)).then_some(k.low);
@@ -2491,16 +2595,26 @@ impl<'a, 'p> Gen<'a, 'p> {
 
     /// `whole[index]`, for lists, maps and packed lists.
     fn index(&mut self, n: &'p Node, whole: &'p Node, index: &'p Node, kind: Whole) -> Val {
-        let r = self.f.repr(n.ty);
-        if let Some(read) = self.read.iter().find(|x| x.again.iter().any(|a| std::ptr::eq(*a, n)) && x.done) {
-            let parts: Vec<V> = read.parts.iter().map(|v| self.b.use_var(*v)).collect();
+        if let Some(parts) = self.again(n) {
             if kind == Whole::Tight(Tight::Bytes) {
                 self.facts[parts[0]] = Known::between(0, 255);
             }
-            return Self::of_pieces(r, &parts);
+            return Self::of_pieces(self.f.repr(n.ty), &parts);
         }
         let v = self.find_item(n, whole, index, kind);
+        self.keep(n, v)
+    }
+
+    /// What the condition of a loop already found out.
+    fn again(&mut self, n: &Node) -> Option<Vec<V>> {
+        let read = self.read.iter().find(|x| x.again.iter().any(|a| std::ptr::eq(*a, n)) && x.done)?;
+        Some(read.parts.iter().map(|v| self.b.use_var(*v)).collect())
+    }
+
+    /// Keeps something for the body of a loop when it needs that again.
+    fn keep(&mut self, n: &Node, v: Val) -> Val {
         let Some(i) = self.read.iter().position(|x| std::ptr::eq(x.first, n)) else { return v };
+        let r = self.f.repr(n.ty);
         let parts = self.in_pieces(v, r);
         for (i, v) in self.read[i].parts.iter().zip(&parts) {
             self.b.def_var(*i, *v);
@@ -3453,6 +3567,13 @@ impl<'a, 'p> Gen<'a, 'p> {
             Kind::Shape(_, shapes) => self.op_with(n, shapes),
             Kind::CallFn(id, args) => self.call(n, *id, args),
             Kind::Method(m, x, args) => self.method(n, *m, x, args),
+            Kind::Binary(op, a, b) if !self.read.is_empty() && is_slow(self.f, n, op) => match self.again(n) {
+                Some(parts) => Val::Float(parts[0]),
+                None => {
+                    let v = self.binary(n, op, a, b);
+                    self.keep(n, v)
+                }
+            },
             Kind::Binary(op, a, b) => self.binary(n, op, a, b),
             Kind::Not(x) => {
                 let v = self.eval(x);
@@ -3663,7 +3784,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                     // Testing at the end of each round takes one jump less.
                     let start = self.b.create_block();
                     let read = self.read.len();
-                    for (first, n) in read_again(c, body) {
+                    for (first, n) in read_again(self.f, c, body) {
                         if let Some(r) = self.read[read..].iter_mut().find(|r| std::ptr::eq(r.first, first)) {
                             r.again.push(n);
                         } else if in_registers(self.f.repr(n.ty)) {
@@ -3680,9 +3801,14 @@ impl<'a, 'p> Gen<'a, 'p> {
                     self.body(body, head, exit);
                     self.owned.truncate(owned);
                     self.b.switch_to_block(head);
+                    // All jumps to it are there, so the variables in it can be looked at.
+                    self.b.seal_block(head);
+                    self.sealed[head] = true;
                     self.known.clone_from(&round);
                     let done = self.read[read..].iter_mut().map(|r| std::mem::take(&mut r.done)).collect::<Vec<_>>();
+                    self.early = matches!(c.kind, Kind::Binary(BinOp::And, ..));
                     self.cond(c, inside, exit);
+                    self.early = false;
                     let again = self.read.drain(read..).map(|r| r.done);
                     assert!(again.eq(done), "both read the same");
                 } else {
@@ -3882,9 +4008,11 @@ impl<'a, 'p> Gen<'a, 'p> {
             let v = self.read(Loc::Local(slot));
             let v = self.scalar(v, Repr::Int);
             let bad = if known.low >= low {
-                self.b.ins().icmp_imm_s(IntCC::SignedGreaterThan, v, high)
+                let high = self.limit(high);
+                self.b.ins().icmp(IntCC::SignedGreaterThan, v, high)
             } else if known.high <= high {
-                self.b.ins().icmp_imm_s(IntCC::SignedLessThan, v, low)
+                let low = self.limit(low);
+                self.b.ins().icmp(IntCC::SignedLessThan, v, low)
             } else {
                 let v = self.b.ins().iadd_imm_s(v, low.wrapping_neg());
                 self.b.ins().icmp_imm_u(IntCC::UnsignedGreaterThan, v, high.wrapping_sub(low))
@@ -4263,6 +4391,29 @@ impl<'a, 'p> Gen<'a, 'p> {
         (x, stages)
     }
 
+    /// The ends of a `range`, whose list nobody needs when a loop goes over the numbers.
+    fn numbers(&self, n: &'p Node) -> Option<(&'p Func, &'p [Node])> {
+        let Kind::CallFn(id, ends) = &n.kind else { return None };
+        let f: &'p Func = &self.p.fns[*id];
+        (f.name == "range" && f.body.span.src == PRELUDE).then_some((f, ends))
+    }
+
+    /// How many numbers there are from the first up to the second. There is no memory for a list of
+    /// `MOST_ITEMS`, and a loop over them takes years, so more don't have to be counted.
+    fn count(&mut self, from: V, to: V) -> V {
+        let (a, b) = (self.facts[from], self.facts[to]);
+        // As a number without a sign this is right even if it is too large for an int.
+        let mut len = self.b.ins().isub(to, from);
+        let (known, fits) = Known::result(BinOp::Sub, b, a);
+        if !fits || known.high > MOST_ITEMS {
+            let most = self.int(MOST_ITEMS);
+            len = self.b.ins().umin(len, most);
+        }
+        let none = self.b.ins().icmp(IntCC::SignedLessThanOrEqual, to, from);
+        let zero = self.int(0);
+        self.b.ins().select(none, zero, len)
+    }
+
     /// Does the steps one after the other to find the first error, after one of them failed.
     fn repeat(&mut self, n: &'p Node, stages: &[Stage<'p>], list: usize) {
         self.set_tmp(list + 1);
@@ -4286,7 +4437,16 @@ impl<'a, 'p> Gen<'a, 'p> {
         // Temporaries: the list, the result, then copies of captures and the called function's frame.
         let tmp = self.tmp;
         let (x, stages) = self.stages(n, x);
-        let v = self.eval(x);
+        let range = self.numbers(x).map(|(f, ends)| {
+            let ends = [&ends[0], &ends[1]].map(|x| {
+                let v = self.eval(x);
+                self.scalar(v, Repr::Int)
+            });
+            self.check_depth(x, tmp);
+            (f, ends)
+        });
+        // There is a list only when it has to be made after all.
+        let v = if range.is_some() { Val::Tag(UNIT) } else { self.eval(x) };
         let list = self.to_temp(v);
         let out = tmp + 1;
         let param = |i: usize| f.repr(f.slots[i]);
@@ -4336,11 +4496,15 @@ impl<'a, 'p> Gen<'a, 'p> {
             _ => (kind, f.is_open(item)),
         };
         let kind = stages.first().map_or(kind, |s| Tight::of(s.f.repr(s.f.slots[0])));
-        self.get_items(list, kind, f.is_open(item));
         let tag_out = self.int(kind_out.map_or(LIST, Tight::code));
-        let whole = self.load(self.base, self.offset(list) + PAYLOAD);
-        let len = self.load(whole, self.layout.len);
-        let data = self.load(whole, self.layout.data);
+        let (len, data) = match range {
+            Some((_, [from, to])) => (self.count(from, to), from),
+            None => {
+                self.get_items(list, kind, f.is_open(item));
+                let whole = self.load(self.base, self.offset(list) + PAYLOAD);
+                (self.load(whole, self.layout.len), self.load(whole, self.layout.data))
+            }
+        };
         let to = self.temp_address(out);
         match m {
             Method::ListMap if !sieved => {
@@ -4416,6 +4580,12 @@ impl<'a, 'p> Gen<'a, 'p> {
                 self.inline_size = inline_size;
                 let at = if k == 0 { begin } else { self.b.ins().iadd_imm_s(begin, k) };
                 let item = match kind {
+                    _ if let Some((_, [from, to])) = range => {
+                        let x = self.b.ins().iadd(from, at);
+                        let (low, high) = (self.facts[from].low, self.facts[to].high);
+                        self.facts[x] = Known::between(low, high.saturating_sub(1).max(low));
+                        Val::Int(x)
+                    }
                     Some(t) => {
                         let at = self.tight_at(data, begin, t);
                         let at = self.b.ins().iadd_imm_s(at, k * t.size());
@@ -4578,6 +4748,11 @@ impl<'a, 'p> Gen<'a, 'p> {
             self.fails.pop();
             self.b.switch_to_block(again);
             self.drop_at(self.base, self.offset(out));
+            if let Some((f, ends)) = range {
+                let v = self.enter(x, f, first, &ends);
+                let pair = self.take(v);
+                self.put(self.base, self.offset(list), pair);
+            }
             self.repeat(n, &stages, list);
             self.tmp = first;
         }
