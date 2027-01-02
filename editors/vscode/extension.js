@@ -2,10 +2,13 @@
 
 const { execFile } = require('child_process')
 const fs = require('fs')
+const os = require('os')
 const path = require('path')
 const vscode = require('vscode')
 
 const WEBSITE = 'https://fortifind-company.github.io/fire/docs/'
+const WINDOWS = process.platform === 'win32'
+const PROGRAM = WINDOWS ? 'fire.exe' : 'fire'
 
 /** What each checked file has: its path, and the mistakes by the file they are in. */
 const found = new Map()
@@ -35,16 +38,26 @@ function checkAll() {
   vscode.workspace.textDocuments.forEach(check)
 }
 
-/** Where fire.exe is. Only whole paths count, so that a folder can't bring its own `fire.exe`. */
+/** Where Fire is. Only whole paths count, so that a folder can't bring its own `fire`. */
 async function findFire() {
   const own = vscode.workspace.getConfiguration('fire').get('path')
-  if (own) return fs.existsSync(own) ? own : undefined
-  const name = process.platform === 'win32' ? 'fire.exe' : 'fire'
-  for (const folder of (process.env.PATH || '').split(path.delimiter)) {
-    const file = path.join(folder, name)
-    if (path.isAbsolute(folder) && fs.existsSync(file)) return file
+  if (own) return isFile(own) ? own : undefined
+  // The docs put it into the last one. An editor that was open before doesn't have that in its PATH yet.
+  const docs = path.join(os.homedir(), WINDOWS ? 'fire' : '.local/bin')
+  for (const folder of [...(process.env.PATH || '').split(path.delimiter), docs]) {
+    const file = path.join(folder, PROGRAM)
+    if (path.isAbsolute(folder) && isFile(file)) return file
   }
-  return process.platform === 'win32' ? fromWindows() : undefined
+  return WINDOWS ? fromWindows() : undefined
+}
+
+/** A folder can have the name `fire` too. */
+function isFile(file) {
+  try {
+    return fs.statSync(file).isFile()
+  } catch {
+    return false
+  }
 }
 
 /** The one that `fire setup` was run with. */
@@ -54,20 +67,25 @@ function fromWindows() {
   return new Promise((done) =>
     execFile(reg, ['query', key, '/ve'], { windowsHide: true }, (_, out) => {
       const file = /REG_SZ\s+"([^"]+)"/.exec(out || '')?.[1]
-      done(file && fs.existsSync(file) ? file : undefined)
+      done(file && isFile(file) ? file : undefined)
     })
   )
 }
 
 async function missing() {
+  if (process.platform === 'darwin') {
+    vscode.window.showInformationMessage('Fire runs on Windows and Linux so far. On a Mac, its files only have colors.')
+    return
+  }
+  const choose = `Choose ${PROGRAM}`
   const choice = await vscode.window.showErrorMessage(
-    'fire.exe was not found. Choose where it is, or get it from the website.',
-    'Choose fire.exe',
-    'Get Fire'
+    `Fire was not found on this computer. Get it from the website, or choose where ${PROGRAM} is.`,
+    'Get Fire',
+    choose
   )
   if (choice === 'Get Fire') vscode.env.openExternal(vscode.Uri.parse(WEBSITE))
-  if (choice !== 'Choose fire.exe') return
-  const files = await vscode.window.showOpenDialog({ title: 'Where is fire.exe?', openLabel: 'Use this' })
+  if (choice !== choose) return
+  const files = await vscode.window.showOpenDialog({ title: `Where is ${PROGRAM}?`, openLabel: 'Use this' })
   if (files) await vscode.workspace.getConfiguration('fire').update('path', files[0].fsPath, vscode.ConfigurationTarget.Global)
 }
 

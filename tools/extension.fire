@@ -4,6 +4,9 @@
 struct File { name: str, data: bytes }
 
 // The parts of `package.json` that the list needs.
+struct Language { id: str, extensions: [str] }
+struct Gives { languages: [Language] }
+struct Place { url: str }
 struct Package {
     name: str
     displayName: str
@@ -13,12 +16,16 @@ struct Package {
     engines: [str: str]
     categories: [str]
     keywords: [str]
+    homepage: str
+    repository: Place
+    bugs: Place
+    contributes: Gives
 }
 
 private fn folder() -> str { "editors/vscode" }
 
 private fn names() -> [str] {
-    ["package.json", "extension.js", "fire.tmLanguage.json", "language-configuration.json", "fire.svg", "icon.png", "README.md"]
+    ["package.json", "extension.js", "fire.tmLanguage.json", "language-configuration.json", "fire.svg", "icon.png", "README.md", "CHANGELOG.md"]
 }
 
 // `size` bytes, the lowest first.
@@ -65,11 +72,30 @@ private fn kinds() -> str {
 
 private fn in_xml(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace("\"", "&quot;") }
 
+// What people search for. With `__ext_fire`, editors suggest the extension to someone who opens a `.fire` file.
+private fn tags(p: Package) -> [str] {
+    let mut all = p.keywords
+    for language in p.contributes.languages {
+        for tag in [language.id] + language.extensions.map(e => e.replace(".", "__ext_")) {
+            if !all.contains(tag) { all.push(tag) }
+        }
+    }
+    all
+}
+
 private fn about(p: Package) -> str {
     let asset = (kind: str, file: str) => "    <Asset Type=\"Microsoft.VisualStudio.${kind}\" Path=\"extension/${file}\" Addressable=\"true\"/>\n"
     let assets = [
         asset("Code.Manifest", "package.json"), asset("Services.Content.Details", "README.md")
-        , asset("Services.Content.License", "LICENSE.txt"), asset("Services.Icons.Default", "icon.png")
+        , asset("Services.Content.Changelog", "CHANGELOG.md"), asset("Services.Content.License", "LICENSE.txt"), asset("Services.Icons.Default", "icon.png")
+    ].join("")
+    let property = (name: str, value: str) => "      <Property Id=\"Microsoft.VisualStudio.${name}\" Value=\"${in_xml(value)}\"/>\n"
+    let properties = [
+        property("Code.Engine", p.engines["vscode"]), property("Code.ExtensionKind", "workspace")
+        , property("Services.Links.Source", p.repository.url), property("Services.Links.Getstarted", p.repository.url)
+        , property("Services.Links.GitHub", p.repository.url), property("Services.Links.Support", p.bugs.url)
+        , property("Services.Links.Learn", p.homepage), property("Services.GitHubFlavoredMarkdown", "true")
+        , property("Services.Content.Pricing", "Free")
     ].join("")
     "<?xml version=\"1.0\" encoding=\"utf-8\"?>
 <PackageManifest Version=\"2.0.0\" xmlns=\"http://schemas.microsoft.com/developer/vsx-schema/2011\">
@@ -77,12 +103,11 @@ private fn about(p: Package) -> str {
     <Identity Language=\"en-US\" Id=\"${p.name}\" Version=\"${p.version}\" Publisher=\"${p.publisher}\"/>
     <DisplayName>${in_xml(p.displayName)}</DisplayName>
     <Description xml:space=\"preserve\">${in_xml(p.description)}</Description>
-    <Tags>${in_xml(p.keywords.join(","))}</Tags>
+    <Tags>${in_xml(tags(p).join(","))}</Tags>
     <Categories>${in_xml(p.categories.join(","))}</Categories>
     <GalleryFlags>Public</GalleryFlags>
     <Properties>
-      <Property Id=\"Microsoft.VisualStudio.Code.Engine\" Value=\"${in_xml(p.engines["vscode"])}\"/>
-    </Properties>
+${properties}    </Properties>
     <License>extension/LICENSE.txt</License>
     <Icon>extension/icon.png</Icon>
   </Metadata>
@@ -133,13 +158,15 @@ test "packs every file" {
     provide { MemFs } {
         for file in every + ["LICENSE"] { assert Fs.write_text(file, "text of ${file}") }
         let about = "{\"name\": \"a\", \"displayName\": \"A & B\", \"description\": \"\", \"version\": \"1.0.0\", \"publisher\": \"b\", "
-            + "\"engines\": {\"vscode\": \"^1.74.0\"}, \"categories\": [], \"keywords\": []}"
+            + "\"engines\": {\"vscode\": \"^1.74.0\"}, \"categories\": [], \"keywords\": [\"c\"], "
+            + "\"homepage\": \"h\", \"repository\": {\"url\": \"r\"}, \"bugs\": {\"url\": \"i\"}, "
+            + "\"contributes\": {\"languages\": [{\"id\": \"c\", \"extensions\": [\".d\"]}]}}"
         assert Fs.write_text("${folder()}/package.json", about)
         let packed = match pack() {
             .Ok(data) => data.hex()
             .Err(why) => why
         }
-        for file in every.slice(1, every.len()) + ["LICENSE", "<DisplayName>A &amp; B<"] {
+        for file in every.slice(1, every.len()) + ["LICENSE", "<DisplayName>A &amp; B<", "<Tags>c,__ext_d<"] {
             assert packed.contains(file.replace("${folder()}/", "").to_bytes().hex())
         }
     }

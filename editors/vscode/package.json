@@ -1,18 +1,20 @@
 {
   "name": "fire-language",
-  "displayName": "Fire",
-  "description": "Colors, errors and a run button for the Fire programming language",
-  "version": "0.1.0",
+  "displayName": "Fire Language",
+  "description": "Colors, error checking and a run button for the Fire programming language (.fire files)",
+  "version": "0.2.0",
   "publisher": "fortifind-company",
   "license": "MIT",
   "icon": "icon.png",
+  "galleryBanner": { "color": "#1d1816", "theme": "dark" },
   "homepage": "https://fortifind-company.github.io/fire/",
   "repository": { "type": "git", "url": "https://github.com/Fortifind-Company/fire.git" },
   "bugs": { "url": "https://github.com/Fortifind-Company/fire/issues" },
   "engines": { "vscode": "^1.74.0" },
   "categories": ["Programming Languages"],
-  "keywords": ["fire", "language"],
+  "keywords": ["fire", "fire language", "fire-lang", "programming language", "compiler", "syntax", "run"],
   "main": "./extension.js",
+  "extensionKind": ["workspace"],
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
@@ -62,7 +64,7 @@
           "type": "string",
           "default": "",
           "scope": "machine",
-          "description": "Where fire.exe is. When this is empty, it is looked for in the PATH and where `fire setup` was run."
+          "description": "Where Fire is: the path of `fire.exe`, or of `fire` on Linux. When this is empty, it is looked for in the PATH, in the folder from the docs and where `fire setup` was run."
         },
         "fire.check": {
           "type": "boolean",

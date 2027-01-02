@@ -283,7 +283,7 @@ The extension for VS Code also works in the editors made from it, such as Cursor
 
 [Download fire.vsix](https://github.com/Fortifind-Company/fire/releases/latest/download/fire.vsix). In the editor, press `Ctrl+Shift+P`, choose **Extensions: Install from VSIX...** and take that file.
 
-It finds `fire.exe` in your `PATH`, or where you have run `fire setup`. If it is somewhere else, write the place into the setting `fire.path`.
+It finds Fire in your `PATH`, in the folder that this page uses, or where you have run `fire setup`. If it is somewhere else, write the place into the setting `fire.path`.
 
 ## Exit codes
 
