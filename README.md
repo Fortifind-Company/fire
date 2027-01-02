@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  <a href="https://fortifind-company.github.io/kpp/"><b>Website</b></a> &nbsp;·&nbsp;
-  <a href="https://fortifind-company.github.io/kpp/docs/"><b>Docs</b></a> &nbsp;·&nbsp;
+  <a href="https://kpplang.vercel.app/"><b>Website</b></a> &nbsp;·&nbsp;
+  <a href="https://kpplang.vercel.app/docs/"><b>Docs</b></a> &nbsp;·&nbsp;
   <a href="#start"><b>Start</b></a> &nbsp;·&nbsp;
   <a href="#what-you-can-make"><b>What you can make</b></a> &nbsp;·&nbsp;
   <a href="#libraries"><b>Libraries</b></a> &nbsp;·&nbsp;
@@ -98,7 +98,7 @@ On Windows, linking fails if this folder's full path is very long. Point the bui
 | **Libraries of Python** | `kpp run examples/python.kpp`, with Python installed |
 | **Your own library in C or Rust** | [`examples/native`](examples/native) draws a fractal with one |
 | **Low-level work** | `kpp run examples/sha256.kpp`: bits and bytes, as fast as the same code in JavaScript |
-| **The website of K++** | [fortifind-company.github.io/kpp](https://fortifind-company.github.io/kpp/) is written in K++, and K++ calculates the flames. The code is in [`website`](website) |
+| **The website of K++** | [kpplang.vercel.app](https://kpplang.vercel.app/) is written in K++, and K++ calculates the flames. The code is in [`website`](website) |
 | **All of it on one page** | [Campfire](Campfire/new%20test/main.kpp), a live website with a zoomable fractal, a race against JavaScript, the weather and saved messages. Double-click `Campfire/new test/start.cmd` |
 
 `kpp build <file>` makes one program with everything in it, for the kind of system that it runs on. The text of the program is inside and can be read, so keep no secrets in it. The licenses of K++ and of the packages inside come along, and the program shows them with `--kpp-licenses`.
@@ -317,7 +317,7 @@ Your program answers one web request at a time, so `handle` never has to think a
 
 `cargo test` runs everything.
 
-The [docs](https://fortifind-company.github.io/kpp/docs/) are a part of the website: `website/docs.md` is the page about installing and commands, and the others are made from `GUIDE.md`.
+The [docs](https://kpplang.vercel.app/docs/) are a part of the website: `website/docs.md` is the page about installing and commands, and the others are made from `GUIDE.md`.
 
 `kpp run website/main.kpp` shows the website on this computer, and `kpp run website/main.kpp build <folder>` writes its files. The branch `gh-pages` holds the files that are online.
 

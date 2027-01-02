@@ -1,5 +1,9 @@
 # What is new
 
+## 0.3.1
+
+- Its links lead to the new website, [kpplang.vercel.app](https://kpplang.vercel.app/).
+
 ## 0.3.0
 
 - The language has a new name: Fire is now K++. Its files end with `.kpp`, and its program is `kpp`.
