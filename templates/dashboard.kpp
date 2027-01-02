@@ -1,0 +1,120 @@
+// An overview with numbers, a chart and a list, for the browser or as a desktop app.
+//   kpp run dashboard.kpp          opens it in a window of its own
+//   kpp run dashboard.kpp web      then open http://localhost:8080
+// Change `orders`, or read your own numbers from a file or `import "database"`.
+
+import "ui"
+import "desktop"
+
+enum Place { Overview, Orders, People }
+enum Span { Week, Month, Year }
+enum Msg { Show(Place), Over(Span), Search(str) }
+
+struct Order { number: int, who: str, what: str, cents: int, state: str }
+struct State { place: Place, span: Span, search: str }
+struct Facts { names: [str], values: [float], income: str, income_change: float, count: str, count_change: float, mean: str, mean_change: float }
+
+fn orders() -> [Order] {
+    [
+        Order { number: 1048, who: "Ada Winter", what: "Oak desk", cents: 48900, state: "Paid" },
+        Order { number: 1047, who: "Milan Kovac", what: "Reading lamp", cents: 7900, state: "Sent" },
+        Order { number: 1046, who: "Noor Haddad", what: "Two shelves", cents: 12400, state: "Paid" },
+        Order { number: 1045, who: "Jonas Berg", what: "Desk chair", cents: 32900, state: "Open" },
+        Order { number: 1044, who: "Ines Duarte", what: "Wool rug", cents: 21500, state: "Sent" },
+        Order { number: 1043, who: "Tom Okafor", what: "Coat hooks", cents: 3600, state: "Sent" }
+    ]
+}
+
+fn facts(span: Span) -> Facts {
+    match span {
+        .Week => Facts {
+            names: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], values: [1240.0, 1810.0, 1530.0, 2290.0, 2680.0, 3120.0, 2410.0]
+            income: "$15,080", income_change: 12.4, count: "94", count_change: 8.1, mean: "$160", mean_change: 4.0
+        }
+        .Month => Facts {
+            names: ["Week 1", "Week 2", "Week 3", "Week 4"], values: [11200.0, 13900.0, 12700.0, 15080.0]
+            income: "$52,880", income_change: 6.8, count: "341", count_change: -2.3, mean: "$155", mean_change: 9.3
+        }
+        .Year => Facts {
+            names: ["Jan", "Mar", "May", "Jul", "Sep", "Nov"], values: [38000.0, 41500.0, 39800.0, 46200.0, 51900.0, 60400.0]
+            income: "$562,300", income_change: 31.0, count: "3,812", count_change: 22.7, mean: "$147", mean_change: 6.9
+        }
+    }
+}
+
+fn update(state: State, msg: Msg) -> State {
+    match msg {
+        .Show(place) => State { ..state, place: place, search: "" }
+        .Over(span) => State { ..state, span: span }
+        .Search(text) => State { ..state, search: text }
+    }
+}
+
+fn money(cents: int) -> str { "$${cents / 100}.${if cents % 100 < 10 { "0" } else { "" }}${cents % 100}" }
+
+fn order_table(all: [Order]) -> Ui {
+    table(["Order", "Customer", "Article", "State", "Amount"], all.map(o => ["${o.number}", o.who, o.what, o.state, money(o.cents)]))
+}
+
+fn overview(state: State) -> [Ui] {
+    let f = facts(state.span)
+    let on = match state.span { .Week => 0, .Month => 1, .Year => 2 }
+    [
+        toolbar("Overview", [tabs(["Week", "Month", "Year"], [Msg.Over(.Week), Msg.Over(.Month), Msg.Over(.Year)], on)])
+        , grid([trend("Income", f.income, f.income_change), trend("Orders", f.count, f.count_change), trend("Mean order", f.mean, f.mean_change)])
+        , panel([small_heading("Income"), line_chart(f.names, f.values)])
+        , panel([small_heading("Newest orders"), order_table(orders().slice(0, 4))])
+    ]
+}
+
+fn order_place(state: State) -> [Ui] {
+    let found = orders().filter(o => "${o.number} ${o.who} ${o.what} ${o.state}".lower().contains(state.search.lower()))
+    [
+        toolbar("Orders", [])
+        , field("Search", "search").kind("search").optional().example("Name, article or number").value(state.search).sends(Msg.Search(""))
+        , if found.len() > 0 { order_table(found) } else { nothing_yet(.Search, "No order fits", "Try a shorter word, or only the number.", [button("Show all", Msg.Search(""))]) }
+    ]
+}
+
+fn people_place() -> [Ui] {
+    [toolbar("People", []), grid(orders().map(o => panel([person(o.who, "Bought: ${o.what.lower()}")])))]
+}
+
+fn view(state: State) -> Page {
+    let at = (which: Icon, words: str, place: Place) => nav_button(which, words, Msg.Show(place), state.place == place)
+    page("Shop overview", theme(.Night), [
+        workspace([
+            person("Corner Shop", "3 people work here")
+            , stack([at(.Chart, "Overview", .Overview), at(.Calendar, "Orders", .Orders), at(.Person, "People", .People)])
+        ], match state.place {
+            .Overview => overview(state)
+            .Orders => order_place(state)
+            .People => people_place()
+        })
+    ])
+}
+
+fn main() needs { Desktop, Server, Env, Random } {
+    let board = app(State { place: .Overview, span: .Week, search: "" }, update, view)
+    let done = if Env.args() == ["web"] {
+        print("Open http://localhost:8080")
+        Server.listen("localhost:8080", board)
+    } else {
+        run_app(window("Shop overview", 1100, 760).with_dark_frame().with_menu("File", [quit_command("Quit")]), board)
+    }
+    match done {
+        .Ok(_) => {}
+        .Err(why) => print(why)
+    }
+}
+
+test "every place can be shown" {
+    let start = State { place: .Overview, span: .Week, search: "" }
+    assert shows(view(start), "$15,080")
+    assert shows(view(update(start, .Over(.Year))), "3,812")
+    let found = update(update(start, .Show(.Orders)), .Search("lamp"))
+    assert shows(view(found), "Milan Kovac") && !shows(view(found), "Ada Winter")
+    assert shows(view(update(found, .Search("zebra"))), "No order fits")
+    assert shows(view(update(start, .Show(.People))), "Noor Haddad")
+    assert money(7905) == "$79.05"
+}

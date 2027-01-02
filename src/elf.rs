@@ -40,7 +40,7 @@ impl Image {
             ARM_64 => "computers with an ARM processor",
             _ => "another kind of computer",
         };
-        let this = format!("Fire needs the one for {}", bits(own));
+        let this = format!("K++ needs the one for {}", bits(own));
         match self.data.get(..4) {
             Some(b"\x7fELF") => {}
             Some([b'M', b'Z', ..]) => return no("is for Windows", "take the one for Linux, or build it here"),

@@ -1,9 +1,9 @@
-//! `fire mcp`: lets AI apps check, run and test Fire code, through the Model Context Protocol.
+//! `kpp mcp`: lets AI apps check, run and test K++ code, through the Model Context Protocol.
 //!
 //! Messages are lines of JSON on the standard input and output. Clients from before 2026-07-28 start
 //! with `initialize`; newer ones say their version in every request. Both work.
 //!
-//! The code comes from an AI, so each job runs in a process of its own (`fire mcp-job`) with limits,
+//! The code comes from an AI, so each job runs in a process of its own (`kpp mcp-job`) with limits,
 //! and only with the services the person allowed.
 
 use crate::check::{ALWAYS_SAFE, LIBRARIES, REAL_NAMES};
@@ -18,8 +18,8 @@ use std::time::Duration;
 const VERSION: &str = "2026-07-28";
 const OLDER: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const TOOLS: &str = include_str!("tools.json");
-const INSTRUCTIONS: &str = "Fire is a small, fast programming language. Call fire_guide before writing Fire code \
-    (two pages; its topics tell more), then fire_check, fire_test or fire_run to try the code. \
+const INSTRUCTIONS: &str = "K++ is a small, fast programming language. Call kpp_guide before writing K++ code \
+    (two pages; its topics tell more), then kpp_check, kpp_test or kpp_run to try the code. \
     Errors say what to write instead.";
 
 const MAX_JOBS: usize = 8;
@@ -48,7 +48,7 @@ struct Server {
 }
 
 fn server_info() -> String {
-    format!(r#"{{"name":"fire","title":"Fire","version":"{}"}}"#, env!("CARGO_PKG_VERSION"))
+    format!(r#"{{"name":"kpp","title":"K++","version":"{}"}}"#, env!("CARGO_PKG_VERSION"))
 }
 
 fn send(message: String) {
@@ -67,25 +67,25 @@ fn answer(id: Option<&str>, result: Result<String, Fault>) {
     });
 }
 
-/// How to connect, for a person who started `fire mcp` by hand.
+/// How to connect, for a person who started `kpp mcp` by hand.
 fn explain() {
-    let exe = std::env::current_exe().map_or("fire".to_string(), |p| p.display().to_string());
+    let exe = std::env::current_exe().map_or("kpp".to_string(), |p| p.display().to_string());
     println!(
-        "`fire mcp` lets AI apps learn, check, run and test Fire code. The app starts it, not you.
+        "`kpp mcp` lets AI apps learn, check, run and test K++ code. The app starts it, not you.
 
 Claude Code:
-  claude mcp add fire -- \"{exe}\" mcp
+  claude mcp add kpp -- \"{exe}\" mcp
 
 Codex:
-  codex mcp add fire -- \"{exe}\" mcp
+  codex mcp add kpp -- \"{exe}\" mcp
 
 Gemini CLI:
-  gemini mcp add fire \"{exe}\" mcp
+  gemini mcp add kpp \"{exe}\" mcp
 
 Claude Desktop, Cursor, LM Studio and most others, in their file for MCP servers:
-  {{ \"mcpServers\": {{ \"fire\": {{ \"command\": {}, \"args\": [\"mcp\"] }} }} }}
+  {{ \"mcpServers\": {{ \"kpp\": {{ \"command\": {}, \"args\": [\"mcp\"] }} }} }}
 
-An AI that can only run commands: tell it to start with `fire guide`.
+An AI that can only run commands: tell it to start with `kpp guide`.
 
 Programs from the AI can't use your files, the web or your environment variables.
 To let them, end the command with `--allow` and any of these: --allow Fs,Http,Env",
@@ -98,7 +98,7 @@ pub fn serve(args: &[&str]) -> ExitCode {
         [] => String::new(),
         ["--allow", list] => list.to_string(),
         _ => {
-            eprintln!("error: write `fire mcp`, or `fire mcp --allow Fs,Http,Env`");
+            eprintln!("error: write `kpp mcp`, or `kpp mcp --allow Fs,Http,Env`");
             return ExitCode::from(2);
         }
     };
@@ -216,14 +216,14 @@ impl Server {
     fn call(&self, id: &str, params: Option<&Json>) -> Result<Call, Fault> {
         let name = params.and_then(|p| p.get("name")).and_then(Json::str).ok_or(bad("the name of the tool is missing"))?;
         let what = match name {
-            "fire_guide" => {
+            "kpp_guide" => {
                 let topic = params.and_then(|p| p.get("arguments")).and_then(|a| a.get("topic")).and_then(Json::str);
                 let (text, found) = crate::guide::about(topic.unwrap_or_default());
                 return Ok(Call::Done(text, found));
             }
-            "fire_check" => "check",
-            "fire_run" => "run",
-            "fire_test" => "test",
+            "kpp_check" => "check",
+            "kpp_run" => "run",
+            "kpp_test" => "test",
             _ => return Err(bad(format!("Unknown tool: {name}"))),
         };
         let none = Json::Map(vec![]);
@@ -355,12 +355,12 @@ fn allowed(list: &str) -> Result<u32, String> {
     Ok(bits)
 }
 
-/// Runs one job from `fire mcp`, described in the first line of the input.
+/// Runs one job from `kpp mcp`, described in the first line of the input.
 pub fn job() -> ExitCode {
     let mut line = String::new();
     let _ = std::io::stdin().lock().read_line(&mut line);
     let Ok(job) = parse(&line) else {
-        eprintln!("error: `fire mcp-job` is only for `fire mcp`");
+        eprintln!("error: `kpp mcp-job` is only for `kpp mcp`");
         return ExitCode::from(2);
     };
     let text = |name: &str| job.get(name).and_then(Json::str).unwrap_or_default();
@@ -375,7 +375,7 @@ pub fn job() -> ExitCode {
     if let Some(Json::Map(fs)) = job.get("files") {
         files.extend(fs.iter().map(|(n, t)| (n.clone(), t.str().unwrap_or_default().to_string())));
     }
-    let main = "main.fire";
+    let main = "main.kpp";
     files.insert(main.to_string(), text("code").to_string());
     let files = Files::given(files);
     let ok = match text("do") {

@@ -106,11 +106,11 @@ pub fn start() -> Result<(), String> {
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             hIcon: picture(),
             hbrBackground: HBRUSH(GetStockObject(if is_dark() { BLACK_BRUSH } else { WHITE_BRUSH }).0),
-            lpszClassName: w!("Fire"),
+            lpszClassName: w!("Kpp"),
             ..Default::default()
         };
         RegisterClassExW(&class);
-        let worker = CreateWindowExW(WINDOW_EX_STYLE(0), w!("Fire"), None, WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None);
+        let worker = CreateWindowExW(WINDOW_EX_STYLE(0), w!("Kpp"), None, WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None);
         match worker {
             Ok(w) => WORKER.store(w.0 as isize, Ordering::Release),
             Err(e) => return drop(out.send(Err(format!("can't open a window: {e}")))),
@@ -159,7 +159,7 @@ fn picture() -> HICON {
     if !own.is_invalid() {
         return own;
     }
-    // The one that Fire has itself, or else the one of Windows.
+    // The one that K++ has itself, or else the one of Windows.
     const FIRST_ICON: PCWSTR = PCWSTR(1 as *const u16);
     unsafe {
         let module = GetModuleHandleW(None).unwrap_or_default();
@@ -411,8 +411,8 @@ pub fn open(look: Look, home: String, first: String, report: Report) -> Result<(
         return Err("this program has a window already".to_string());
     }
     unsafe {
-        // Its own place in the bar at the bottom, and not one together with other programs by Fire.
-        let _ = SetCurrentProcessExplicitAppUserModelID(&wide(&format!("Fire.{}", plain_name(&look.title))));
+        // Its own place in the bar at the bottom, and not one together with other programs by K++.
+        let _ = SetCurrentProcessExplicitAppUserModelID(&wide(&format!("Kpp.{}", plain_name(&look.title))));
         let (mut acts, mut shortcuts) = (vec![], vec![]);
         let bar = if look.menus.is_empty() { None } else { CreateMenu().ok() };
         if let Some(bar) = bar {
@@ -430,7 +430,7 @@ pub fn open(look: Look, home: String, first: String, report: Report) -> Result<(
         let (width, height, is_full) = remembered(&look).unwrap_or((look.size.0, look.size.1, false));
         let style = if look.is_fixed { WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX } else { WS_OVERLAPPEDWINDOW };
         let window = CreateWindowExW(
-            WINDOW_EX_STYLE(0), w!("Fire"), &wide(&look.title), style, CW_USEDEFAULT, CW_USEDEFAULT, width, height, None, bar, None, None,
+            WINDOW_EX_STYLE(0), w!("Kpp"), &wide(&look.title), style, CW_USEDEFAULT, CW_USEDEFAULT, width, height, None, bar, None, None,
         );
         let window = window.map_err(|e| format!("can't open a window: {e}"))?;
         let size = outside(window, width, height);
@@ -440,7 +440,7 @@ pub fn open(look: Look, home: String, first: String, report: Report) -> Result<(
         let dark = BOOL::from(look.is_dark || is_dark());
         let _ = DwmSetWindowAttribute(window, DARK_TITLE, (&raw const dark).cast(), 4);
 
-        let data = folder().map(|f| f.join(plain_name(&look.title))).unwrap_or_else(|| std::env::temp_dir().join("Fire"));
+        let data = folder().map(|f| f.join(plain_name(&look.title))).unwrap_or_else(|| std::env::temp_dir().join("Kpp"));
         if tray.is_some() {
             let mut n = note(window);
             n.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
@@ -832,7 +832,7 @@ unsafe fn put_icon(file: &Path, png: &[u8], width: u32) -> windows::core::Result
     const ICON: PCWSTR = PCWSTR(3 as *const u16);
     const GROUP: PCWSTR = PCWSTR(14 as *const u16);
     const ONE: PCWSTR = PCWSTR(1 as *const u16);
-    // The icon of Fire has this language and number too, see `build.rs`, and this takes its place.
+    // The icon of K++ has this language and number too, see `build.rs`, and this takes its place.
     const ENGLISH: u16 = 0x409;
     // One picture, whose size is 0 when it is 256.
     let mut group: Vec<u8> = vec![0, 0, 1, 0, 1, 0, width as u8, width as u8, 0, 0, 1, 0, 32, 0];

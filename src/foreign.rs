@@ -271,7 +271,7 @@ fn bounds(size: u8, signed: bool) -> (i128, i128) {
     if signed { (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) } else { (0, (1 << bits) - 1) }
 }
 
-// ---- from Fire to C ----
+// ---- from K++ to C ----
 
 /// Memory that C can use until the call is over. It is all zero at first.
 struct Room {
@@ -428,7 +428,7 @@ fn fits_word(size: usize) -> bool {
     !CUTS_STRUCTS && matches!(size, 1 | 2 | 4 | 8)
 }
 
-// ---- from C to Fire ----
+// ---- from C to K++ ----
 
 /// Reads what C has written.
 struct In<'p> {
@@ -474,7 +474,7 @@ impl In<'_> {
             CType::Opt(inside) => Value::Some(Rc::new(self.word(inside, word)?)),
             CType::Ref(_) | CType::Fn(_) if word == 0 => return Err("C gave NULL here; add a `?` to its type to allow that".into()),
             CType::Ref(inside) => self.get(inside, word as *const u8)?,
-            CType::Fn(_) => own_function(word).ok_or("C put a function here that isn't one of Fire's; declare it as `Ptr`")?,
+            CType::Fn(_) => own_function(word).ok_or("C put a function here that isn't one of K++'s; declare it as `Ptr`")?,
             CType::Unit => Value::Unit,
             CType::Data(_) | CType::Items(_) | CType::Array(..) => unreachable!("the checker allows no {c:?} here"),
         })
@@ -848,14 +848,14 @@ fn make_callbacks(form: &Form, first: usize, count: usize) -> Vec<u64> {
     code.finish(&ids).into_iter().map(|p| p as u64).collect()
 }
 
-/// What C really calls. After an error it returns 0 until the call from Fire is over, which then
+/// What C really calls. After an error it returns 0 until the call from K++ is over, which then
 /// fails with this error.
 unsafe extern "C" fn called_back(number: usize, words: *const u64) -> u64 {
     let vm = RUNNING.get();
     if vm.is_null() {
         static TOLD: AtomicBool = AtomicBool::new(false);
         if !TOLD.swap(true, Ordering::Relaxed) {
-            eprintln!("warning: a library called a function of this program from a thread of its own, which Fire can't do. The call gave 0");
+            eprintln!("warning: a library called a function of this program from a thread of its own, which K++ can't do. The call gave 0");
         }
         return 0;
     }

@@ -30,7 +30,7 @@ pub struct Response {
 const MAX_ANSWER: u64 = 100 << 20;
 const NOT_TEXT: &str = "the answer isn't text";
 
-/// One value for each header, as Fire has them in a map.
+/// One value for each header, as K++ has them in a map.
 fn join_headers(all: impl Iterator<Item = (String, String)>) -> Headers {
     let mut out: Headers = Vec::new();
     for (name, value) in all {
@@ -65,7 +65,7 @@ pub fn agent() -> ureq::Agent {
         .timeout_connect(Some(Duration::from_secs(30)))
         // AI models can take minutes to answer.
         .timeout_global(Some(Duration::from_secs(600)))
-        .user_agent(concat!("fire/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("kpp/", env!("CARGO_PKG_VERSION")))
         .build()
         .into()
 }
@@ -129,7 +129,7 @@ struct Private {
 impl Private {
     /// The name of the cookie. Cookies don't look at the port, so it is part of the name.
     fn cookie(&self) -> String {
-        format!("fire-key-{}={}", self.host.rsplit(':').next().unwrap_or_default(), self.key)
+        format!("kpp-key-{}={}", self.host.rsplit(':').next().unwrap_or_default(), self.key)
     }
 
     /// What to say to a request that the program shouldn't get.

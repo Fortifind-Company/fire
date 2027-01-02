@@ -1,4 +1,4 @@
-//! Systems that Fire can't open real windows on yet.
+//! Systems that K++ can't open real windows on yet.
 
 use super::{Change, Look, Pick, Report};
 

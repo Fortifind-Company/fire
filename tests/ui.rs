@@ -42,7 +42,7 @@ fn post(port: u16, path: &str, cookie: &str, head: &str, body: &str) -> String {
 
 /// The name of the visitor that an app hands out.
 fn cookie(answer: &str) -> String {
-    let at = answer.find("fire=").expect("sets a cookie");
+    let at = answer.find("kpp=").expect("sets a cookie");
     answer[at..].split(';').next().unwrap().to_string()
 }
 
@@ -51,10 +51,10 @@ fn live_apps() {
     let dir = folder("live");
     let saved = dir.join("saved.json");
     std::fs::write(dir.join("dot.png"), [0x89, b'P', 0, 255]).unwrap();
-    std::fs::write(dir.join("secret.fire"), "secret").unwrap();
+    std::fs::write(dir.join("secret.kpp"), "secret").unwrap();
     std::fs::create_dir_all(dir.join("inner")).unwrap();
     let (_server, port) = start_server_with(&dir, APP, &[saved.to_str().unwrap(), dir.to_str().unwrap()]);
-    const SEND: &str = "x-fire: 1\r\n";
+    const SEND: &str = "x-kpp: 1\r\n";
 
     // Each visitor has values of their own.
     let first = get(port, "/", "");
@@ -70,7 +70,7 @@ fn live_apps() {
     assert!(post(port, "/", &ada, SEND, r#"{"Drop":"x"}"#).contains(" 422 "));
     assert!(post(port, "/", &ada, SEND, "\"Crash\"").contains(" 500 "));
     assert!(post(port, "/", &ada, "", "\"Clear\"").contains(" 405 "), "other websites can't send messages");
-    assert!(post(port, "/", "fire=unknown", SEND, "\"Clear\"").contains(" 409 "));
+    assert!(post(port, "/", "kpp=unknown", SEND, "\"Clear\"").contains(" 409 "));
     assert!(get(port, "/", &ada).contains("Names (1)"));
 
     // This one is shared and stays in a file.
@@ -86,7 +86,7 @@ fn live_apps() {
     let picture = get(port, "/file?name=dot.png", "");
     assert!(picture.contains("content-type: image/png") && picture.contains("content-length: 4") || picture.contains("Content-Length: 4"), "{picture}");
     assert!(!picture.contains("transfer-encoding"));
-    for name in ["secret.fire", "inner/../dot.png", "..%2Fdot.png", "%252e%252e/dot.png", "C:/dot.png", "missing.png", "dot.png%00.png"] {
+    for name in ["secret.kpp", "inner/../dot.png", "..%2Fdot.png", "%252e%252e/dot.png", "C:/dot.png", "missing.png", "dot.png%00.png"] {
         assert!(get(port, &format!("/file?name={name}"), "").contains(" 404 "), "{name}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
@@ -201,14 +201,14 @@ fn page_mistakes() {
 #[test]
 fn windows() {
     let dir = folder("window");
-    let file = dir.join("window.fire");
+    let file = dir.join("window.kpp");
     std::fs::write(&file, "import \"ui\"\nfn main() needs { Window } { print(Window.show(300, 200, r => page_reply(200, page(\"x\", theme(.Dusk), [])))) }").unwrap();
     let run = |exe: &str, args: &[&str]| {
-        let o = Command::new(exe).args(args).env("FIRE_BROWSER", env!("CARGO_BIN_EXE_fire")).output().unwrap();
+        let o = Command::new(exe).args(args).env("KPP_BROWSER", env!("CARGO_BIN_EXE_kpp")).output().unwrap();
         String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr)
     };
-    assert_eq!(run(env!("CARGO_BIN_EXE_fire"), &["run", file.to_str().unwrap()]).trim_end(), "Result.Ok(())");
-    let made = run(env!("CARGO_BIN_EXE_fire"), &["build", file.to_str().unwrap(), dir.join("app").to_str().unwrap()]);
+    assert_eq!(run(env!("CARGO_BIN_EXE_kpp"), &["run", file.to_str().unwrap()]).trim_end(), "Result.Ok(())");
+    let made = run(env!("CARGO_BIN_EXE_kpp"), &["build", file.to_str().unwrap(), dir.join("app").to_str().unwrap()]);
     let exe = dir.join(format!("app{}", std::env::consts::EXE_SUFFIX));
     let bytes = std::fs::read(&exe).expect(&made);
     if cfg!(windows) {

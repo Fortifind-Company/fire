@@ -82,7 +82,7 @@ fn raw_bytes() {
     assert!(!ok && out.contains("ok      back and forth") && out.contains("with b = bytes(000000)"), "{out}{err}");
 }
 
-/// Compared with the values in the standards, not with what Fire says itself.
+/// Compared with the values in the standards, not with what K++ says itself.
 #[test]
 fn security() {
     let tests = r#"import "crypto"
@@ -182,12 +182,12 @@ fn main() needs { Fs, Env } {
 #[test]
 fn files_and_folders() {
     let dir = folder("files");
-    let main = dir.join("main.fire");
+    let main = dir.join("main.kpp");
     std::fs::write(&main, FILES).unwrap();
     let place = dir.join("place");
     std::fs::create_dir(&place).unwrap();
     let place = place.to_str().unwrap().replace('\\', "/");
-    let o = fire(&["run", main.to_str().unwrap(), &place], "");
+    let o = kpp(&["run", main.to_str().unwrap(), &place], "");
     let want = "true true true\nsome(\"one two\") true\nnone some(bytes(00ff))\nsome([\"b\", \"one.txt\"]) none none /a/b/raw /a/one.txt\nsome(7) some(true) true\ntrue false\nfalse true\ntrue false /moved.txt /z/b/raw /z/one.txt\nfalse true false\nfalse true true false some([])\n";
     assert_eq!(String::from_utf8_lossy(&o.stdout), want, "{}", String::from_utf8_lossy(&o.stderr));
     std::fs::remove_dir_all(&dir).unwrap();
@@ -195,27 +195,27 @@ fn files_and_folders() {
 
 #[test]
 fn other_programs() {
-    // Fire itself is a program that is there on every computer with these tests.
+    // K++ itself is a program that is there on every computer with these tests.
     let dir = folder("programs");
-    let fire_path = env!("CARGO_BIN_EXE_fire").replace('\\', "/");
-    std::fs::write(dir.join("echo.fire"), "fn main() needs { Console, Env } {\nfor i in 0..Env.args().len() { print(Env.args()[i]) }\nlet mut n = 0\nfor i in 0..1000000 { match Console.read_line() { some(l) => n += l.len(), none => return print(n) } }\n}").unwrap();
-    std::fs::write(dir.join("fail.fire"), "fn main() { print(\"so far\")\npanic(\"oops\") }").unwrap();
+    let kpp_path = env!("CARGO_BIN_EXE_kpp").replace('\\', "/");
+    std::fs::write(dir.join("echo.kpp"), "fn main() needs { Console, Env } {\nfor i in 0..Env.args().len() { print(Env.args()[i]) }\nlet mut n = 0\nfor i in 0..1000000 { match Console.read_line() { some(l) => n += l.len(), none => return print(n) } }\n}").unwrap();
+    std::fs::write(dir.join("fail.kpp"), "fn main() { print(\"so far\")\npanic(\"oops\") }").unwrap();
     let code = format!(
         r#"fn main() needs {{ Process, Fs }} {{
-    let fire = "{fire_path}"
+    let kpp = "{kpp_path}"
     let dir = "{}"
-    print(Process.run_in(dir, fire, ["run", "echo.fire", "a b", "\"q\"", "%PATH%"], "x\n".repeat(200000)))
-    match Process.run_in(dir, fire, ["run", "fail.fire"], "") {{
+    print(Process.run_in(dir, kpp, ["run", "echo.kpp", "a b", "\"q\"", "%PATH%"], "x\n".repeat(200000)))
+    match Process.run_in(dir, kpp, ["run", "fail.kpp"], "") {{
         .Ok(o) => print("${{o.code}} ${{o.out.trim()}} ${{o.err.contains("oops")}}")
         .Err(e) => print(e)
     }}
     print(Process.run("no-such-program", []))
-    print(Process.run_in("no/such/folder", fire, [], ""))
+    print(Process.run_in("no/such/folder", kpp, [], ""))
 }}"#,
         dir.to_str().unwrap().replace('\\', "/")
     );
     let (ok, out, err) = on("run", &code);
-    let missing = format!("Result.Err(\"can't run {fire_path}: there's no folder no/such/folder\")");
+    let missing = format!("Result.Err(\"can't run {kpp_path}: there's no folder no/such/folder\")");
     let want = [
         r#"Result.Ok(Output { code: 0, out: "a b\n\"q\"\n%PATH%\n200000\n", err: "" })"#,
         "1 so far true",

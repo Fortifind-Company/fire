@@ -1,0 +1,273 @@
+// A small security tool for your own computer and files:
+//   kpp run examples/guard.kpp files <folder>    what changed in a folder since the last time
+//   kpp run examples/guard.kpp log <file>        who tried to guess passwords, from a log file
+//   kpp run examples/guard.kpp ports             which services listen on this computer
+//   kpp run examples/guard.kpp password          how strong a password is
+//   kpp run examples/guard.kpp lock <file>       encrypt a file with a password
+//   kpp run examples/guard.kpp unlock <file>     and get it back
+import "crypto"
+
+fn main() needs { Env, Fs, Net, Random, Console } {
+    let args = Env.args()
+    let command = if args.len() > 0 { args[0] } else { "" }
+    let target = if args.len() > 1 { args[1] } else { "" }
+    match command {
+        "files" => check_files(target)
+        "log" => check_log(target)
+        "ports" => check_ports()
+        "password" => check_strength(question("Password to check: "))
+        "lock" => lock_file(target, question("Password: "))
+        "unlock" => unlock_file(target, question("Password: "))
+        _ => print("Write one of these after the name of this file: files, log, ports, password, lock, unlock")
+    }
+}
+
+fn question(text: str) -> str needs { Console } {
+    Console.write(text)
+    Console.read_line() ?? ""
+}
+
+// ---- files ----
+
+fn list_name(folder: str) -> str { "${folder}/.guard.json" }
+
+fn fingerprints(folder: str) -> [str: str] needs { Fs } {
+    let mut out: [str: str] = [:]
+    for path in all_files(folder) {
+        if path == list_name(folder) { continue }
+        // A file that can't be read still belongs in the list.
+        out[path] = Fs.read_bytes(path).map(data => sha256(data).hex()) ?? "unreadable"
+    }
+    out
+}
+
+fn differences(before: [str: str], now: [str: str]) -> [str] {
+    let mut out: [str] = []
+    for path, print in now {
+        match before.get(path) {
+            none => out.push("new      ${path}")
+            some(old) => if old != print { out.push("changed  ${path}") }
+        }
+    }
+    for path in before.keys() {
+        if !now.has(path) { out.push("gone     ${path}") }
+    }
+    out
+}
+
+fn check_files(folder: str) needs { Fs } {
+    if Fs.list(folder).is_none() {
+        print("There is no folder \"${folder}\"")
+        return
+    }
+    let now = fingerprints(folder)
+    match Fs.read_text(list_name(folder)) {
+        none => print("Remembered ${now.len()} files. Run this again later to see what changed.")
+        some(text) => match read_list(text) {
+            .Err(why) => print("The old list can't be read: ${why}")
+            .Ok(before) => {
+                let found = differences(before, now)
+                for line in found { print(line) }
+                print(if found.len() == 0 { "All ${now.len()} files are as they were." } else { "Changed: ${found.len()}" })
+            }
+        }
+    }
+    if !Fs.write_text(list_name(folder), to_json(now)) { print("The list can't be saved in this folder") }
+}
+
+fn read_list(text: str) -> Result<[str: str], str> { from_json(text) }
+
+// ---- logs ----
+
+// How often each address failed to sign in, most first.
+fn failures(log: str) -> [Suspect] {
+    let mut count: [str: int] = [:]
+    for line in log.lines() {
+        let small = line.lower()
+        if !small.contains("fail") && !small.contains("invalid") && !small.contains("denied") { continue }
+        for word in line.split(" ") {
+            if is_address(word) { count[word] = (count.get(word) ?? 0) + 1 }
+        }
+    }
+    count.keys().map(a => Suspect { address: a, times: count[a] }).sort_by(s => -s.times)
+}
+
+struct Suspect { address: str, times: int }
+
+// Four numbers up to 255, like 192.168.0.7.
+fn is_address(word: str) -> bool {
+    let parts = word.split(".")
+    parts.len() == 4 && parts.all(p => match parse_int(p) {
+        some(n) => n >= 0 && n < 256
+        none => false
+    })
+}
+
+fn check_log(file: str) needs { Fs } {
+    match Fs.read_text(file) {
+        none => print("Can't read \"${file}\"")
+        some(log) => {
+            let found = failures(log)
+            for s in found {
+                print("${s.address}: ${s.times} failed ${if s.times >= 5 { "- looks like someone guessing" } else { "" }}")
+            }
+            if found.len() == 0 { print("No failed sign-ins") }
+        }
+    }
+}
+
+// ---- ports ----
+
+struct Port { number: int, name: str, advice: str }
+
+fn known_ports() -> [Port] {
+    [
+        Port { number: 21, name: "FTP", advice: "sends passwords in the open; use SFTP" },
+        Port { number: 22, name: "SSH", advice: "fine with keys in place of passwords" },
+        Port { number: 23, name: "Telnet", advice: "sends everything in the open; turn it off" },
+        Port { number: 80, name: "a website", advice: "fine if you started it" },
+        Port { number: 135, name: "Windows RPC", advice: "normal on Windows; the firewall should block it from outside" },
+        Port { number: 445, name: "file sharing", advice: "normal on Windows; the firewall should block it from outside" },
+        Port { number: 1433, name: "SQL Server", advice: "needs a strong password" },
+        Port { number: 3306, name: "MySQL", advice: "needs a strong password" },
+        Port { number: 3389, name: "Remote Desktop", advice: "turn it off if you don't use it" },
+        Port { number: 5432, name: "PostgreSQL", advice: "needs a strong password" },
+        Port { number: 6379, name: "Redis", advice: "has no password unless you set one" },
+        Port { number: 8080, name: "a website", advice: "fine if you started it" },
+        Port { number: 27017, name: "MongoDB", advice: "has no password unless you set one" },
+    ]
+}
+
+fn listening(ports: [Port]) -> [Port] needs { Net } {
+    let mut out: [Port] = []
+    for port in ports {
+        match Net.connect("127.0.0.1", port.number, 200) {
+            .Ok(connection) => {
+                Net.close(connection)
+                out.push(port)
+            }
+            .Err(_) => {}
+        }
+    }
+    out
+}
+
+fn check_ports() needs { Net } {
+    let open = listening(known_ports())
+    for p in open { print("${p.number}  ${p.name}: ${p.advice}") }
+    print("${open.len()} of ${known_ports().len()} well-known ports are open on this computer.")
+}
+
+// ---- passwords ----
+
+// The bits that someone has to guess if every character was picked by chance.
+fn strength(password: str) -> int {
+    let has = (letters: str) => password.chars().any(c => letters.contains(c))
+    let mut size = 0
+    if has("abcdefghijklmnopqrstuvwxyz") { size += 26 }
+    if has("ABCDEFGHIJKLMNOPQRSTUVWXYZ") { size += 26 }
+    if has("0123456789") { size += 10 }
+    let plain = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    if password.chars().any(c => !plain.contains(c)) { size += 33 }
+    if size == 0 { return 0 }
+    // The same few characters again and again don't help.
+    let mut seen: [str: bool] = [:]
+    for c in password.chars() { seen[c] = true }
+    let length = if password.len() < seen.len() * 2 { password.len() } else { seen.len() * 2 }
+    (length.to_float() * size.to_float().ln() / (2.0).ln()).to_int()
+}
+
+fn verdict(password: str) -> str {
+    let common = ["password", "123456", "12345678", "qwerty", "letmein", "admin", "welcome", "iloveyou"]
+    if common.contains(password.lower()) { return "one of the first that everyone tries" }
+    let bits = strength(password)
+    if bits < 40 { "weak" } else if bits < 70 { "fair; a few more words would help" } else { "strong" }
+}
+
+fn check_strength(password: str) { print("About ${strength(password)} bits: ${verdict(password)}") }
+
+// ---- encryption ----
+
+fn lock_file(path: str, password: str) needs { Fs, Random } {
+    match Fs.read_bytes(path) {
+        none => print("Can't read \"${path}\"")
+        some(data) => {
+            let to = "${path}.locked"
+            if Fs.info(to).is_some() {
+                print("${to} exists already")
+            } else if Fs.write_bytes(to, lock(data, password)) {
+                print("Made ${to}. Without the password nobody can open it, not even you.")
+            } else {
+                print("Can't write ${to}")
+            }
+        }
+    }
+}
+
+fn unlock_file(path: str, password: str) needs { Fs } {
+    let to = if path.ends_with(".locked") { path.slice(0, path.len() - 7) } else { "${path}.unlocked" }
+    if Fs.info(to).is_some() {
+        print("${to} exists already")
+        return
+    }
+    match Fs.read_bytes(path) {
+        none => print("Can't read \"${path}\"")
+        some(data) => match unlock(data, password) {
+            some(plain) => print(if Fs.write_bytes(to, plain) { "Made ${to}" } else { "Can't write ${to}" })
+            none => print("Wrong password, or the file was changed")
+        }
+    }
+}
+
+// ---- tests ----
+
+test "finds changed files" {
+    provide { MemFs } {
+        Fs.write_text("site/index.html", "hello")
+        Fs.write_text("site/img/logo", "logo")
+        let before = fingerprints("site")
+        Fs.write_text("site/index.html", "hacked")
+        Fs.write_text("site/extra", "new")
+        Fs.remove("site/img/logo")
+        assert differences(before, fingerprints("site")) == ["new      site/extra", "changed  site/index.html", "gone     site/img/logo"]
+        check_files("site")
+        assert Fs.info("site/.guard.json").is_some()
+        assert differences(fingerprints("site"), fingerprints("site")) == []
+    }
+}
+
+test "counts who guesses passwords" {
+    let log = "Failed password for root from 10.0.0.9 port 22\nAccepted password for ada from 10.0.0.2\nInvalid user bob from 10.0.0.9\nfailed 1.2.3 and 999.1.1.1"
+    assert failures(log) == [Suspect { address: "10.0.0.9", times: 2 }]
+}
+
+test "lists open ports" {
+    provide { FakeNet(["127.0.0.1:22": "SSH-2.0", "127.0.0.1:6379": ""]) } {
+        assert listening(known_ports()).map(p => p.name) == ["SSH", "Redis"]
+    }
+}
+
+test "judges passwords" {
+    assert verdict("Password") == "one of the first that everyone tries"
+    assert verdict("abc") == "weak"
+    assert verdict("aaaaaaaaaaaaaaaaaaaa") == "weak"
+    assert verdict("correct horse battery staple") == "strong"
+    assert strength("") == 0
+}
+
+test "locks and unlocks" (text: str) {
+    let key = sha256("a key".to_bytes())
+    provide { SeededRandom(text.len()) } { assert decrypt(encrypt(text.to_bytes(), key), key) == some(text.to_bytes()) }
+}
+
+test "a locked file needs its password" {
+    provide { MemFs, SeededRandom(7) } {
+        Fs.write_text("diary", "dear diary")
+        lock_file("diary", "open sesame")
+        Fs.remove("diary")
+        unlock_file("diary.locked", "wrong")
+        assert Fs.info("diary").is_none()
+        unlock_file("diary.locked", "open sesame")
+        assert Fs.read_text("diary") == some("dear diary")
+    }
+}

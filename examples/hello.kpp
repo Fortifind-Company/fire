@@ -1,0 +1,9 @@
+fn greet(name: str) -> str { "Hello, ${name}!" }
+
+fn main() {
+    print(greet("K++"))
+}
+
+test "greets by name" {
+    assert greet("Ada") == "Hello, Ada!"
+}

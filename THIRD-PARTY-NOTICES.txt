@@ -1,8 +1,8 @@
-Notices for the software inside Fire
+Notices for the software inside K++
 
-Fire itself has the MIT license, which is in the file LICENSE.
+K++ itself has the MIT license, which is in the file LICENSE.
 
-Fire, and every program that `fire build` makes, also contains the packages
+K++, and every program that `kpp build` makes, also contains the packages
 below. Some are only in the one for Windows or the one for Linux. Their licenses ask that these notices come along with them. Where a
 package offers a choice that includes MIT, it is used under MIT.
 

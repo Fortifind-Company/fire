@@ -1,0 +1,49 @@
+// The race needs the same three jobs in JavaScript, the language of browsers. This is the only JavaScript
+// that is written for this website: everything else you see is K++.
+
+fn browser_jobs() -> str {
+    "const primes = size => {
+    const prime = new Array(size).fill(true)
+    let count = 0
+    for (let i = 2; i < size; i++) {
+        if (prime[i]) {
+            count++
+            for (let j = i * i; j < size; j += i) prime[j] = false
+        }
+    }
+    return count
+}
+const fib = n => n < 2 ? n : fib(n - 1) + fib(n - 2)
+const fractions = last => {
+    let sum = 0
+    for (let i = 1; i <= last; i++) sum += 1 / i
+    return Math.floor(sum * 1000) / 1000
+}
+const jobs = { primes: () => primes(2000000), calls: () => fib(32), fractions: () => fractions(20000000) }
+const pause = () => new Promise(done => setTimeout(done, 80))
+let racing = false
+document.addEventListener('click', async e => {
+    const button = e.target.closest('#start-race')
+    if (!button || racing) return
+    racing = true
+    button.setAttribute('aria-disabled', 'true')
+    try {
+        for (const job in jobs) {
+            const reply = await fetch('/race?job=' + job)
+            if (!reply.ok) throw new Error('no answer')
+            const lap = await reply.json()
+            await pause()
+            const start = performance.now()
+            const answer = String(jobs[job]())
+            const browser = Math.round(performance.now() - start)
+            kpp.send({ Raced: { job, kpp: lap.ms, browser, same: answer === lap.answer } })
+            await pause()
+        }
+    } catch {
+        kpp.send({ RaceStopped: 'K++ is not answering. Is its window still open?' })
+    } finally {
+        racing = false
+        button.removeAttribute('aria-disabled')
+    }
+})"
+}

@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="assets/banner.svg" width="100%" alt="Fire, a small, typed programming language that runs as machine code">
+  <img src="assets/banner.svg" width="100%" alt="K++, a small, typed programming language that runs as machine code">
 </p>
 
 <p align="center">
-  <a href="https://fortifind-company.github.io/fire/"><b>Website</b></a> &nbsp;·&nbsp;
-  <a href="https://fortifind-company.github.io/fire/docs/"><b>Docs</b></a> &nbsp;·&nbsp;
+  <a href="https://fortifind-company.github.io/kpp/"><b>Website</b></a> &nbsp;·&nbsp;
+  <a href="https://fortifind-company.github.io/kpp/docs/"><b>Docs</b></a> &nbsp;·&nbsp;
   <a href="#start"><b>Start</b></a> &nbsp;·&nbsp;
   <a href="#what-you-can-make"><b>What you can make</b></a> &nbsp;·&nbsp;
   <a href="#libraries"><b>Libraries</b></a> &nbsp;·&nbsp;
@@ -14,7 +14,7 @@
   <a href="GUIDE.md"><b>Guide</b></a>
 </p>
 
-Fire is one program for Windows and Linux. With it you can write websites, desktop apps, databases, security tools and models that learn, without installing anything else.
+K++ is one program for Windows and Linux. With it you can write websites, desktop apps, databases, security tools and models that learn, without installing anything else.
 
 What sets it apart from most languages: **a function says which services it uses, and a test can replace them.**
 
@@ -40,35 +40,35 @@ test "reads the size from a file" {
     <td width="50%"><img src="assets/shop.png" alt="A light page with a search field, three items to sell and a table of sales"></td>
   </tr>
   <tr>
-    <td align="center"><a href="examples/cafe.fire">cafe.fire</a>, a website in about 80 lines, without HTML, CSS or JavaScript</td>
-    <td align="center"><a href="examples/shop.fire">shop.fire</a>, an app that keeps its data in a database</td>
+    <td align="center"><a href="examples/cafe.kpp">cafe.kpp</a>, a website in about 80 lines, without HTML, CSS or JavaScript</td>
+    <td align="center"><a href="examples/shop.kpp">shop.kpp</a>, an app that keeps its data in a database</td>
   </tr>
 </table>
 
 ## Start
 
-1. On Windows, get `fire.exe` from the [latest release](https://github.com/Fortifind-Company/fire/releases/latest), and put it into a folder `bin` inside this project. On Linux, unpack `fire-linux-x64.tar.gz` from there and put `fire` into `bin`.
-2. Try an example. On Linux, write `bin/fire` in place of `bin\fire`:
+1. On Windows, get `kpp.exe` from the [latest release](https://github.com/Fortifind-Company/kpp/releases/latest), and put it into a folder `bin` inside this project. On Linux, unpack `kpp-linux-x64.tar.gz` from there and put `kpp` into `bin`.
+2. Try an example. On Linux, write `bin/kpp` in place of `bin\kpp`:
 
 ```
-bin\fire run examples/hello.fire
+bin\kpp run examples/hello.kpp
 ```
 
 | Command | What it does |
 |---|---|
-| `bin\fire` | Type Fire code and see what it does |
-| `bin\fire run examples/hello.fire` | Runs a program |
-| `bin\fire check examples/shapes.fire` | Finds all mistakes and says what to write instead |
-| `bin\fire test examples/services.fire` | Runs the tests in a file |
-| `bin\fire new dashboard` | Starts with a template: `landing`, `dashboard`, `settings` or `editor` |
-| `bin\fire build examples/words.fire` | Makes `words.exe`, or `words` on Linux, which runs on such computers without Fire |
-| `bin\fire guide` | The language on two pages. `guide web` or `guide sort_by` tells more |
-| `bin\fire mcp` | Says how to connect AI apps |
-| `bin\fire setup` | Shows `.fire` files with the Fire icon in Windows |
-| `bin\fire licenses` | The licenses of Fire and of the packages inside |
+| `bin\kpp` | Type K++ code and see what it does |
+| `bin\kpp run examples/hello.kpp` | Runs a program |
+| `bin\kpp check examples/shapes.kpp` | Finds all mistakes and says what to write instead |
+| `bin\kpp test examples/services.kpp` | Runs the tests in a file |
+| `bin\kpp new dashboard` | Starts with a template: `landing`, `dashboard`, `settings` or `editor` |
+| `bin\kpp build examples/words.kpp` | Makes `words.exe`, or `words` on Linux, which runs on such computers without K++ |
+| `bin\kpp guide` | The language on two pages. `guide web` or `guide sort_by` tells more |
+| `bin\kpp mcp` | Says how to connect AI apps |
+| `bin\kpp setup` | Shows `.kpp` files with the K++ icon in Windows |
+| `bin\kpp licenses` | The licenses of K++ and of the packages inside |
 
 <details>
-<summary><b>Make Fire yourself</b></summary>
+<summary><b>Make K++ yourself</b></summary>
 
 <br>
 
@@ -76,7 +76,7 @@ bin\fire run examples/hello.fire
 
 **Windows:** run `build.ps1` once, which also makes the extension for VS Code. It needs [Rust](https://rustup.rs) with the Visual C++ build tools, and takes a few minutes the first time.
 
-On Windows, linking fails if this folder's full path is very long. Point the build somewhere shorter first: `$env:CARGO_TARGET_DIR = "C:\fire-build"`.
+On Windows, linking fails if this folder's full path is very long. Point the build somewhere shorter first: `$env:CARGO_TARGET_DIR = "C:\kpp-build"`.
 
 </details>
 
@@ -84,40 +84,40 @@ On Windows, linking fails if this folder's full path is very long. Point the bui
 
 | | Try |
 |---|---|
-| **Animated websites** | `fire run examples/cafe.fire`, then open http://localhost:8080. Pages, themes and motion |
-| **Desktop apps** | `fire run examples/notes.fire` opens a real window with menus, shortcuts and dialogs, and `fire build examples/notes.fire` makes one file of it, with its icon. See [Desktop apps](#desktop-apps) |
-| **Apps with a database** | `fire run examples/shop.fire` keeps the stock and the sales of a shop |
-| **APIs and handmade pages** | `fire run examples/site.fire`. `fire run examples/weather.fire` asks a website |
-| **Models that learn** | `fire run examples/names.fire` trains a small language model in a few seconds, and it makes up names of its own. Everything in it, from attention to training, is written in Fire |
-| **Chats with AI models** | `fire run examples/chatbot.fire` talks to Claude and needs your own API key in `ANTHROPIC_API_KEY`. `ChatAi` does the same with models of other companies, or on your own computer |
-| **Security tools** | `fire run examples/guard.fire` notices changed files, reads logs for attacks, checks the open ports of this computer, and locks files with a password |
-| **Reports from spreadsheets** | `fire run examples/report.fire` reads sales, groups them and adds up the months |
-| **Automation** | `fire run examples/tidy.fire` sorts a messy folder, and can undo it |
-| **Windows itself** | `fire run examples/computer.fire` asks for memory, disk and battery, and `fire run examples/piano.fire` plays a tune |
-| **Linux itself** | `fire run examples/linux.fire` asks the library of C the same |
-| **Libraries of Python** | `fire run examples/python.fire`, with Python installed |
+| **Animated websites** | `kpp run examples/cafe.kpp`, then open http://localhost:8080. Pages, themes and motion |
+| **Desktop apps** | `kpp run examples/notes.kpp` opens a real window with menus, shortcuts and dialogs, and `kpp build examples/notes.kpp` makes one file of it, with its icon. See [Desktop apps](#desktop-apps) |
+| **Apps with a database** | `kpp run examples/shop.kpp` keeps the stock and the sales of a shop |
+| **APIs and handmade pages** | `kpp run examples/site.kpp`. `kpp run examples/weather.kpp` asks a website |
+| **Models that learn** | `kpp run examples/names.kpp` trains a small language model in a few seconds, and it makes up names of its own. Everything in it, from attention to training, is written in K++ |
+| **Chats with AI models** | `kpp run examples/chatbot.kpp` talks to Claude and needs your own API key in `ANTHROPIC_API_KEY`. `ChatAi` does the same with models of other companies, or on your own computer |
+| **Security tools** | `kpp run examples/guard.kpp` notices changed files, reads logs for attacks, checks the open ports of this computer, and locks files with a password |
+| **Reports from spreadsheets** | `kpp run examples/report.kpp` reads sales, groups them and adds up the months |
+| **Automation** | `kpp run examples/tidy.kpp` sorts a messy folder, and can undo it |
+| **Windows itself** | `kpp run examples/computer.kpp` asks for memory, disk and battery, and `kpp run examples/piano.kpp` plays a tune |
+| **Linux itself** | `kpp run examples/linux.kpp` asks the library of C the same |
+| **Libraries of Python** | `kpp run examples/python.kpp`, with Python installed |
 | **Your own library in C or Rust** | [`examples/native`](examples/native) draws a fractal with one |
-| **Low-level work** | `fire run examples/sha256.fire`: bits and bytes, as fast as the same code in JavaScript |
-| **The website of Fire** | [fortifind-company.github.io/fire](https://fortifind-company.github.io/fire/) is written in Fire, and Fire calculates the flames. The code is in [`website`](website) |
-| **All of it on one page** | [Campfire](Campfire/new%20test/main.fire), a live website with a zoomable fractal, a race against JavaScript, the weather and saved messages. Double-click `Campfire/new test/start.cmd` |
+| **Low-level work** | `kpp run examples/sha256.kpp`: bits and bytes, as fast as the same code in JavaScript |
+| **The website of K++** | [fortifind-company.github.io/kpp](https://fortifind-company.github.io/kpp/) is written in K++, and K++ calculates the flames. The code is in [`website`](website) |
+| **All of it on one page** | [Campfire](Campfire/new%20test/main.kpp), a live website with a zoomable fractal, a race against JavaScript, the weather and saved messages. Double-click `Campfire/new test/start.cmd` |
 
-`fire build <file>` makes one program with everything in it, for the kind of system that it runs on. The text of the program is inside and can be read, so keep no secrets in it. The licenses of Fire and of the packages inside come along, and the program shows them with `--fire-licenses`.
+`kpp build <file>` makes one program with everything in it, for the kind of system that it runs on. The text of the program is inside and can be read, so keep no secrets in it. The licenses of K++ and of the packages inside come along, and the program shows them with `--kpp-licenses`.
 
 ## Editors and Windows
 
-`editors/vscode` is an extension for VS Code and the editors made from it, such as Cursor, Windsurf and Antigravity. It gives Fire code its colors, shows the mistakes that `fire check` finds, and has a button that runs the program. `bin\fire run tools/extension.fire` packs it into `bin/fire.vsix`, and **Extensions: Install from VSIX...** in the editor installs that file.
+`editors/vscode` is an extension for VS Code and the editors made from it, such as Cursor, Windsurf and Antigravity. It gives K++ code its colors, shows the mistakes that `kpp check` finds, and has a button that runs the program. `bin\kpp run tools/extension.kpp` packs it into `bin/kpp.vsix`, and **Extensions: Install from VSIX...** in the editor installs that file.
 
-`bin\fire setup` tells Windows what `.fire` files are. They get the Fire icon, a double click opens them in your editor, and **Run with Fire** is in the menu of the right mouse button. `bin\fire setup remove` takes it back.
+`bin\kpp setup` tells Windows what `.kpp` files are. They get the K++ icon, a double click opens them in your editor, and **Run with K++** is in the menu of the right mouse button. `bin\kpp setup remove` takes it back.
 
 ## Libraries
 
-Fourteen libraries are part of Fire. `fire guide <name>` tells what each one has.
+Fourteen libraries are part of K++. `kpp guide <name>` tells what each one has.
 
 | Import | For |
 |---|---|
 | `"ui"` | pages and apps: blocks such as `hero`, `card`, `form` and `button`, ten themes, animations, and `app` for pages that change |
 | `"desktop"` | windows, menus, shortcuts, file dialogs, an icon next to the clock |
-| `"database"` | data in a file, found again with SQL. [SQLite](https://sqlite.org) is part of Fire, and `fire check` compares the SQL with the tables and structs of the program |
+| `"database"` | data in a file, found again with SQL. [SQLite](https://sqlite.org) is part of K++, and `kpp check` compares the SQL with the tables and structs of the program |
 | `"learn"` | tables of numbers, gradients, attention and training on the processor |
 | `"crypto"` | fingerprints, password storage, encryption and signatures, built on the RustCrypto and dalek projects |
 | `"dates"` | days, times, the calendar, reading and writing dates |
@@ -134,20 +134,20 @@ Fourteen libraries are part of Fire. `fire guide <name>` tells what each one has
 
 <img src="assets/dashboard.png" width="100%" alt="A dark desktop app with a panel at the side, three numbers, a line chart and a table of orders">
 
-`fire new dashboard` writes this app, in about 130 lines without HTML, CSS or JavaScript. The window, its menus and its dialogs belong to the system, and the system's own web view draws the page: WebView2 on Windows, WebKitGTK on Linux.
+`kpp new dashboard` writes this app, in about 130 lines without HTML, CSS or JavaScript. The window, its menus and its dialogs belong to the system, and the system's own web view draws the page: WebView2 on Windows, WebKitGTK on Linux.
 
-| | Fire | Electron |
+| | K++ | Electron |
 |---|---|---|
 | Draws the page with | what the system has | a copy of Chromium in every app |
 | An app is | one file of about 15 MB | a folder, usually more than 100 MB |
 | Looks the same everywhere | nearly: two engines draw it | yes |
 | Several windows, updates by itself, macOS | not yet | yes |
 
-`fire guide desktop` tells how it works.
+`kpp guide desktop` tells how it works.
 
 ### Libraries in other languages
 
-Fire calls libraries that offer functions in the way of C: the ones of Windows and Linux, and your own `.dll` or `.so` files. C, C++ and Rust are tested; Go, Zig and C# can make such files too, but nobody has tried them with Fire yet. A service says what the library has, and that is all there is to do:
+K++ calls libraries that offer functions in the way of C: the ones of Windows and Linux, and your own `.dll` or `.so` files. C, C++ and Rust are tested; Go, Zig and C# can make such files too, but nobody has tried them with K++ yet. A service says what the library has, and that is all there is to do:
 
 ```
 service Kernel from "kernel32" {
@@ -157,15 +157,15 @@ service Kernel from "kernel32" {
 fn main() needs { Kernel } { print("On for ${Kernel.GetTickCount64() / 3600000} hours") }
 ```
 
-`fire check` looks into the library and finds wrong names, and if a library crashes, the error says in which function. `fire guide native` tells more. An AI app that is connected to Fire can only use libraries after you allow it with `fire mcp --allow C`.
+`kpp check` looks into the library and finds wrong names, and if a library crashes, the error says in which function. `kpp guide native` tells more. An AI app that is connected to K++ can only use libraries after you allow it with `kpp mcp --allow C`.
 
 `import "python"` runs the Python that is installed on the computer inside the program, with everything from `pip install`.
 
 ## Speed
 
-`bench/` runs the same work in Fire, Python 3.14 and Node 24. Milliseconds on one Windows PC, the middle of 9 runs in turns:
+`bench/` runs the same work in K++, Python 3.14 and Node 24. Milliseconds on one Windows PC, the middle of 9 runs in turns:
 
-| | Fire | Python | Node |
+| | K++ | Python | Node |
 |---|---|---|---|
 | Function calls (`fib(30)`) | 3 | 182 | 17 |
 | List updates (sieve) | 8 | 346 | 43 |
@@ -176,9 +176,9 @@ fn main() needs { Kernel } { print("On for ${Kernel.GetTickCount64() / 3600000} 
 
 These are small tests that measure one thing each, so a whole program can turn out differently. With floats, the processor itself is the limit.
 
-And 16 kinds of work compared with Rust 1.99 (`bench/rust.fire` and `bench/rust.rs`), the middle of 15 runs in turns. Rust is compiled with `-O`. Each program times its own work, so the time to translate it doesn't count for either:
+And 16 kinds of work compared with Rust 1.99 (`bench/rust.kpp` and `bench/rust.rs`), the middle of 15 runs in turns. Rust is compiled with `-O`. Each program times its own work, so the time to translate it doesn't count for either:
 
-| | Fire | Rust |
+| | K++ | Rust |
 |---|---|---|
 | Making and walking trees | 148 | 460 |
 | Putting a long text together | 45 | 89 |
@@ -197,11 +197,11 @@ And 16 kinds of work compared with Rust 1.99 (`bench/rust.fire` and `bench/rust.
 | Lists in lists | 50 | 47 |
 | A small virtual machine | 120 | 94 |
 
-The Rust programs are written in the usual way, with its standard library. Someone who spends time on them can make several of them faster, for example with another hash function or a store for the trees. Fire also stops when an int gets too large, which Rust doesn't check with `-O`.
+The Rust programs are written in the usual way, with its standard library. Someone who spends time on them can make several of them faster, for example with another hash function or a store for the trees. K++ also stops when an int gets too large, which Rust doesn't check with `-O`.
 
-Calls into the library of C (`bench/library.fire`), in nanoseconds for each, the middle of 3 runs. Python uses `ctypes`, which comes with it; packages written in C for Python are faster than that. Node has nothing built in to compare with:
+Calls into the library of C (`bench/library.kpp`), in nanoseconds for each, the middle of 3 runs. Python uses `ctypes`, which comes with it; packages written in C for Python are faster than that. Node has nothing built in to compare with:
 
-| | Fire | Python |
+| | K++ | Python |
 |---|---|---|
 | Numbers (`abs`) | 4 | 515 |
 | Texts (`strlen`) | 69 | 479 |
@@ -219,11 +219,11 @@ Ints, floats, bools and structs of up to 7 of them live in registers. Lists of t
 
 ## For AI models
 
-Fire is new, so AI models have not seen it before. It is made so that they can write it anyway.
+K++ is new, so AI models have not seen it before. It is made so that they can write it anyway.
 
 - **A guide that fits.** [GUIDE.md](GUIDE.md) is written for them: the first two pages are enough for most programs, and the rest is there to look up.
-- **Errors that teach.** When code has a habit from Python, JavaScript, Rust, Go or Java in it, the error says what to write instead, and `fire check` shows all mistakes at once.
-- **A direct connection.** `fire mcp` lets apps such as Claude, Codex, Gemini CLI and Cursor check, run and test Fire code. Programs from the AI can't use your files or the web unless you allow it.
+- **Errors that teach.** When code has a habit from Python, JavaScript, Rust, Go or Java in it, the error says what to write instead, and `kpp check` shows all mistakes at once.
+- **A direct connection.** `kpp mcp` lets apps such as Claude, Codex, Gemini CLI and Cursor check, run and test K++ code. Programs from the AI can't use your files or the web unless you allow it.
 - **Every other model.** The [SDKs for Python and JavaScript](sdk/README.md) also work with small models that can't use tools.
 
 ## The language
@@ -248,7 +248,7 @@ Fire is new, so AI models have not seen it before. It is made so that they can w
 | Services | `service`, `layer`, `needs { }`, `provide { } { }` |
 | Tests | `test "name" { assert a == b }` |
 | Property tests | `test "name" (n: int, xs: [str]) { ... }` runs 100 times with made-up values, then shrinks a failure to the simplest one |
-| Imports | `import "lib/stats.fire"`, relative to the file that says it. `private fn` (or `struct` and so on) stays in its own file |
+| Imports | `import "lib/stats.kpp"`, relative to the file that says it. `private fn` (or `struct` and so on) stays in its own file |
 
 Types inside a function are worked out for you. Function values keep copies of the variables they use, and the services that were available where they were made.
 
@@ -304,29 +304,29 @@ Your program answers one web request at a time, so `handle` never has to think a
 
 ## Not there yet
 
-- **Packages:** there is no store of ready-made libraries like npm or PyPI, only the fourteen libraries that come with Fire, your own files, and libraries of other languages.
+- **Packages:** there is no store of ready-made libraries like npm or PyPI, only the fourteen libraries that come with K++, your own files, and libraries of other languages.
 - **Editors:** VS Code shows colors and mistakes, but doesn't complete names while you type, and there is no debugger.
-- **Models:** they train on the processor. Large ones need graphics cards, which Fire can't use.
+- **Models:** they train on the processor. Large ones need graphics cards, which K++ can't use.
 - **Waiting for several things at once:** `parallel_map` shares calculations, but services such as `Http` do one thing at a time. Answers from AI models come in one piece.
 - **Other places:** Windows and Linux work, on processors by Intel and AMD. Macs and ARM processors haven't been tried. Pages are made on the server, not in the browser, because there is no WebAssembly yet. Phones can open the websites, but there are no phone apps.
 - **The language:** no limits of your own on type parameters, no namespaces for imports, no ownership checking.
 
 ## How it works
 
-`lexer.rs` → `parser.rs` → `check.rs` (types and services, with `exhaustive.rs` for `match`) → `jit.rs` (machine code, made in memory each time a program starts, with [Cranelift](https://cranelift.dev); `moves.rs` finds the last use of each variable, so that its value moves on instead of being copied, `known.rs` and `state.rs` work out which numbers an int can be, so that checks that can't fail are left out, `ahead.rs` finds what can be tested once before a loop, and `start.rs` chooses where in memory a function starts) → `runtime.rs` (what that code calls for text, maps, services and errors), with the containers for structs and maps in `values.rs`, lists of small structs in `rows.rs`, texts in `text.rs` and the allocator in `memory.rs`. Small functions that only use numbers become part of the code that calls them. `parallel.rs` gives every processor core the whole program for itself, so nothing is shared while they work. The built-in services and layers are declared in `prelude.fire`. JSON is in `json.rs`, bytes in `bytes.rs`, files, programs and connections in `system.rs`, the library `crypto` in `crypto.fire` and `crypto.rs`, the library `learn` in `learn.fire` and `matrix.rs`, the library `database` in `lib/database.fire` and `database.rs`, the libraries for everyday work in `lib/`, libraries in other languages in `check/library.rs` (their declarations), `dll.rs` (finding and loading, with `elf.rs` for what is inside the files of Linux), `foreign.rs` (calls there and back) and `crash.rs`, the web client and server in `web.rs`, app windows in `window.rs`, pages and apps in `ui/` (most of it is Fire), real windows in `desktop/`, apps made by `fire build` in `files.rs`, what Windows knows about `.fire` files in `setup.rs`, the icon in `build.rs`, the connection for AI apps in `mcp.rs`, and the guide by topic in `guide.rs`.
+`lexer.rs` → `parser.rs` → `check.rs` (types and services, with `exhaustive.rs` for `match`) → `jit.rs` (machine code, made in memory each time a program starts, with [Cranelift](https://cranelift.dev); `moves.rs` finds the last use of each variable, so that its value moves on instead of being copied, `known.rs` and `state.rs` work out which numbers an int can be, so that checks that can't fail are left out, `ahead.rs` finds what can be tested once before a loop, and `start.rs` chooses where in memory a function starts) → `runtime.rs` (what that code calls for text, maps, services and errors), with the containers for structs and maps in `values.rs`, lists of small structs in `rows.rs`, texts in `text.rs` and the allocator in `memory.rs`. Small functions that only use numbers become part of the code that calls them. `parallel.rs` gives every processor core the whole program for itself, so nothing is shared while they work. The built-in services and layers are declared in `prelude.kpp`. JSON is in `json.rs`, bytes in `bytes.rs`, files, programs and connections in `system.rs`, the library `crypto` in `crypto.kpp` and `crypto.rs`, the library `learn` in `learn.kpp` and `matrix.rs`, the library `database` in `lib/database.kpp` and `database.rs`, the libraries for everyday work in `lib/`, libraries in other languages in `check/library.rs` (their declarations), `dll.rs` (finding and loading, with `elf.rs` for what is inside the files of Linux), `foreign.rs` (calls there and back) and `crash.rs`, the web client and server in `web.rs`, app windows in `window.rs`, pages and apps in `ui/` (most of it is K++), real windows in `desktop/`, apps made by `kpp build` in `files.rs`, what Windows knows about `.kpp` files in `setup.rs`, the icon in `build.rs`, the connection for AI apps in `mcp.rs`, and the guide by topic in `guide.rs`.
 
 `cargo test` runs everything.
 
-The [docs](https://fortifind-company.github.io/fire/docs/) are a part of the website: `website/docs.md` is the page about installing and commands, and the others are made from `GUIDE.md`.
+The [docs](https://fortifind-company.github.io/kpp/docs/) are a part of the website: `website/docs.md` is the page about installing and commands, and the others are made from `GUIDE.md`.
 
-`fire run website/main.fire` shows the website on this computer, and `fire run website/main.fire build <folder>` writes its files. The branch `gh-pages` holds the files that are online.
+`kpp run website/main.kpp` shows the website on this computer, and `kpp run website/main.kpp build <folder>` writes its files. The branch `gh-pages` holds the files that are online.
 
 ## License
 
-[MIT](LICENSE): you may use, change, share and sell Fire, as long as the copyright note stays with it.
+[MIT](LICENSE): you may use, change, share and sell K++, as long as the copyright note stays with it.
 
-Fire also contains packages by other people, all under licenses that allow this. [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) names them and has their notices, and `fire licenses` shows it. After a change of the packages, `fire run tools/notices.fire` writes it again.
+K++ also contains packages by other people, all under licenses that allow this. [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) names them and has their notices, and `kpp licenses` shows it. After a change of the packages, `kpp run tools/notices.kpp` writes it again.
 
 <p align="center">
-  <img src="assets/logo.svg" width="56" alt="The Fire logo, a flame">
+  <img src="assets/logo.svg" width="56" alt="The K++ logo">
 </p>

@@ -1,18 +1,18 @@
 {
-  "name": "fire-language",
-  "displayName": "Fire Language",
-  "description": "Colors, error checking and a run button for the Fire programming language (.fire files)",
-  "version": "0.2.0",
+  "name": "kpp-language",
+  "displayName": "K++ Language",
+  "description": "Colors, error checking and a run button for the K++ programming language (.kpp files)",
+  "version": "0.3.0",
   "publisher": "fortifind-company",
   "license": "MIT",
   "icon": "icon.png",
-  "galleryBanner": { "color": "#1d1816", "theme": "dark" },
-  "homepage": "https://fortifind-company.github.io/fire/",
-  "repository": { "type": "git", "url": "https://github.com/Fortifind-Company/fire.git" },
-  "bugs": { "url": "https://github.com/Fortifind-Company/fire/issues" },
+  "galleryBanner": { "color": "#1b1513", "theme": "dark" },
+  "homepage": "https://fortifind-company.github.io/kpp/",
+  "repository": { "type": "git", "url": "https://github.com/Fortifind-Company/kpp.git" },
+  "bugs": { "url": "https://github.com/Fortifind-Company/kpp/issues" },
   "engines": { "vscode": "^1.74.0" },
   "categories": ["Programming Languages"],
-  "keywords": ["fire", "fire language", "fire-lang", "programming language", "compiler", "syntax", "run"],
+  "keywords": ["k++", "kpp", "k++ language", "kpp language", "k plus plus", "programming language", "compiler"],
   "main": "./extension.js",
   "extensionKind": ["workspace"],
   "capabilities": {
@@ -25,31 +25,31 @@
   "contributes": {
     "languages": [
       {
-        "id": "fire",
-        "aliases": ["Fire", "fire"],
-        "extensions": [".fire"],
+        "id": "kpp",
+        "aliases": ["K++", "kpp"],
+        "extensions": [".kpp"],
         "configuration": "./language-configuration.json",
-        "icon": { "light": "./fire.svg", "dark": "./fire.svg" }
+        "icon": { "light": "./kpp.svg", "dark": "./kpp.svg" }
       }
     ],
-    "grammars": [{ "language": "fire", "scopeName": "source.fire", "path": "./fire.tmLanguage.json" }],
+    "grammars": [{ "language": "kpp", "scopeName": "source.kpp", "path": "./kpp.tmLanguage.json" }],
     "commands": [
-      { "command": "fire.run", "title": "Run Program", "category": "Fire", "icon": "$(play)" },
-      { "command": "fire.test", "title": "Run Tests", "category": "Fire", "icon": "$(beaker)" }
+      { "command": "kpp.run", "title": "Run Program", "category": "K++", "icon": "$(play)" },
+      { "command": "kpp.test", "title": "Run Tests", "category": "K++", "icon": "$(beaker)" }
     ],
     "menus": {
       "editor/title/run": [
-        { "command": "fire.run", "when": "resourceLangId == fire && resourceScheme == file", "group": "1_run@1" },
-        { "command": "fire.test", "when": "resourceLangId == fire && resourceScheme == file", "group": "1_run@2" }
+        { "command": "kpp.run", "when": "resourceLangId == kpp && resourceScheme == file", "group": "1_run@1" },
+        { "command": "kpp.test", "when": "resourceLangId == kpp && resourceScheme == file", "group": "1_run@2" }
       ],
       "commandPalette": [
-        { "command": "fire.run", "when": "editorLangId == fire" },
-        { "command": "fire.test", "when": "editorLangId == fire" }
+        { "command": "kpp.run", "when": "editorLangId == kpp" },
+        { "command": "kpp.test", "when": "editorLangId == kpp" }
       ]
     },
     "taskDefinitions": [
       {
-        "type": "fire",
+        "type": "kpp",
         "required": ["what", "file"],
         "properties": {
           "what": { "type": "string", "enum": ["run", "test"], "description": "What to do with the program" },
@@ -58,15 +58,15 @@
       }
     ],
     "configuration": {
-      "title": "Fire",
+      "title": "K++",
       "properties": {
-        "fire.path": {
+        "kpp.path": {
           "type": "string",
           "default": "",
           "scope": "machine",
-          "description": "Where Fire is: the path of `fire.exe`, or of `fire` on Linux. When this is empty, it is looked for in the PATH, in the folder from the docs and where `fire setup` was run."
+          "description": "Where K++ is: the path of `kpp.exe`, or of `kpp` on Linux. When this is empty, it is looked for in the PATH, in the folder from the docs and where `kpp setup` was run."
         },
-        "fire.check": {
+        "kpp.check": {
           "type": "boolean",
           "default": true,
           "description": "Look for mistakes when a file is opened or saved."

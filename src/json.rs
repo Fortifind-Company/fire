@@ -67,7 +67,7 @@ pub fn fill(shapes: &[Shape], params: &[Rc<Vec<Shape>>]) -> Vec<Shape> {
 /// How deep values can be nested in a text.
 const MAX_DEPTH: usize = 500;
 
-/// The name of a field in JSON. A field called `in_` stands for `in`, which can't be a name in Fire.
+/// The name of a field in JSON. A field called `in_` stands for `in`, which can't be a name in K++.
 pub fn json_name(name: &str) -> &str {
     match name.strip_suffix('_') {
         Some(word) if crate::lexer::KEYWORDS.contains(&word) => word,

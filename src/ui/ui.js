@@ -1,4 +1,4 @@
-// Motion for pages made with `import "ui"`, and what connects an app's buttons to its Fire code.
+// Motion for pages made with `import "ui"`, and what connects an app's buttons to its K++ code.
 (() => {
   const root = document.documentElement
   const less = matchMedia("(prefers-reduced-motion: reduce)")
@@ -21,7 +21,7 @@
 
   const night = matchMedia("(prefers-color-scheme: dark)")
   const usual = () => night.matches ? "dark" : "light"
-  const kept = () => { try { return localStorage.getItem("fire-look") } catch { return null } }
+  const kept = () => { try { return localStorage.getItem("kpp-look") } catch { return null } }
   // This runs before anything is drawn, so nobody sees the other look first.
   if (kept() === "dark" || kept() === "light") root.dataset.look = kept()
   const redraw = []
@@ -38,7 +38,7 @@
     // Whoever is back at what the computer says goes on following it.
     if (look === usual()) delete root.dataset.look
     else root.dataset.look = look
-    try { look === usual() ? localStorage.removeItem("fire-look") : localStorage.setItem("fire-look", look) } catch {}
+    try { look === usual() ? localStorage.removeItem("kpp-look") : localStorage.setItem("kpp-look", look) } catch {}
     newLook()
   }
   night.addEventListener("change", newLook)
@@ -348,7 +348,7 @@
     const { body, from, kind } = waiting.shift()
     const slow = setTimeout(() => app.setAttribute("aria-busy", "true"), 200)
     try {
-      const answer = await fetch(location.href, { method: "POST", headers: { "x-fire": "1", "content-type": "application/json" }, body })
+      const answer = await fetch(location.href, { method: "POST", headers: { "x-kpp": "1", "content-type": "application/json" }, body })
       if (answer.status === 409) return location.reload()
       if (!answer.ok) throw answer.status === 422 ? `That doesn't fit: ${await answer.text()}` : "Something went wrong in the app. Nothing was changed."
       if (kind === "form") from.reset()
@@ -442,7 +442,7 @@
   })
 
   // A page's own script can send messages too.
-  window.fire = { send: message => send(JSON.stringify(message)) }
+  window.kpp = { send: message => send(JSON.stringify(message)) }
 
   document.addEventListener("DOMContentLoaded", () => {
     feel()

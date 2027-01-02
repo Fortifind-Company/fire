@@ -21,7 +21,7 @@ pub use system::with_icon;
 #[path = "other.rs"]
 mod system;
 
-/// The picture of the program, as PNG, and whether it was made by `fire build`.
+/// The picture of the program, as PNG, and whether it was made by `kpp build`.
 pub struct Program {
     pub icon: Option<Vec<u8>>,
     pub is_app: bool,
@@ -156,7 +156,7 @@ fn keys(text: &str) -> Result<Option<Keys>, String> {
 
 /// What the page runs to give the app a message. `json` quotes it, so it can't end early.
 fn script(message: &str) -> String {
-    format!("window.fire && window.fire.send(JSON.parse({}))", json::quote(message).replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029"))
+    format!("window.kpp && window.kpp.send(JSON.parse({}))", json::quote(message).replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029"))
 }
 
 /// Whether an address belongs to the app. Others open in the browser.
@@ -171,7 +171,7 @@ fn folder() -> Option<PathBuf> {
         Some(f) if !f.is_empty() => PathBuf::from(f),
         _ => PathBuf::from(std::env::var_os("HOME")?).join(".config"),
     };
-    Some(base.join("Fire").join("apps"))
+    Some(base.join("Kpp").join("apps"))
 }
 
 /// A name for files, made from the title.
@@ -363,7 +363,7 @@ mod tests {
     #[test]
     fn messages_stay_inside_their_text() {
         let s = script(r#"{"Open":"a\"); alert(1); (\""}"#);
-        assert_eq!(s, r#"window.fire && window.fire.send(JSON.parse("{\"Open\":\"a\\\"); alert(1); (\\\"\"}"))"#);
+        assert_eq!(s, r#"window.kpp && window.kpp.send(JSON.parse("{\"Open\":\"a\\\"); alert(1); (\\\"\"}"))"#);
         assert!(is_own("http://127.0.0.1:5/a", "http://127.0.0.1:5/") && !is_own("http://127.0.0.1:50/", "http://127.0.0.1:5/"));
         assert_eq!(plain_name("My ../ Notes!"), "my-----notes");
     }

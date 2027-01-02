@@ -1,4 +1,4 @@
-// The same 16 kinds of work as in `rust.fire`, for a comparison. For each: its name, the result and milliseconds.
+// The same 16 kinds of work as in `rust.kpp`, for a comparison. For each: its name, the result and milliseconds.
 // `rustc --edition 2024 -O bench/rust.rs`
 use std::{collections::HashMap, hint::black_box, time::Instant};
 #[derive(Clone, Copy)]

@@ -1,5 +1,5 @@
 error: this call needs the service `Fs`, which isn't available here
- --> forgot.fire:2:16
+ --> forgot.kpp:2:16
   |
 2 |     let text = Fs.read_text("page_size.txt") ?? ""
   |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

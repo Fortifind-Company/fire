@@ -1,0 +1,618 @@
+// Services and test layers that every K++ program can use.
+// The first eleven services must stay in this order: `kpp run` provides real versions of them.
+// Programs can use all names here for something else, except `Result`.
+
+// A value, or the reason there is none. It must stay the first enum, because `?` looks for it.
+enum Result<T, E> {
+    Ok(T)
+    Err(E)
+}
+
+// Any JSON value, for data whose form isn't known. It must stay the second enum.
+enum Json {
+    Null
+    Bool(bool)
+    Num(float)
+    Str(str)
+    List([Json])
+    Map([str: Json])
+}
+
+// The structs down to `Connection` must stay in this order. Names of headers are in lower case in
+// what a program receives.
+struct Request {
+    method: str
+    url: str
+    headers: [str: str]
+    body: str
+}
+
+struct Response {
+    status: int
+    headers: [str: str]
+    body: str
+}
+
+// A picture that a program draws: up to 256 colors like "#ff8000", and for every point the number
+// of its color, row by row.
+struct Picture {
+    width: int
+    colors: [str]
+    points: [int]
+}
+
+// What a program that ran has written. The code is 0 if all went well.
+struct Output {
+    code: int
+    out: str
+    err: str
+}
+
+struct FileInfo {
+    is_folder: bool
+    is_link: bool
+    size: int
+    changed_ms: int
+}
+
+struct Connection { id: int }
+
+// A place in memory that belongs to a library in another language. It must stay the seventh struct.
+struct Ptr { address: int }
+
+service Console {
+    fn write(text: str)
+    fn read_line() -> str?
+}
+
+service Fs {
+    fn read_text(path: str) -> str?
+    fn write_text(path: str, text: str) -> bool
+    // Any file, such as a photo.
+    fn read_bytes(path: str) -> bytes?
+    fn write_bytes(path: str, data: bytes) -> bool
+    fn append_text(path: str, text: str) -> bool
+    // The names in a folder, in order.
+    fn list(folder: str) -> [str]?
+    fn info(path: str) -> FileInfo?
+    // Also makes the folders above it.
+    fn make_folder(path: str) -> bool
+    // These two never replace a file.
+    fn move(from: str, to: str) -> bool
+    fn copy(from: str, to: str) -> bool
+    // A file or an empty folder.
+    fn remove(path: str) -> bool
+}
+
+service Clock {
+    fn now_ms() -> int
+    fn sleep_ms(ms: int)
+}
+
+service Random {
+    fn int(low: int, high: int) -> int
+}
+
+service Env {
+    fn args() -> [str]
+    fn get(name: str) -> str?
+}
+
+service Http {
+    // The text at an address. A status of 400 or more is an error.
+    fn get(url: str) -> Result<str, str>
+    // Any request. Every status is an answer here, and only a failed connection is an error.
+    fn send(request: Request) -> Result<Response, str>
+}
+
+service Server {
+    // Answers requests to an address like "localhost:8080" until the program is stopped.
+    fn listen(address: str, handle: fn(Request) -> Response) -> Result<(), str>
+}
+
+service Window {
+    // Shows the pages of `handle` in a window of its own, until it is closed.
+    fn show(width: int, height: int, handle: fn(Request) -> Response) -> Result<(), str>
+}
+
+service Process {
+    // Runs another program and waits for its end.
+    fn run(program: str, args: [str]) -> Result<Output, str>
+    // In a folder, and with a text that the program can read.
+    fn run_in(folder: str, program: str, args: [str], input: str) -> Result<Output, str>
+}
+
+// Connections that carry plain bytes, below websites and mail.
+service Net {
+    fn connect(host: str, port: int, timeout_ms: int) -> Result<Connection, str>
+    fn send(to: Connection, data: bytes) -> Result<(), str>
+    // What has arrived, up to `max` bytes. Empty when the other side is done.
+    fn receive(from: Connection, max: int, timeout_ms: int) -> Result<bytes, str>
+    fn close(connection: Connection)
+    // The addresses of a name.
+    fn lookup(name: str) -> Result<[str], str>
+}
+
+// What a desktop app can do. Paths are `none` or `[]` when the person changed their mind.
+service Desktop {
+    // `run_app` from `import "desktop"` calls this.
+    fn show(window: str, handle: fn(Request) -> Response) -> Result<(), str>
+    // `kinds` are the ends of file names, like `["png", "jpg"]`. All files can be chosen with `[]`.
+    fn open_file(title: str, kinds: [str]) -> str?
+    fn open_files(title: str, kinds: [str]) -> [str]
+    fn open_folder(title: str) -> str?
+    fn save_file(title: str, name: str, kinds: [str]) -> str?
+    fn ask(title: str, text: str) -> bool
+    fn tell(title: str, text: str)
+    // A note in the corner of the screen.
+    fn notify(title: str, text: str)
+    fn copy(text: str)
+    fn paste() -> str?
+    fn minimize()
+    fn maximize()
+    fn fullscreen()
+    fn close()
+    // A website, file or folder, in the program that is usual for it.
+    fn open_outside(address: str) -> bool
+}
+
+// What is said in a conversation with an AI model.
+enum Message {
+    System(str)
+    User(str)
+    Assistant(str)
+}
+
+// Provided by a layer such as `Claude`, because there are many AI models.
+service Ai {
+    fn ask(question: str) -> Result<str, str>
+    // The next answer in a conversation.
+    fn chat(messages: [Message]) -> Result<str, str>
+}
+
+// Feeds fixed lines to `read_line` and drops what is written.
+layer ScriptedConsole(lines: [str]): Console {
+    let mut next = 0
+    fn write(text: str) {}
+    fn read_line() -> str? {
+        if next >= lines.len() { return none }
+        next += 1
+        some(lines[next - 1])
+    }
+}
+
+// An in-memory file system. Writing a file also makes its folders.
+layer MemFs: Fs {
+    let mut files: [str: bytes] = [:]
+    let mut folders: [str: bool] = [:]
+    fn read_text(path: str) -> str? {
+        match files.get(path) {
+            some(data) => data.to_str()
+            none => none
+        }
+    }
+    fn write_text(path: str, text: str) -> bool {
+        if folders.has(path) { return false }
+        for folder in folders_above(path) { folders[folder] = true }
+        files[path] = text.to_bytes()
+        true
+    }
+    fn read_bytes(path: str) -> bytes? { files.get(path) }
+    fn write_bytes(path: str, data: bytes) -> bool {
+        if folders.has(path) { return false }
+        for folder in folders_above(path) { folders[folder] = true }
+        files[path] = data
+        true
+    }
+    fn append_text(path: str, text: str) -> bool {
+        if folders.has(path) { return false }
+        for folder in folders_above(path) { folders[folder] = true }
+        files[path] = (files.get(path) ?? new_bytes(0)) + text.to_bytes()
+        true
+    }
+    fn list(folder: str) -> [str]? {
+        if folder != "" && folder != "." && !folders.has(folder) { return none }
+        some(names_in(files.keys() + folders.keys(), folder))
+    }
+    fn info(path: str) -> FileInfo? {
+        match files.get(path) {
+            some(data) => some(FileInfo { is_folder: false, is_link: false, size: data.len(), changed_ms: 0 })
+            none => if folders.has(path) {
+                some(FileInfo { is_folder: true, is_link: false, size: 0, changed_ms: 0 })
+            } else { none }
+        }
+    }
+    fn make_folder(path: str) -> bool {
+        if files.has(path) { return false }
+        for folder in folders_above(path) + [path] { folders[folder] = true }
+        true
+    }
+    fn move(from: str, to: str) -> bool {
+        if files.has(to) || folders.has(to) { return false }
+        for name in files.keys() {
+            if name == from || name.starts_with("${from}/") {
+                files[to + name.slice(from.len(), name.len())] = files[name]
+                files.remove(name)
+            }
+        }
+        for name in folders.keys() {
+            if name == from || name.starts_with("${from}/") {
+                folders[to + name.slice(from.len(), name.len())] = true
+                folders.remove(name)
+            }
+        }
+        files.has(to) || folders.has(to)
+    }
+    fn copy(from: str, to: str) -> bool {
+        if files.has(to) || folders.has(to) { return false }
+        match files.get(from) {
+            some(data) => {
+                files[to] = data
+                true
+            }
+            none => false
+        }
+    }
+    fn remove(path: str) -> bool {
+        if files.remove(path).is_some() { return true }
+        names_in(files.keys() + folders.keys(), path).len() == 0 && folders.remove(path).is_some()
+    }
+}
+
+private fn folders_above(path: str) -> [str] {
+    let parts = path.split("/")
+    let mut out: [str] = []
+    for i in 1..parts.len() {
+        let folder = parts.slice(0, i).join("/")
+        if folder != "" { out.push(folder) }
+    }
+    out
+}
+
+// The names right below a folder, from all paths.
+private fn names_in(paths: [str], folder: str) -> [str] {
+    let start = if folder == "" || folder == "." { "" } else { "${folder}/" }
+    let mut found: [str: bool] = [:]
+    for path in paths {
+        if path.starts_with(start) && path.len() > start.len() {
+            found[path.slice(start.len(), path.len()).split("/")[0]] = true
+        }
+    }
+    found.keys()
+}
+
+// All files in a folder and the folders below it. It doesn't follow links.
+fn all_files(folder: str) -> [str] needs { Fs } {
+    let mut out: [str] = []
+    for name in Fs.list(folder) ?? [] {
+        let path = if folder == "" { name } else { "${folder}/${name}" }
+        match Fs.info(path) {
+            some(info) => if !info.is_folder { out.push(path) } else if !info.is_link { out += all_files(path) }
+            none => {}
+        }
+    }
+    out
+}
+
+// Programs with fixed answers, by what would be typed, such as `"git status"`.
+layer FakeProcess(answers: [str: str]): Process {
+    fn run(program: str, args: [str]) -> Result<Output, str> {
+        match answers.get(([program] + args).join(" ")) {
+            some(text) => .Ok(Output { code: 0, out: text, err: "" })
+            none => .Err("can't run ${program}: there's no such program")
+        }
+    }
+    fn run_in(folder: str, program: str, args: [str], input: str) -> Result<Output, str> {
+        match answers.get(([program] + args).join(" ")) {
+            some(text) => .Ok(Output { code: 0, out: text, err: "" })
+            none => .Err("can't run ${program}: there's no such program")
+        }
+    }
+}
+
+// Computers that listen on some ports, like `["home:22": "SSH-2.0"]`, and what each sends first.
+layer FakeNet(answers: [str: str]): Net {
+    let mut waiting: [bytes] = []
+    fn connect(host: str, port: int, timeout_ms: int) -> Result<Connection, str> {
+        match answers.get("${host}:${port}") {
+            some(text) => {
+                waiting.push(text.to_bytes())
+                .Ok(Connection { id: waiting.len() })
+            }
+            none => .Err("can't connect to ${host}:${port}: nothing listens there")
+        }
+    }
+    fn send(to: Connection, data: bytes) -> Result<(), str> { .Ok(()) }
+    fn receive(from: Connection, max: int, timeout_ms: int) -> Result<bytes, str> {
+        let all = waiting[from.id - 1]
+        let count = if max < all.len() { max } else { all.len() }
+        waiting[from.id - 1] = all.slice(count, all.len())
+        .Ok(all.slice(0, count))
+    }
+    fn close(connection: Connection) {}
+    fn lookup(name: str) -> Result<[str], str> {
+        if answers.keys().any(a => a.starts_with("${name}:")) { .Ok(["127.0.0.1"]) } else { .Err("can't find ${name}") }
+    }
+}
+
+// A person who answers every dialog with the next of these: a path, "yes" or "no", or "" for none.
+layer FakeDesktop(answers: [str]): Desktop {
+    let mut next = 0
+    let mut copied: str? = none
+    fn show(window: str, handle: fn(Request) -> Response) -> Result<(), str> { .Ok(()) }
+    fn open_file(title: str, kinds: [str]) -> str? {
+        if next >= answers.len() { panic("FakeDesktop has no more answers, and `${title}` needs one") }
+        next += 1
+        if answers[next - 1] == "" { none } else { some(answers[next - 1]) }
+    }
+    fn open_files(title: str, kinds: [str]) -> [str] {
+        if next >= answers.len() { panic("FakeDesktop has no more answers, and `${title}` needs one") }
+        next += 1
+        if answers[next - 1] == "" { [] } else { [answers[next - 1]] }
+    }
+    fn open_folder(title: str) -> str? {
+        if next >= answers.len() { panic("FakeDesktop has no more answers, and `${title}` needs one") }
+        next += 1
+        if answers[next - 1] == "" { none } else { some(answers[next - 1]) }
+    }
+    fn save_file(title: str, name: str, kinds: [str]) -> str? {
+        if next >= answers.len() { panic("FakeDesktop has no more answers, and `${title}` needs one") }
+        next += 1
+        if answers[next - 1] == "" { none } else { some(answers[next - 1]) }
+    }
+    fn ask(title: str, text: str) -> bool {
+        if next >= answers.len() { panic("FakeDesktop has no more answers, and `${title}` needs one") }
+        next += 1
+        answers[next - 1] == "yes"
+    }
+    fn tell(title: str, text: str) {}
+    fn notify(title: str, text: str) {}
+    fn copy(text: str) { copied = some(text) }
+    fn paste() -> str? { copied }
+    fn minimize() {}
+    fn maximize() {}
+    fn fullscreen() {}
+    fn close() {}
+    fn open_outside(address: str) -> bool { true }
+}
+
+// A clock that only moves when the program sleeps.
+layer FixedClock(at: int): Clock {
+    let mut now = at
+    fn now_ms() -> int { now }
+    fn sleep_ms(ms: int) { if ms > 0 { now += ms } }
+}
+
+// The same numbers on every run.
+layer SeededRandom(seed: int): Random {
+    let mut state = (seed % 2147483646).abs() + 1
+    fn int(low: int, high: int) -> int {
+        if low > high { panic("Random.int: low is greater than high") }
+        state = state * 48271 % 2147483647
+        low + state % (high - low + 1)
+    }
+}
+
+// Fixed program arguments and environment variables.
+layer FixedEnv(args: [str], vars: [str: str]): Env {
+    fn args() -> [str] { args }
+    fn get(name: str) -> str? { vars.get(name) }
+}
+
+// Websites with fixed texts, by address. All others are missing.
+layer FakeHttp(pages: [str: str]): Http {
+    fn get(url: str) -> Result<str, str> {
+        match pages.get(url) {
+            some(text) => .Ok(text)
+            none => .Err("can't get ${url}: status 404")
+        }
+    }
+    fn send(request: Request) -> Result<Response, str> {
+        .Ok(match pages.get(request.url) {
+            some(text) => text_reply(200, text)
+            none => text_reply(404, "not found")
+        })
+    }
+}
+
+// An AI model that gives fixed answers, one after the other.
+layer FakeAi(answers: [str]): Ai {
+    let mut next = 0
+    fn ask(question: str) -> Result<str, str> {
+        if next >= answers.len() { return .Err("FakeAi has no more answers") }
+        next += 1
+        .Ok(answers[next - 1])
+    }
+    fn chat(messages: [Message]) -> Result<str, str> {
+        if next >= answers.len() { return .Err("FakeAi has no more answers") }
+        next += 1
+        .Ok(answers[next - 1])
+    }
+}
+
+// The numbers from `from` up to, but not including, `to`.
+fn range(from: int, to: int) -> [int] {
+    let mut out: [int] = []
+    for i in from..to { out.push(i) }
+    out
+}
+
+// ---- answers and requests of a web server ----
+
+fn text_reply(status: int, text: str) -> Response {
+    Response { status: status, headers: ["content-type": "text/plain; charset=utf-8"], body: text }
+}
+
+fn html_reply(status: int, html: str) -> Response {
+    Response { status: status, headers: ["content-type": "text/html; charset=utf-8"], body: html }
+}
+
+fn json_reply<T>(status: int, value: T) -> Response {
+    Response { status: status, headers: ["content-type": "application/json"], body: to_json(value) }
+}
+
+// Any file, such as `file_reply("image/png", to_png(picture))`.
+fn file_reply(kind: str, data: bytes) -> Response {
+    let headers = ["content-type": kind, "content-transfer-encoding": "base64"]
+    Response { status: 200, headers: headers, body: data.base64() }
+}
+
+// Text that shows up in a web page as it is, even if it contains tags.
+fn html_escape(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+// The address without what comes after `?`.
+fn path(request: Request) -> str { request.url.split("?")[0] }
+
+// What comes after `?` in the address: `/find?name=Ada` gives `["name": "Ada"]`.
+fn query(request: Request) -> [str: str] {
+    match request.url.find("?") {
+        some(at) => form_values(request.url.slice(at + 1, request.url.len()))
+        none => [:]
+    }
+}
+
+// The values that a web form sends, from its text.
+fn form_values(text: str) -> [str: str] {
+    let mut out: [str: str] = [:]
+    for part in text.split("&") {
+        if part == "" { continue }
+        match part.find("=") {
+            some(at) => { out[url_decode(part.slice(0, at))] = url_decode(part.slice(at + 1, part.len())) }
+            none => { out[url_decode(part)] = "" }
+        }
+    }
+    out
+}
+
+// ---- Other AI models ----
+
+// Any model behind an address in the style of OpenAI's Chat Completions. Most companies have one, and so do
+// programs that run models on this computer, such as Ollama. The key comes from the environment variable
+// `key_name`, and "" means that there is none.
+layer ChatAi(address: str, model: str, key_name: str): Ai needs { Http, Env } {
+    fn ask(question: str) -> Result<str, str> { ask_chat(address, model, key_name, [.User(question)]) }
+    fn chat(messages: [Message]) -> Result<str, str> { ask_chat(address, model, key_name, messages) }
+}
+
+private struct ChatTurn { role: str, content: str }
+private struct ChatRequest { model: str, messages: [ChatTurn] }
+private struct ChatMessage { content: str?, refusal: str? }
+private struct ChatChoice { message: ChatMessage, finish_reason: str? }
+private struct ChatAnswer { choices: [ChatChoice] }
+
+private fn ask_chat(address: str, model: str, key_name: str, messages: [Message]) -> Result<str, str> needs { Http, Env } {
+    let turns = messages.map(message => match message {
+        .System(text) => ChatTurn { role: "system", content: text }
+        .User(text) => ChatTurn { role: "user", content: text }
+        .Assistant(text) => ChatTurn { role: "assistant", content: text }
+    })
+    let mut headers = ["content-type": "application/json"]
+    if key_name != "" {
+        match setting(key_name) {
+            some(key) => { headers["authorization"] = "Bearer ${key}" }
+            none => return .Err("set the environment variable ${key_name} to your API key first")
+        }
+    }
+    let start = if address.ends_with("/") { address } else { address + "/" }
+    let body = to_json(ChatRequest { model: model, messages: turns })
+    let reply = Http.send(Request { method: "POST", url: "${start}chat/completions", headers: headers, body: body })?
+    if reply.status != 200 {
+        // Companies differ in what an error looks like.
+        let text = reply.body.trim()
+        let short = if text.len() > 300 { text.chars().slice(0, 300).join("") + "..." } else { text }
+        return .Err("${model}: status ${reply.status} ${short}".trim())
+    }
+    let answer: ChatAnswer = from_json(reply.body)?
+    if answer.choices.len() == 0 { return .Err("${model} gave no answer") }
+    let choice = answer.choices[0]
+    match choice.finish_reason ?? "" {
+        "content_filter" => return .Err("${model} declined to answer this")
+        "length" => return .Err("the answer of ${model} was too long and got cut off")
+        _ => {}
+    }
+    match choice.message.refusal {
+        some(why) => .Err("${model} declined to answer this: ${why}")
+        none => .Ok(choice.message.content ?? "")
+    }
+}
+
+// ---- Claude ----
+
+// Claude, the AI model of Anthropic. It needs an API key in the environment variable
+// ANTHROPIC_API_KEY. A model is a name like "claude-opus-5-6".
+layer Claude(model: str): Ai needs { Http, Env } {
+    fn ask(question: str) -> Result<str, str> { ask_claude(model, [.User(question)]) }
+    fn chat(messages: [Message]) -> Result<str, str> { ask_claude(model, messages) }
+}
+
+private struct ClaudeTurn { role: str, content: str }
+
+private struct ClaudeRequest {
+    model: str
+    max_tokens: int
+    system: str?
+    messages: [ClaudeTurn]
+    fallbacks: str?
+}
+
+private struct ClaudeBlock { type: str, text: str? }
+private struct ClaudeAnswer { stop_reason: str?, content: [ClaudeBlock] }
+private struct ClaudeProblem { message: str }
+private struct ClaudeError { error: ClaudeProblem }
+
+private fn setting(name: str) -> str? needs { Env } {
+    match Env.get(name) {
+        some("") => none
+        value => value
+    }
+}
+
+private fn ask_claude(model: str, messages: [Message]) -> Result<str, str> needs { Http, Env } {
+    let mut system: [str] = []
+    let mut turns: [ClaudeTurn] = []
+    for message in messages {
+        match message {
+            .System(text) => system.push(text)
+            .User(text) => turns.push(ClaudeTurn { role: "user", content: text })
+            .Assistant(text) => turns.push(ClaudeTurn { role: "assistant", content: text })
+        }
+    }
+    let mut headers = ["content-type": "application/json", "anthropic-version": "2026-10-21"]
+    match setting("ANTHROPIC_API_KEY") {
+        some(key) => { headers["x-api-key"] = key }
+        none => match setting("ANTHROPIC_AUTH_TOKEN") {
+            some(token) => { headers["authorization"] = "Bearer ${token}" }
+            none => return .Err("set the environment variable ANTHROPIC_API_KEY to your Claude API key first")
+        }
+    }
+    // These models can pass a question that they decline on to another model.
+    let passes_on = ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-6", "claude-opus-5-5", "claude-opus-5",
+        "claude-sonnet-5-6", "claude-sonnet-5-5"].contains(model)
+    if passes_on { headers["anthropic-beta"] = "server-side-fallback-2026-07-01" }
+    let request = ClaudeRequest {
+        model: model
+        max_tokens: 16000
+        system: if system.len() > 0 { some(system.join("\n\n")) } else { none }
+        messages: turns
+        fallbacks: if passes_on { some("default") } else { none }
+    }
+    let site = setting("ANTHROPIC_BASE_URL") ?? "https://api.anthropic.com"
+    let url = "${site}/v1/messages"
+    let reply = Http.send(Request { method: "POST", url: url, headers: headers, body: to_json(request) })?
+    if reply.status != 200 {
+        let problem: Result<ClaudeError, str> = from_json(reply.body)
+        return .Err(match problem {
+            .Ok(p) => "Claude: ${p.error.message} (status ${reply.status})"
+            .Err(_) => "Claude: status ${reply.status}"
+        })
+    }
+    let answer: ClaudeAnswer = from_json(reply.body)?
+    match answer.stop_reason ?? "" {
+        "refusal" => return .Err("Claude declined to answer this")
+        "max_tokens" => return .Err("Claude's answer was too long and got cut off")
+        _ => {}
+    }
+    .Ok(answer.content.filter(b => b.type == "text").map(b => b.text ?? "").join(""))
+}

@@ -1,12 +1,12 @@
-//! Gives `fire.exe` its icon. Apps made by `fire build` are copies of it, so they have it too.
+//! Gives `kpp.exe` its icon. Apps made by `kpp build` are copies of it, so they have it too.
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=assets/fire.ico");
+    println!("cargo:rerun-if-changed=assets/kpp.ico");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         return;
     }
-    let ico = std::fs::read("assets/fire.ico").expect("the icon is there");
+    let ico = std::fs::read("assets/kpp.ico").expect("the icon is there");
     let to = format!("{}/icon.res", std::env::var("OUT_DIR").expect("cargo sets it"));
     std::fs::write(&to, resources(&ico)).expect("cargo's folder can be written");
     println!("cargo:rustc-link-arg-bins={to}");

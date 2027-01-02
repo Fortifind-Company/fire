@@ -86,7 +86,7 @@ impl Session {
             .map_err(|mut e| e.remove(0))?;
         for item in loaded {
             if let Item::Test { span, .. } = item {
-                return Err(Diag::new(span, "tests don't run here").help("put them in a file and use `fire test`"));
+                return Err(Diag::new(span, "tests don't run here").help("put them in a file and use `kpp test`"));
             }
             // A function can be replaced. Types can't, because variables may already use them.
             let old = match &item {
@@ -118,12 +118,12 @@ pub fn start() {
     let interactive = std::io::stdin().is_terminal();
     let mut session = Session::new();
     if interactive {
-        println!("Fire {}. Type :help for help or :quit to leave.", env!("CARGO_PKG_VERSION"));
+        println!("K++ {}. Type :help for help or :quit to leave.", env!("CARGO_PKG_VERSION"));
     }
     let mut pending = String::new();
     loop {
         if interactive {
-            print!("{}", if pending.is_empty() { "fire> " } else { "  ... " });
+            print!("{}", if pending.is_empty() { "kpp> " } else { "  ... " });
             let _ = std::io::stdout().flush();
         }
         let mut line = String::new();

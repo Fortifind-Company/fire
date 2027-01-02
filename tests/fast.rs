@@ -6,19 +6,19 @@ mod common;
 use common::*;
 
 fn passes(file: &str, tests: &str) {
-    let o = fire(&["test", file], "");
+    let o = kpp(&["test", file], "");
     let text = String::from_utf8_lossy(&o.stdout) + String::from_utf8_lossy(&o.stderr);
     assert!(o.status.success() && text.contains(&format!("{tests} passed, 0 failed")), "{text}");
 }
 
 #[test]
 fn lists() {
-    passes("tests/lists.fire", "4");
+    passes("tests/lists.kpp", "4");
 }
 
 #[test]
 fn loops() {
-    passes("tests/loops.fire", "24");
+    passes("tests/loops.kpp", "24");
     // The steps of a list share one loop, but the first error is the one that comes first when each
     // step is done for the whole list.
     let steps = "xs.map(x => 10 / x).filter(x => 9223372036854775807 + x > 0)";
@@ -36,7 +36,7 @@ fn loops() {
 
 #[test]
 fn lists_of_structs() {
-    passes("tests/rows.fire", "8");
+    passes("tests/rows.kpp", "8");
     let p = "struct P { x: int, y: float }\n";
     let both = |body: &str, error: &str| {
         let (ok, _, err) = on("run", &format!("{p}fn main() {{\nlet mut ps = [P {{ x: 1, y: 0.5 }}]\nlet mut n = 0\n{body}\n}}"));
@@ -55,7 +55,7 @@ fn lists_of_structs() {
 
 #[test]
 fn ranges() {
-    passes("tests/ranges.fire", "4");
+    passes("tests/ranges.kpp", "4");
     // No list is made, but the error is the one that a list would lead to: each step is done for
     // everything before the next one.
     for (steps, error) in [
@@ -73,7 +73,7 @@ fn ranges() {
 
 #[test]
 fn maps() {
-    passes("tests/maps.fire", "6");
+    passes("tests/maps.kpp", "6");
     let stops = |body: &str, error: &str| {
         let (ok, _, err) = on("run", &format!("fn main() {{\nlet mut m = [1: 2]\nlet mut b = [1: true]\nlet mut n = 7\n{body}\nprint(m)\nprint(b)\nprint(n)\n}}"));
         assert!(!ok && err.contains(error), "{body}: {err}");
@@ -182,9 +182,9 @@ fn choices_that_could_fail() {
 
 #[test]
 fn small_structs() {
-    passes("tests/flat.fire", "5");
+    passes("tests/flat.kpp", "5");
     // An error inside one of these functions says where it was.
-    let o = fire(&["run", "tests/flat.fire"], "");
+    let o = kpp(&["run", "tests/flat.kpp"], "");
     let err = String::from_utf8_lossy(&o.stderr);
     assert_eq!(String::from_utf8_lossy(&o.stdout).trim_end(), "P { x: 2.0, v: 1.0 }");
     assert!(err.starts_with("error: division by zero") && err.contains("in `fails`, called at"), "{err}");

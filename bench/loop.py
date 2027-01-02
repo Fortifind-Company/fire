@@ -1,4 +1,4 @@
-# The same work as loop.fire, written the way Python programmers would.
+# The same work as loop.kpp, written the way Python programmers would.
 import time
 
 

@@ -1,0 +1,223 @@
+// The docs: one page about installing K++ and its commands, from docs.md, and a page for every topic of GUIDE.md.
+
+import "ui"
+import "markdown.kpp"
+import "shared.kpp"
+import "style.kpp"
+
+// `path` is the folder of the page below docs/. `parts` are the titles in GUIDE.md that it shows.
+struct Topic { path: str, name: str, about: str, parts: [str] }
+struct Shelf { name: str, topics: [Topic] }
+
+private fn topic(path: str, name: str, about: str, part: str) -> Topic {
+    Topic { path: path, name: name, about: about, parts: [part] }
+}
+
+fn shelves() -> [Shelf] {
+    [
+        Shelf { name: "The language", topics: [
+            Topic {
+                path: "language", name: "On one page"
+                about: "One whole program, the rules, and how a program reads files and asks questions. This is enough for most programs."
+                parts: ["A whole program", "Rules", "Files, time and input"]
+            },
+            topic("types", "Types", "Structs, enums and types that fit everything.", "Types of your own"),
+            topic("errors", "Errors", "Values that may be missing, and work that can fail.", "Errors and missing values"),
+            topic("methods", "Methods", "Everything that text, lists, maps and numbers can do.", "Methods, all of them"),
+            topic("lists", "Lists and maps", "Many values in order, or found by a key.", "Lists and maps"),
+            topic("services", "Services", "How a function says what it touches, and how tests hand it something else.", "Services: files, time, the terminal and tests without them"),
+            topic("json", "JSON", "From your types to JSON and back, with errors that explain.", "JSON"),
+            topic("bits", "Bits and bytes", "Checksums, files of numbers, and tables with a million of them.", "Bits, bytes and many numbers"),
+            topic("cores", "All cores", "Share work between all cores of the processor.", "Cores: use all of the processor"),
+            topic("tests", "Tests and files", "Tests with made-up values, programs in several files, and apps for others.", "Tests, files and apps")
+        ] },
+        Shelf { name: "Libraries", topics: [
+            topic("libraries", "What is there", "All of them come with K++, so there is nothing to install.", "Libraries: what comes with K++"),
+            topic("dates", "dates", "Days, times and the calendar.", "Dates and times"),
+            topic("patterns", "patterns", "Find, take out and replace parts of a text by their form.", "Patterns: find parts of a text"),
+            topic("csv", "csv", "Tables from spreadsheets, and for them.", "Csv: tables as text"),
+            topic("math", "math", "Statistics, primes, equations and areas.", "Math"),
+            topic("collections", "collections", "Sets, queues, groups and shortest ways.", "Collections: sets, queues, networks"),
+            topic("text", "text", "Padding, wrapping, numbers with two places, and similar words.", "Text helpers"),
+            topic("terminal", "terminal", "Options, colors, tables and questions for programs in a terminal.", "Terminal: programs for the command line"),
+            topic("database", "database", "Keep data in a file and find it again with SQL.", "Database: keep data and find it again"),
+            topic("security", "crypto", "Passwords, encryption, signatures and fingerprints.", "Security"),
+            topic("learning", "learn", "Train models on your own processor.", "Learning: models that train on this computer")
+        ] },
+        Shelf { name: "Apps and websites", topics: [
+            topic("pages", "Pages", "Websites and apps that look good, without HTML, CSS or JavaScript.", "Pages and apps that look good"),
+            topic("desktop", "Desktop apps", "Windows with menus, shortcuts, dialogs and an icon.", "Desktop apps with their own window"),
+            topic("web", "Servers", "Answer requests, serve files and call other websites.", "Web: servers and APIs"),
+            topic("ai", "AI models", "Ask Claude, other models, or one on your own computer.", "AI models in your program")
+        ] },
+        Shelf { name: "Other languages", topics: [
+            topic("native", "C, C++ and Rust", "Call every library that offers its functions in the way of C.", "Native: libraries in C, C++, Rust and other languages"),
+            topic("python", "Python", "Use the packages of the Python on this computer.", "Python: use its libraries")
+        ] }
+    ]
+}
+
+private fn all_topics() -> [Topic] { shelves().fold([], (all, shelf) => all + shelf.topics) }
+
+fn dark_look() -> Theme { Theme { ..look(), ground: coal(), raised: "#2a221e", ink: "#f3ece6", soft: "#bdb0a7", accent: "#ff8d3a" } }
+
+// ---- parts of a page ----
+
+// The titles on the page that is open, as links. Those of commands stand below `Commands`.
+private fn sections(blocks: [Block]) -> [Ui] {
+    let mut out: [Ui] = []
+    for block in blocks {
+        match block {
+            .Title(size, words) => {
+                if size > 1 { out.push(tag("li", [link(words, "#${slug(words)}")]).class("size${size}")) }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+// All pages of the docs. `up` leads from the open page to docs/.
+private fn contents(open: str, up: str, blocks: [Block]) -> Ui {
+    let inside = sections(blocks)
+    let entry = (path: str, name: str) => {
+        let to = link(name, if path == "" { if up == "" { "./" } else { up } } else { "${up}${path}/" })
+        if path != open {
+            tag("li", [to])
+        } else if inside.len() < 2 {
+            tag("li", [to.attr("aria-current", "page")])
+        } else {
+            tag("li", [to.attr("aria-current", "page"), tag("ul", inside).class("inside")])
+        }
+    }
+    let mut parts = [tag("ul", [entry("", "Start and commands")])]
+    for shelf in shelves() {
+        parts += [tag("h2", [Ui.Text(shelf.name)]), tag("ul", shelf.topics.map(t => entry(t.path, t.name)))]
+    }
+    tag("nav", parts).attr("aria-label", "Docs").class("contents")
+}
+
+private fn beside(words: str, name: str, url: str) -> Ui {
+    tag("a", [tag("span", [Ui.Text(words)]).class("quiet"), Ui.Text(name)]).attr("href", url)
+}
+
+// To the pages before and after this one.
+private fn neighbors(open: str, up: str) -> Ui {
+    let all = [Topic { path: "", name: "Start and commands", about: "", parts: [] }] + all_topics()
+    let mut out: [Ui] = []
+    for i, t in all {
+        if t.path == open {
+            if i > 0 { out.push(beside("Before", all[i - 1].name, if i == 1 { up } else { "${up}${all[i - 1].path}/" })) }
+            if i + 1 < all.len() { out.push(beside("Next", all[i + 1].name, "${up}${all[i + 1].path}/").class("next")) }
+        }
+    }
+    tag("nav", out).attr("aria-label", "Pages next to this one").class("beside")
+}
+
+private fn crumbs(root: str, up: str, name: str) -> Ui {
+    let mut steps = [tag("li", [link("Home", root)])]
+    if name == "" {
+        steps.push(tag("li", [Ui.Text("Docs")]))
+    } else {
+        steps += [tag("li", [link("Docs", up)]), tag("li", [Ui.Text(name)])]
+    }
+    tag("nav", [tag("ol", steps)]).attr("aria-label", "Where you are").class("crumbs")
+}
+
+private fn docs_page(logo: str, open: str, name: str, title: str, about: str, blocks: [Block], last: Ui) -> Page {
+    let up = if open == "" { "" } else { "../" }
+    let root = "../${up}"
+    // The names of topics, for the places in the guide that send people to one.
+    let mut pages: [str: str] = [:]
+    for t in all_topics() { pages[t.path] = "${up}${t.path}/" }
+    let list = contents(open, up, blocks)
+    let article = tag("article", [crumbs(root, up, name), tag("h1", [Ui.Text(title)]), lead(about)]
+        + blocks.map(b => show_block(b, pages)) + [last, neighbors(open, up)])
+    let phone = tag("details", [tag("summary", [Ui.Text("All pages")]), list]).class("menu")
+    let body = tag("div", [tag("aside", [list]), phone, article]).class("docs")
+    let page = page(if name == "" { "K++ docs" } else { "${title} | K++ docs" }, look(), [body])
+    Page { ..page, top: [top(logo, root, [look_button("Dark")])] }
+        .with_dark(dark_look()).with_footer(footer(root)).with_icon(logo).with_about(about)
+        .with_css(styles()).with_css(docs_styles())
+}
+
+// ---- all pages ----
+
+private fn start_page(logo: str, text: str) -> Page {
+    let all = read_markdown(text)
+    let title = match all[0] {
+        .Title(_, words) => words
+        _ => panic("docs.md starts with a title")
+    }
+    let about = match all[1] {
+        .Words(words) => words
+        _ => panic("docs.md has a sentence below its title")
+    }
+    let source = line([file_link("Change this page on GitHub", "website/docs.md")]).class("quiet")
+    docs_page(logo, "", "", title, about, all.slice(2, all.len()), source)
+}
+
+private fn topic_page(logo: str, guide: [Block], t: Topic) -> Page {
+    let mut blocks: [Block] = []
+    for part in t.parts {
+        let own = chapter(guide, part)
+        if own.len() < 2 { panic("GUIDE.md has nothing below `## ${part}`") }
+        // With only one part, its title is the title of the page.
+        blocks += if t.parts.len() == 1 { own.slice(1, own.len()) } else { own }
+    }
+    let title = if t.parts.len() == 1 { t.parts[0] } else { "The language on one page" }
+    let word = if t.path == "language" { "" } else { " ${t.path}" }
+    let source = line([
+        Ui.Text("In the terminal: "), tag("code", [Ui.Text("kpp guide${word}")]), Ui.Text(". "), file_link("Change this page on GitHub", "GUIDE.md")
+    ]).class("quiet")
+    docs_page(logo, t.path, t.name, title, t.about, blocks, source)
+}
+
+// Every page of the docs with its folder, such as "docs/dates/".
+fn docs_pages() -> [str: Page] needs { Fs } {
+    let logo = read("assets/logo.svg")
+    let guide = read_markdown(read("GUIDE.md"))
+    let mut out = ["docs/": start_page(logo, read("website/docs.md"))]
+    for t in all_topics() { out["docs/${t.path}/"] = topic_page(logo, guide, t) }
+    out
+}
+
+// The answer to an address of the docs, or `none` if it isn't one.
+fn docs_reply(path: str) -> Response? needs { Fs } {
+    if !path.starts_with("/docs") { return none }
+    match docs_pages().get(path.slice(1, path.len())) {
+        some(page) => some(page_reply(200, page))
+        none => {
+            // As web hosts do it: `/docs` leads to `/docs/`.
+            let folder = "${path}/"
+            if folder != "/docs/" && !all_topics().any(t => folder == "/docs/${t.path}/") { return none }
+            some(Response { status: 301, headers: ["location": folder], body: "" })
+        }
+    }
+}
+
+// ---- tests ----
+
+test "every part of the guide is on one page" {
+    provide { MemFs } { assert docs_reply("/other") == none }
+    let paths = all_topics().map(t => t.path)
+    assert paths.len() == 27
+    assert paths.all(p => slug(p) == p && paths.filter(other => other == p).len() == 1)
+}
+
+test "the list of pages knows which one is open" {
+    let blocks: [Block] = [.Title(2, "Rules"), .Words("x"), .Title(2, "Files, time")]
+    let html = to_html(contents("types", "../", blocks))
+    assert html.contains("<a aria-current='page' href='../types/'>Types</a><ul class='inside'><li class='size2'><a href='#rules'>Rules</a></li>")
+    assert html.contains("<a href='../'>Start and commands</a>")
+    assert html.split("aria-current").len() == 2
+    assert to_html(contents("", "", [])).contains("<a aria-current='page' href='./'>Start and commands</a>")
+}
+
+test "pages lead to their neighbors" {
+    let first = to_html(neighbors("", ""))
+    assert first.contains("href='language/'") && !first.contains("Before")
+    let last = to_html(neighbors("python", "../"))
+    assert last.contains("href='../native/'") && !last.contains("Next")
+    assert to_html(neighbors("language", "../")).contains("href='../'")
+}

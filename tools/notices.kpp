@@ -1,0 +1,248 @@
+// Collects the license notices of everything that is built into K++, for Windows and Linux,
+// and writes them into THIRD-PARTY-NOTICES.txt.
+//
+//   kpp run tools/notices.kpp
+//
+// Run it in the folder of K++ whenever Cargo.lock or the version of Rust changes.
+// It needs `cargo` and `rustc`, with the documentation that rustup installs, and Rust's library for
+// both systems: rustup target add x86_64-pc-windows-msvc x86_64-unknown-linux-gnu
+
+import "collections"
+import "patterns"
+
+struct Target { kind: [str] }
+struct Package { id: str, name: str, version: str, license: str?, manifest_path: str, targets: [Target] }
+struct Use { kind: str? }
+struct Dependency { pkg: str, dep_kinds: [Use] }
+struct Node { id: str, deps: [Dependency] }
+struct Graph { root: str, nodes: [Node] }
+struct Metadata { packages: [Package], resolve: Graph }
+
+/// One package and the texts that have to come along with it.
+struct Notice { package: str, license: str, texts: [str] }
+
+fn output(program: str, args: [str]) -> str needs { Process } {
+    match Process.run(program, args) {
+        .Ok(o) => if o.code == 0 { o.out } else { panic("${program} failed: ${o.err}") }
+        .Err(why) => panic("${program} doesn't start: ${why}")
+    }
+}
+
+// ---- the packages that Cargo knows ----
+
+/// Those that end up in the program: not the ones for tests, build scripts or macros.
+fn built_in(data: Metadata) -> [Package] {
+    let mut packages: [str: Package] = [:]
+    for p in data.packages { packages[p.id] = p }
+    let mut needs_of: [str: [Dependency]] = [:]
+    for n in data.resolve.nodes { needs_of[n.id] = n.deps }
+
+    let mut found: [str: Package] = [:]
+    let mut waiting = [data.resolve.root]
+    while waiting.len() > 0 {
+        let id = waiting.pop() ?? ""
+        for d in needs_of.get(id) ?? [] {
+            let p = packages[d.pkg]
+            let normal = d.dep_kinds.any(k => k.kind == none)
+            let macro = p.targets.any(t => t.kind.any(k => k == "proc-macro"))
+            if normal && !macro && found.get(p.id) == none {
+                found[p.id] = p
+                waiting.push(p.id)
+            }
+        }
+    }
+    found.values()
+}
+
+/// The files with notices. Where MIT is one of several choices, K++ takes MIT.
+fn chosen(files: [str], license: str) -> [str] {
+    let about = pattern("(?i)licen[sc]e|copying|copyright|notice")
+    let all = files.filter(f => about.is_in(f)).sort()
+    let choice = !license.contains(" AND ") && all.any(f => f.lower().contains("mit"))
+    let others = ["apache", "zlib", "0bsd", "unlicense"]
+    all.filter(f => !choice || !others.any(o => f.lower().contains(o)))
+}
+
+/// A few packages have no such file. The same project has one in this package.
+fn stand_in(name: str) -> str? {
+    if name.starts_with("cranelift-") || name.starts_with("wasmtime-") { return some("cranelift-codegen") }
+    if name == "mimalloc" { return some("libmimalloc-sys") }
+    if name == "webview2-com" { return some("webview2-com-sys") }
+    none
+}
+
+fn texts_of(p: Package) -> [str] needs { Fs } {
+    let folder = p.manifest_path.replace("\\", "/").replace("/Cargo.toml", "")
+    let mut files = chosen(Fs.list(folder) ?? [], p.license ?? "")
+    if p.name == "libmimalloc-sys" { files.push("mimalloc/LICENSE") }
+    // It has a part by Microsoft, and both licenses are kept here.
+    if p.name == "webview2-com-sys" { return [Fs.read_text("tools/licenses/webview2.txt") ?? panic("tools/licenses/webview2.txt is missing")] }
+    files.map(f => Fs.read_text("${folder}/${f}") ?? panic("can't read ${f} of ${p.name}"))
+}
+
+fn from_cargo(packages: [Package]) -> [Notice] needs { Fs } {
+    let mut notices: [Notice] = []
+    for p in packages {
+        let mut texts = texts_of(p)
+        let mut license = p.license ?? "no license named"
+        if texts.len() == 0 {
+            let other = stand_in(p.name) ?? panic("${p.name} has no file with its license. Look for it, and add it to `stand_in`.")
+            for q in packages { if q.name == other { texts += texts_of(q) } }
+            license += ", without a text of its own: see ${other}"
+        }
+        notices.push(Notice { package: "${p.name} ${p.version}", license: license, texts: texts })
+    }
+    notices
+}
+
+// ---- the library of Rust ----
+
+fn plain(html: str) -> str {
+    pattern("<[^>]*>").replace_in(html, "").replace("&#34;", "\"").replace("&#39;", "'")
+        .replace("&#60;", "<").replace("&#62;", ">").replace("&amp;", "&")
+}
+
+/// Rust's own list has every package for every system. `linked` are the names of those that are used here.
+/// Of several versions, the newest is the one in the library; it comes last in the list.
+fn from_rust(html: str, linked: [str]) -> [Notice] {
+    let title = pattern("^(.+)-(\\d+\\.\\d+\\.\\d+.*)$")
+    let license = pattern("<b>License:</b> ([^<]+)<")
+    let file = pattern("<summary><code>([^<]+)</code></summary>\\s*<pre>([^<]*)</pre>")
+    let mut notices: [str: Notice] = [:]
+    for part in html.split("<h3>📦 ").skip(1) {
+        let m = title.first_in(part.split("</h3>")[0]) ?? panic("a package without a version")
+        if linked.contains(m.groups[1]) {
+            let terms = license.first_in(part).map(l => l.groups[1]) ?? "no license named"
+            let files = file.all_in(part)
+            let names = chosen(files.map(f => f.groups[1]), terms)
+            let texts = files.filter(f => names.contains(f.groups[1])).map(f => plain(f.groups[2]))
+            notices[m.groups[1]] = Notice { package: "${m.groups[1]} ${m.groups[2]}", license: "${terms}, part of Rust's library", texts: texts }
+        }
+    }
+    notices.values()
+}
+
+fn rust_itself(version: str, html: str, mit: str, unicode: str) -> Notice {
+    let owners = pattern("<b>Copyright:</b> ([^<]+)<").all_in(html.split("<h3>📦 ")[0]).map(m => "Copyright ${m.groups[1]}").unique()
+    // The first lines of the general text are a title and a place for a name.
+    let terms = mit.slice(mit.find("Permission is hereby") ?? 0, mit.len())
+    Notice {
+        package: "Rust's library ${version}",
+        license: "MIT OR Apache-2.0, and Unicode-3.0 for its tables of characters",
+        texts: ["${owners.join("\n")}\n\n${terms}", unicode]
+    }
+}
+
+// ---- the file ----
+
+fn tidy(text: str) -> str {
+    pattern("(?m)[ \\t]+$").replace_in(text.replace("\r\n", "\n"), "").trim()
+}
+
+/// Every text once, below the names of the packages that it is for.
+fn written(notices: [Notice]) -> str {
+    let same = pattern("\\s+")
+    let mut names: [str: [str]] = [:]
+    let mut order: [str] = []
+    let mut texts: [str] = []
+    for n in notices {
+        for t in n.texts {
+            let key = same.replace_in(t.trim(), " ")
+            if names.get(key) == none {
+                names[key] = []
+                order.push(key)
+                texts.push(tidy(t))
+            }
+            if !names[key].contains(n.package) { names[key].push(n.package) }
+        }
+    }
+    let line = "=".repeat(78)
+    let mut out = "Notices for the software inside K++\n\nK++ itself has the MIT license, which is in the file LICENSE.\n\nK++, and every program that `kpp build` makes, also contains the packages\nbelow. Some are only in the one for Windows or the one for Linux. Their licenses ask that these notices come along with them. Where a\npackage offers a choice that includes MIT, it is used under MIT.\n\n"
+    for n in notices { out += "- ${n.package} (${n.license})\n" }
+    out += "- SQLite, inside libsqlite3-sys (public domain)\n"
+    for i, key in order { out += "\n${line}\n${names[key].join(", ")}\n${line}\n\n${texts[i]}\n" }
+    out
+}
+
+fn systems() -> [str] { ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"] }
+
+fn main() needs { Fs, Process } {
+    let mut found: [str: Package] = [:]
+    for system in systems() {
+        let read: Result<Metadata, str> = from_json(output("cargo", ["metadata", "--locked", "--format-version", "1", "--filter-platform", system]))
+        // The first answer has what any system could need, and this one what is really used on this one.
+        let used = output("cargo", ["tree", "--locked", "--edges", "normal,no-proc-macro", "--prefix", "none", "--target", system])
+            .lines().map(l => l.split(" (")[0].replace(" v", " "))
+        match read {
+            .Ok(data) => for p in built_in(data) {
+                let name = "${p.name} ${p.version}"
+                if used.contains(name) { found[name] = p }
+            }
+            .Err(why) => panic("cargo's answer: ${why}")
+        }
+    }
+    let packages = found.keys().map(k => found[k])
+
+    let rust = output("rustc", ["--print", "sysroot"]).trim().replace("\\", "/")
+    let docs = "${rust}/share/doc/rust"
+    let html = Fs.read_text("${docs}/COPYRIGHT-library.html") ?? panic("Rust's documentation is missing: rustup component add rust-docs")
+    let version = output("rustc", ["--version"]).split(" ")[1]
+    // Its parts for tests and macros aren't in the program.
+    let mut files: [str] = []
+    for system in systems() {
+        files += Fs.list("${rust}/lib/rustlib/${system}/lib") ?? panic("Rust's library is missing: rustup target add ${system}")
+    }
+    let linked = files
+        .filter(f => f.ends_with(".rlib")).map(f => f.replace("lib", "").split("-")[0].replace("_", "-"))
+        .filter(f => !["getopts", "rustc-literal-escaper"].contains(f))
+    let mit = Fs.read_text("${docs}/licenses/MIT.txt") ?? panic("MIT.txt is missing")
+    let unicode = Fs.read_text("${docs}/licenses/Unicode-3.0.txt") ?? panic("Unicode-3.0.txt is missing")
+
+    let notices = from_cargo(packages) + [rust_itself(version, html, mit, unicode)] + from_rust(html, linked)
+    let text = written(notices)
+    if Fs.write_text("THIRD-PARTY-NOTICES.txt", text) {
+        print("wrote THIRD-PARTY-NOTICES.txt: ${notices.len()} packages, ${text.len() / 1024} KB")
+    } else {
+        print("can't write THIRD-PARTY-NOTICES.txt")
+    }
+}
+
+// ---- tests ----
+
+test "takes MIT where there is a choice" {
+    let files = ["Cargo.toml", "LICENSE-APACHE", "LICENSE-MIT", "src"]
+    assert chosen(files, "MIT OR Apache-2.0") == ["LICENSE-MIT"]
+    assert chosen(files, "MIT AND Apache-2.0") == ["LICENSE-APACHE", "LICENSE-MIT"]
+    assert chosen(["LICENSE", "README.md"], "BSD-3-Clause") == ["LICENSE"]
+}
+
+test "leaves out what is only for tests, build scripts and macros" {
+    let package = (name: str, kind: str) => Package { id: name, name: name, version: "1.0.0", license: none, manifest_path: "", targets: [Target { kind: [kind] }] }
+    let use = (name: str, kind: str?) => Dependency { pkg: name, dep_kinds: [Use { kind: kind }] }
+    let data = Metadata {
+        packages: [package("app", "bin"), package("a", "lib"), package("b", "lib"), package("m", "proc-macro"), package("t", "lib")],
+        resolve: Graph { root: "app", nodes: [
+            Node { id: "app", deps: [use("a", none), use("m", none), use("t", some("dev"))] },
+            Node { id: "a", deps: [use("b", none), use("t", some("build"))] }
+        ] }
+    }
+    assert built_in(data).map(p => p.name).sort() == ["a", "b"]
+}
+
+test "reads Rust's list" {
+    let html = "<h3>📦 cfg-if-1.0.4</h3> <b>License:</b> MIT OR Apache-2.0</p> <summary><code>LICENSE-MIT</code></summary>\n<pre>\nfor &#34;you&#34;\n</pre> <summary><code>LICENSE-APACHE</code></summary> <pre>long</pre> <h3>📦 clap-4.6.0</h3>"
+    let newer = html.replace("1.0.4", "1.0.5")
+    let found = from_rust(html, ["cfg-if"])
+    assert found.map(n => n.package) == ["cfg-if 1.0.4"]
+    assert from_rust(html + newer, ["cfg-if"]).map(n => n.package) == ["cfg-if 1.0.5"]
+    assert found[0].texts.map(t => t.trim()) == ["for \"you\""]
+}
+
+test "writes the same text once" {
+    let text = written([
+        Notice { package: "a 1.0.0", license: "MIT", texts: ["Be  kind.\r\n"] },
+        Notice { package: "b 2.0.0", license: "MIT", texts: ["Be kind."] }
+    ])
+    assert text.split("kind.").len() == 2
+    assert text.contains("\na 1.0.0, b 2.0.0\n")
+}

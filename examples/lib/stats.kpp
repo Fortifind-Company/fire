@@ -1,0 +1,9 @@
+// Shared helpers. Other files use them with `import "lib/stats.kpp"`.
+
+fn count<T>(items: [T]) -> [T: int] {
+    let mut out: [T: int] = [:]
+    for x in items { out[x] = (out.get(x) ?? 0) + 1 }
+    out
+}
+
+fn sum(xs: [int]) -> int { xs.fold(0, (a, b) => a + b) }

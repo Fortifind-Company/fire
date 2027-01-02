@@ -1,4 +1,4 @@
-// A library in C for fractal.fire. In a window where the compiler works, one of these makes it:
+// A library in C for fractal.kpp. In a window where the compiler works, one of these makes it:
 //   cl /O2 /LD fractal.c
 //   gcc -O2 -shared -o fractal.dll fractal.c
 //   clang -O2 -shared -o fractal.dll fractal.c

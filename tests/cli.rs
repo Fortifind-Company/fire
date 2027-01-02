@@ -163,43 +163,43 @@ test \"files\" { provide { MemFs } {
 fn examples_pass() {
     for f in std::fs::read_dir("examples").unwrap() {
         let f = f.unwrap().path();
-        if f.extension().is_none_or(|e| e != "fire") {
+        if f.extension().is_none_or(|e| e != "kpp") {
             continue;
         }
         // These run until they are stopped, or need the internet or something else, so only their tests run here.
-        let alone = ["site.fire", "shop.fire", "cafe.fire", "tasks.fire", "weather.fire", "guard.fire", "tidy.fire", "computer.fire", "linux.fire", "notes.fire", "piano.fire", "python.fire"].iter().any(|n| f.ends_with(n));
+        let alone = ["site.kpp", "shop.kpp", "cafe.kpp", "tasks.kpp", "weather.kpp", "guard.kpp", "tidy.kpp", "computer.kpp", "linux.kpp", "notes.kpp", "piano.kpp", "python.kpp"].iter().any(|n| f.ends_with(n));
         for cmd in if alone { &["test"][..] } else { &["test", "run"] } {
             let mut args = vec![*cmd, f.to_str().unwrap()];
-            if *cmd == "run" && f.ends_with("names.fire") {
+            if *cmd == "run" && f.ends_with("names.kpp") {
                 // Fewer steps than it takes to learn well.
                 args.push("20");
             }
-            let o = fire(&args, "50\n");
+            let o = kpp(&args, "50\n");
             assert!(o.status.success(), "{cmd} {f:?}\n{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
         }
     }
 }
 
-/// `fire new` writes programs that work, and never over something else.
+/// `kpp new` writes programs that work, and never over something else.
 #[test]
 fn templates() {
-    let dir = std::env::temp_dir().join(format!("fire-test-{}-new", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("kpp-test-{}-new", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let list = String::from_utf8(fire(&["new"], "").stdout).unwrap();
+    let list = String::from_utf8(kpp(&["new"], "").stdout).unwrap();
     for kind in ["landing", "dashboard", "settings", "editor"] {
         assert!(list.contains(kind));
-        let file = dir.join(format!("my {kind}.fire"));
+        let file = dir.join(format!("my {kind}.kpp"));
         let name = file.to_str().unwrap();
-        assert!(fire(&["new", kind, name], "").status.success());
-        let o = fire(&["test", name], "");
+        assert!(kpp(&["new", kind, name], "").status.success());
+        let o = kpp(&["test", name], "");
         assert!(o.status.success(), "{kind}: {}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(!text.contains("examples/"), "{kind}");
-        let o = fire(&["new", kind, name], "");
+        let o = kpp(&["new", kind, name], "");
         assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("is there already"));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
     }
-    assert!(!fire(&["new", "nothing"], "").status.success());
+    assert!(!kpp(&["new", "nothing"], "").status.success());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -370,7 +370,7 @@ fn more_methods() {
 #[test]
 fn program_arguments() {
     let run = |args: &[&str]| {
-        let o = fire(&[&["run", "examples/pages.fire"], args].concat(), "");
+        let o = kpp(&[&["run", "examples/pages.kpp"], args].concat(), "");
         String::from_utf8(o.stdout).unwrap()
     };
     assert_eq!(run(&["101", "25"]), "101 rows need 5 pages\n");
@@ -382,21 +382,21 @@ fn program_arguments() {
 
 #[test]
 fn private_names() {
-    let dir = std::env::temp_dir().join(format!("fire-private-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("kpp-private-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
-    write("lib.fire", "private fn help() -> int { 1 }\nprivate struct P { x: int }\nprivate fn main2() {}\nfn one() -> int { P { x: help() }.x }");
+    write("lib.kpp", "private fn help() -> int { 1 }\nprivate struct P { x: int }\nprivate fn main2() {}\nfn one() -> int { P { x: help() }.x }");
     // Both files have their own `help` and `P`.
-    write("a.fire", "import \"lib.fire\"\nprivate fn help() -> int { 2 }\nstruct P { y: int }\nfn main() { print(one() + P { y: help() }.y * 10) }");
-    write("b.fire", "import \"lib.fire\"\nfn main() { print(help()) }");
-    write("c.fire", "import \"lib.fire\"\nfn f(p: P) {}");
+    write("a.kpp", "import \"lib.kpp\"\nprivate fn help() -> int { 2 }\nstruct P { y: int }\nfn main() { print(one() + P { y: help() }.y * 10) }");
+    write("b.kpp", "import \"lib.kpp\"\nfn main() { print(help()) }");
+    write("c.kpp", "import \"lib.kpp\"\nfn f(p: P) {}");
     let go = |cmd: &str, f: &str| {
-        let o = fire(&[cmd, dir.join(f).to_str().unwrap()], "");
+        let o = kpp(&[cmd, dir.join(f).to_str().unwrap()], "");
         (String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap())
     };
-    assert_eq!(go("run", "a.fire"), ("21\n".into(), "".into()));
-    assert!(go("check", "b.fire").1.contains("`help` is private to another file"));
-    assert!(go("check", "c.fire").1.contains("`P` is private to another file"));
+    assert_eq!(go("run", "a.kpp"), ("21\n".into(), "".into()));
+    assert!(go("check", "b.kpp").1.contains("`help` is private to another file"));
+    assert!(go("check", "c.kpp").1.contains("`P` is private to another file"));
     std::fs::remove_dir_all(&dir).unwrap();
     rejects("private fn a() {}\nfn a() {}", "already defined");
     rejects("private test \"t\" {}", "can be private");
@@ -404,31 +404,31 @@ fn private_names() {
 
 #[test]
 fn imports() {
-    let dir = std::env::temp_dir().join(format!("fire-imports-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("kpp-imports-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
     // a and b import each other, and b's paths start from its own folder.
-    write("a.fire", "import \"sub/b.fire\"\nimport \"sub/c.fire\"\nfn a() -> int { 1 }\nfn main() { print(b() + c()) }\ntest \"mine\" { assert b() == 11 }");
-    write("sub/b.fire", "import \"../a.fire\"\nimport \"c.fire\"\nfn b() -> int { a() + c() }\nfn main() { print(\"wrong\") }\ntest \"theirs\" { assert false }");
-    write("sub/c.fire", "fn c() -> int { 10 }");
-    write("bad.fire", "import \"nope.fire\"");
-    write("uses_broken.fire", "import \"broken.fire\"\nfn main() {}");
-    write("broken.fire", "fn f() -> int { \"a\" }");
+    write("a.kpp", "import \"sub/b.kpp\"\nimport \"sub/c.kpp\"\nfn a() -> int { 1 }\nfn main() { print(b() + c()) }\ntest \"mine\" { assert b() == 11 }");
+    write("sub/b.kpp", "import \"../a.kpp\"\nimport \"c.kpp\"\nfn b() -> int { a() + c() }\nfn main() { print(\"wrong\") }\ntest \"theirs\" { assert false }");
+    write("sub/c.kpp", "fn c() -> int { 10 }");
+    write("bad.kpp", "import \"nope.kpp\"");
+    write("uses_broken.kpp", "import \"broken.kpp\"\nfn main() {}");
+    write("broken.kpp", "fn f() -> int { \"a\" }");
     let go = |cmd: &str, f: &str| {
-        let o = fire(&[cmd, dir.join(f).to_str().unwrap()], "");
+        let o = kpp(&[cmd, dir.join(f).to_str().unwrap()], "");
         (String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap())
     };
-    assert_eq!(go("run", "a.fire"), ("21\n".into(), "".into()));
-    assert!(go("test", "a.fire").0.ends_with("1 passed, 0 failed\n"));
-    assert!(go("check", "bad.fire").1.contains("can't import"));
-    assert!(go("check", "uses_broken.fire").1.contains("broken.fire:1:17"));
+    assert_eq!(go("run", "a.kpp"), ("21\n".into(), "".into()));
+    assert!(go("test", "a.kpp").0.ends_with("1 passed, 0 failed\n"));
+    assert!(go("check", "bad.kpp").1.contains("can't import"));
+    assert!(go("check", "uses_broken.kpp").1.contains("broken.kpp:1:17"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn repl_function_values() {
-    let input = "import \"examples/lib/stats.fire\"\ncount([1, 1])\nlet xs = []\nlet n = 2\nlet f = (x: int) => x * n\nf(4)\nfn g() -> int { 1 }\nfn g() -> int { 2 }\ng()\nx => x\n";
-    let o = fire(&[], input);
+    let input = "import \"examples/lib/stats.kpp\"\ncount([1, 1])\nlet xs = []\nlet n = 2\nlet f = (x: int) => x * n\nf(4)\nfn g() -> int { 1 }\nfn g() -> int { 2 }\ng()\nx => x\n";
+    let o = kpp(&[], input);
     let out = String::from_utf8(o.stdout).unwrap();
     let err = String::from_utf8(o.stderr).unwrap();
     assert_eq!(out, "[1: 2]: [int: int]\n8: int\n1: int\n<function>: fn(_) -> _\n", "{err}");
@@ -438,7 +438,7 @@ fn repl_function_values() {
 #[test]
 fn repl() {
     let input = "let mut x = 2\nx += 3\nx\nfn f(n: int) -> int {\nn * x2\n}\nfn f(n: int) -> int {\nn * 2\n}\nf(x)\nlet y = 1 / 0\nx = 7; 1 / 0\nx\n\"hi\"\n[]\n:quit\n";
-    let o = fire(&[], input);
+    let o = kpp(&[], input);
     let out = String::from_utf8(o.stdout).unwrap();
     let err = String::from_utf8(o.stderr).unwrap();
     assert_eq!(out, "5: int\n10: int\n5: int\n\"hi\": str\n[]: [_]\n", "{err}");
@@ -712,30 +712,30 @@ fn math() {
 fn website() {
     let read = |name: &str| std::fs::read_to_string(format!("website/{name}")).unwrap().replace("\r\n", "\n");
     let run = |args: &[&str]| {
-        let o = fire(args, "Ada\n");
+        let o = kpp(args, "Ada\n");
         let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
         (o.status.success(), text.replace("\r\n", "\n"))
     };
     for name in ["main", "blaze", "colors", "docs", "markdown", "samples/needs"] {
-        let (ok, text) = run(&["test", &format!("website/{name}.fire")]);
+        let (ok, text) = run(&["test", &format!("website/{name}.kpp")]);
         assert!(ok && !text.contains("0 passed"), "{name}: {text}");
     }
     for name in ["web", "windows", "hello", "database", "learn"] {
         if name == "windows" && !cfg!(windows) {
             continue;
         }
-        let (ok, text) = run(&["check", &format!("website/samples/{name}.fire")]);
+        let (ok, text) = run(&["check", &format!("website/samples/{name}.kpp")]);
         assert!(ok, "{name}: {text}");
     }
     for name in ["database", "learn"] {
-        assert_eq!(run(&["run", &format!("website/samples/{name}.fire")]), (true, read(&format!("samples/{name}.txt"))));
+        assert_eq!(run(&["run", &format!("website/samples/{name}.kpp")]), (true, read(&format!("samples/{name}.txt"))));
     }
     // The error, but for the folder in it.
-    let (ok, text) = run(&["check", "website/samples/forgot.fire"]);
+    let (ok, text) = run(&["check", "website/samples/forgot.kpp"]);
     assert!(!ok);
     assert_eq!(text.replace("website/samples/", ""), read("samples/forgot.txt"));
 
-    // The times are the ones in the README: Fire, Python, Node.
+    // The times are the ones in the README: K++, Python, Node.
     let readme = std::fs::read_to_string("README.md").unwrap();
     let times: Vec<Vec<u32>> = (readme.lines().filter(|l| l.starts_with("| ") && l.matches('|').count() == 5))
         .map(|l| l.split('|').filter_map(|c| c.trim().parse().ok()).collect::<Vec<u32>>())
@@ -743,18 +743,20 @@ fn website() {
         .collect();
     assert_eq!(times.len(), 6);
     for t in times {
-        let want = format!("fire: {}, node: {}, python: {} }}", t[0], t[2], t[1]);
-        assert!(read("main.fire").contains(&want), "{want}");
+        let want = format!("kpp: {}, node: {}, python: {} }}", t[0], t[2], t[1]);
+        assert!(read("main.kpp").contains(&want), "{want}");
     }
 
     let folder = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("website");
-    let (ok, text) = run(&["run", "website/main.fire", "build", folder.to_str().unwrap()]);
+    let (ok, text) = run(&["run", "website/main.kpp", "build", folder.to_str().unwrap()]);
     assert!(ok, "{text}");
     let page = std::fs::read_to_string(folder.join("index.html")).unwrap();
-    assert!(page.contains(&format!("Download Fire {}", env!("CARGO_PKG_VERSION"))));
+    assert!(page.contains(&format!("Download K++ {}", env!("CARGO_PKG_VERSION"))));
+    // The picture in the tab is the logo.
+    assert!(page.contains("rel='icon' href='data:image/svg+xml,%3Csvg") && page.contains("%23d43d0f"));
     assert!(folder.join("blaze.png").exists() && folder.join("coffee.png").exists());
     // Every library that it names is there, and none is missing.
-    let names: Vec<&str> = page.split("<dt>").skip(1).map(|p| p.split('<').next().unwrap()).filter(|n| !["Fire", "Node", "Python"].contains(n)).collect();
+    let names: Vec<&str> = page.split("<dt>").skip(1).map(|p| p.split('<').next().unwrap()).filter(|n| !["K++", "Node", "Python"].contains(n)).collect();
     assert_eq!(names.len(), 14, "{names:?}");
     for name in names {
         let (ok, _, err) = on("check", &format!("import \"{name}\"\nfn main() {{ }}"));
@@ -762,7 +764,7 @@ fn website() {
     }
 
     // Every topic of the guide has a page in the docs with the same name.
-    let guide = fire(&["guide", "nothing-like-this"], "").stdout;
+    let guide = kpp(&["guide", "nothing-like-this"], "").stdout;
     let topics = String::from_utf8(guide).unwrap().split("Topics: ").nth(1).unwrap().trim().to_string();
     assert!(topics.split(' ').count() > 20, "{topics}");
     for topic in topics.split(' ').chain(["", "language"]) {
@@ -781,7 +783,7 @@ fn docs() {
     let folder = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("docs");
     std::fs::create_dir_all(&folder).unwrap();
     let run = |args: &[&str], input: &str| {
-        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_fire"))
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_kpp"))
             .args(args)
             .current_dir(&folder)
             .stdin(std::process::Stdio::piped())
@@ -797,20 +799,20 @@ fn docs() {
     let blocks: Vec<(&str, &str)> = text.split("\n```").skip(1).step_by(2).map(|b| b.split_once('\n').unwrap_or((b, ""))).collect();
     let mut compared = 0;
     for (i, (kind, code)) in blocks.iter().enumerate() {
-        if kind.ends_with(".fire") {
+        if kind.ends_with(".kpp") {
             std::fs::write(folder.join(kind), code).unwrap();
         } else if *kind == "output" {
             let (before, command) = blocks[i - 1];
             assert_eq!(before, "terminal");
             let args: Vec<&str> = command.trim().split(' ').collect();
-            assert_eq!(args[0], "fire");
+            assert_eq!(args[0], "kpp");
             // Apps have no ending in their name on Linux.
             let code = if cfg!(windows) { code.to_string() } else { code.replace(".exe", "") };
             assert_eq!(run(&args[1..], "").trim_end(), code.trim_end(), "{command}");
             compared += 1;
         } else if *kind == "prompt" {
-            let typed: String = code.lines().filter_map(|l| l.strip_prefix("fire> ")).map(|l| format!("{l}\n")).collect();
-            let shown: Vec<&str> = code.lines().filter(|l| !l.starts_with("fire> ")).collect();
+            let typed: String = code.lines().filter_map(|l| l.strip_prefix("kpp> ")).map(|l| format!("{l}\n")).collect();
+            let shown: Vec<&str> = code.lines().filter(|l| !l.starts_with("kpp> ")).collect();
             assert_eq!(run(&[], &typed).lines().collect::<Vec<_>>(), shown);
             compared += 1;
         }
@@ -818,37 +820,37 @@ fn docs() {
     assert!(compared >= 6, "{compared}");
 
     // Every command has a part, and the services that it names for `--allow` are the real ones.
-    let help = String::from_utf8(fire(&["help"], "").stdout).unwrap();
-    for name in help.lines().filter_map(|l| l.strip_prefix("  fire ")).filter_map(|l| l.split(' ').find(|w| !w.is_empty())) {
-        assert!(name == "version" || name == "start" || text.contains(&format!("\n### fire {name}\n")), "{name}");
+    let help = String::from_utf8(kpp(&["help"], "").stdout).unwrap();
+    for name in help.lines().filter_map(|l| l.strip_prefix("  kpp ")).filter_map(|l| l.split(' ').find(|w| !w.is_empty())) {
+        assert!(name == "version" || name == "start" || text.contains(&format!("\n### kpp {name}\n")), "{name}");
     }
     let table = text.split("| Name | What it allows |").nth(1).unwrap().split("\n\n").next().unwrap();
     let names: Vec<&str> = table.lines().filter_map(|l| l.strip_prefix("| `")).map(|l| l.split('`').next().unwrap()).collect();
     assert_eq!(names.len(), 8);
-    assert!(fire(&["mcp", "--allow", &names.join(",")], "").status.success(), "{names:?}");
+    assert!(kpp(&["mcp", "--allow", &names.join(",")], "").status.success(), "{names:?}");
 }
 
 #[test]
 fn extension() {
-    let o = fire(&["test", "tools/extension.fire"], "");
+    let o = kpp(&["test", "tools/extension.kpp"], "");
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
-    let file = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("fire.vsix");
-    let o = fire(&["run", "tools/extension.fire", file.to_str().unwrap()], "");
+    let file = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("kpp.vsix");
+    let o = kpp(&["run", "tools/extension.kpp", file.to_str().unwrap()], "");
     assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).starts_with("made "));
     assert!(std::fs::read(&file).unwrap().starts_with(b"PK\x03\x04"));
     let read = |name: &str| std::fs::read_to_string(name).unwrap().replace("\r\n", "\n");
-    assert_eq!(read("assets/logo.svg"), read("editors/vscode/fire.svg"));
+    assert_eq!(read("assets/logo.svg"), read("editors/vscode/kpp.svg"));
 }
 
-/// The notices are for the packages that are really built in. If this fails: `fire run tools/notices.fire`.
+/// The notices are for the packages that are really built in. If this fails: `kpp run tools/notices.kpp`.
 #[test]
 fn notices() {
-    let o = fire(&["test", "tools/notices.fire"], "");
+    let o = kpp(&["test", "tools/notices.kpp"], "");
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
 
     let read = |name: &str| std::fs::read_to_string(name).unwrap().replace("\r\n", "\n");
-    // They are in `fire` itself, so that no copy is without them.
-    let o = fire(&["licenses"], "");
+    // They are in `kpp` itself, so that no copy is without them.
+    let o = kpp(&["licenses"], "");
     let shown = String::from_utf8(o.stdout).unwrap().replace("\r\n", "\n");
     assert!(o.status.success() && o.stderr.is_empty());
     assert!(shown.starts_with(read("LICENSE").trim_end()) && shown.trim_end().ends_with(read("THIRD-PARTY-NOTICES.txt").trim_end()));
@@ -876,8 +878,8 @@ fn notices() {
 
 #[test]
 fn guide_programs() {
-    let guide = String::from_utf8(fire(&["guide", "all"], "").stdout).unwrap();
-    let programs: Vec<&str> = guide.split("```fire\n").skip(1).map(|p| p.split("```").next().unwrap()).collect();
+    let guide = String::from_utf8(kpp(&["guide", "all"], "").stdout).unwrap();
+    let programs: Vec<&str> = guide.split("```kpp\n").skip(1).map(|p| p.split("```").next().unwrap()).collect();
     assert!(programs.len() >= 5);
     for code in programs {
         let (ok, out, err) = on("test", code);

@@ -1,6 +1,6 @@
-//! Where the files of a program come from: the disk, or an app made by `fire build`.
+//! Where the files of a program come from: the disk, or an app made by `kpp build`.
 //!
-//! An app is a copy of `fire` with the program's files after it. The end of the file says how long
+//! An app is a copy of `kpp` with the program's files after it. The end of the file says how long
 //! that part is, followed by `MARK`.
 
 use std::cell::RefCell;
@@ -8,7 +8,9 @@ use std::collections::HashMap;
 use std::io::{Error, ErrorKind, Read, Result, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-const MARK: &[u8; 8] = b"FIRE\0APP";
+const MARK: &[u8; 8] = b"K++\0\0APP";
+/// What it was when K++ was called Fire. Such apps may be replaced too.
+const OLD_MARK: &[u8; 8] = b"FIRE\0APP";
 
 /// The name for the picture of an app. No file of a program can have it.
 const ICON: &str = "\0icon";
@@ -21,7 +23,7 @@ pub struct Files {
     app: Option<HashMap<String, (u64, String)>>,
     /// Whether `app` came from `Files::given`.
     given: bool,
-    /// What was read so far, for `fire build`.
+    /// What was read so far, for `kpp build`.
     read: RefCell<Vec<(String, PathBuf, String)>>,
 }
 
@@ -40,7 +42,7 @@ impl Files {
         self.app.is_some()
     }
 
-    /// The picture of a program: `notes.png` next to `notes.fire`.
+    /// The picture of a program: `notes.png` next to `notes.kpp`.
     pub fn icon(&self, main: &str) -> Option<Vec<u8>> {
         match &self.app {
             Some(app) => crate::bytes::from_base64(&app.get(ICON)?.1),
@@ -77,11 +79,11 @@ impl Files {
         }
     }
 
-    /// Writes `fire` and the files that were read as one program. The first file is the main one.
+    /// Writes `kpp` and the files that were read as one program. The first file is the main one.
     /// A `windowed` app starts without a console on Windows.
     pub fn write_app(&self, to: &Path, windowed: bool, icon: Option<Vec<u8>>) -> std::result::Result<(), String> {
         if to.exists() && !matches!(open(to), Ok(Some(_))) {
-            return Err(format!("{} exists and wasn't made by `fire build`, so it stays as it is", to.display()));
+            return Err(format!("{} exists and wasn't made by `kpp build`, so it stays as it is", to.display()));
         }
         let fail = |e: Error| format!("can't write {}: {e}", to.display());
         let mut out = std::fs::read(std::env::current_exe().map_err(fail)?).map_err(fail)?;
@@ -126,7 +128,7 @@ fn hide_console(exe: &mut [u8]) {
     }
 }
 
-/// The same name for `a/../b.fire`, `.\b.fire` and `b.fire`.
+/// The same name for `a/../b.kpp`, `.\b.kpp` and `b.kpp`.
 fn tidy(name: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
     for part in name.split(['/', '\\']) {
@@ -152,7 +154,7 @@ fn open(path: &Path) -> Result<Option<(String, Files)>> {
     f.seek(SeekFrom::Start(size - 16))?;
     f.read_exact(&mut end)?;
     let len = u64::from_le_bytes(end[..8].try_into().expect("8 bytes"));
-    if end[8..] != *MARK || len > size - 16 {
+    if ![MARK, OLD_MARK].iter().any(|m| end[8..] == m[..]) || len > size - 16 {
         return Ok(None);
     }
     f.seek(SeekFrom::Start(size - 16 - len))?;
@@ -182,7 +184,7 @@ fn parse(mut data: &[u8]) -> Option<(String, Files)> {
     Some((main?, Files { app: Some(app), ..Default::default() }))
 }
 
-/// The program inside this `fire`, if it is an app.
+/// The program inside this `kpp`, if it is an app.
 pub fn own_app() -> Option<(String, Files)> {
     open(&std::env::current_exe().ok()?).ok()?
 }

@@ -1,0 +1,120 @@
+// The library `python`: uses libraries of Python, with the Python that is installed. It runs inside
+// this program. Values go there and back as JSON, so everything that `to_json` knows works.
+
+service Python from "python" {
+    fn Py_IsInitialized() -> i32
+    fn Py_InitializeEx(signals: i32)
+    fn PyRun_SimpleString(code: str) -> i32
+    fn PyImport_AddModule(name: str) -> Ptr
+    fn PyObject_GetAttrString(from: Ptr, name: str) -> Ptr?
+    fn PyErr_Clear()
+    fn PyUnicode_FromString(text: str) -> Ptr
+    fn PyTuple_New(size: i64) -> Ptr
+    fn PyTuple_SetItem(tuple: Ptr, i: i64, item: Ptr) -> i32
+    fn PyObject_CallObject(f: Ptr, args: Ptr) -> Ptr
+    fn PyUnicode_AsUTF8(text: Ptr) -> str
+    fn Py_DecRef(value: Ptr)
+}
+
+// Runs lines of Python, like the ones in a file. Names stay for later calls.
+fn py_run(code: str) -> Result<(), str> needs { Python } {
+    ask_python("run", code, "null")?
+    .Ok(())
+}
+
+// The value of an expression, such as `math.sqrt(2)`.
+fn py_eval<T: Json>(expression: str) -> Result<T, str> needs { Python } {
+    from_json(ask_python("eval", expression, "{}")?)
+}
+
+// The same, where the fields of `values` are names in the expression.
+fn py_eval_with<A: Json, T: Json>(expression: str, values: A) -> Result<T, str> needs { Python } {
+    from_json(ask_python("eval", expression, to_json(values))?)
+}
+
+// Gives a value a name in Python.
+fn py_set<A: Json>(name: str, value: A) -> Result<(), str> needs { Python } {
+    ask_python("set", name, to_json(value))?
+    .Ok(())
+}
+
+private fn ask_python(what: str, code: str, value: str) -> Result<str, str> needs { Python } {
+    if Python.Py_IsInitialized() == 0 { Python.Py_InitializeEx(0) }
+    let module = Python.PyImport_AddModule("_kpp")
+    let f = match Python.PyObject_GetAttrString(module, "ask") {
+        some(f) => f
+        none => {
+            // Only the first call has to define it.
+            Python.PyErr_Clear()
+            Python.PyRun_SimpleString(python_side())
+            Python.PyObject_GetAttrString(module, "ask") ?? panic("Python doesn't work here")
+        }
+    }
+    let args = Python.PyTuple_New(3)
+    // The tuple owns them from now on.
+    Python.PyTuple_SetItem(args, 0, Python.PyUnicode_FromString(what))
+    Python.PyTuple_SetItem(args, 1, Python.PyUnicode_FromString(code))
+    Python.PyTuple_SetItem(args, 2, Python.PyUnicode_FromString(value))
+    let result = Python.PyObject_CallObject(f, args)
+    let text = Python.PyUnicode_AsUTF8(result)
+    for used in [result, args, f] { Python.Py_DecRef(used) }
+    let rest = text.slice(1, text.len())
+    if text.starts_with("+") { .Ok(rest) } else { .Err(rest) }
+}
+
+private fn python_side() -> str {
+    "if True:
+    def _start():
+        import json, os, site, sys
+        import __main__
+        names = __main__.__dict__
+        # Libraries start more Pythons with this, which would be the K++ program otherwise.
+        own = os.path.join(sys.base_prefix, 'python.exe')
+        if os.path.isfile(own):
+            sys.executable = own
+        folder = os.environ.get('VIRTUAL_ENV')
+        if folder:
+            version = 'python%d.%d' % sys.version_info[:2]
+            parts = ['Lib'] if os.name == 'nt' else ['lib', version]
+            site.addsitedir(os.path.join(folder, *parts, 'site-packages'))
+        def plain(x):
+            for name in ('tolist', 'to_dict', '_asdict', 'isoformat'):
+                f = getattr(x, name, None)
+                if callable(f):
+                    return f()
+            if isinstance(x, (bytes, bytearray)):
+                return list(x)
+            if hasattr(x, '__dataclass_fields__'):
+                return dict(x.__dict__)
+            if hasattr(x, '__iter__'):
+                return list(x)
+            if hasattr(x, '__float__'):
+                return float(x)
+            raise TypeError('K++ has no form for a value of the type ' + type(x).__name__)
+        def ask(what, code, value):
+            try:
+                value = json.loads(value)
+                if what == 'run':
+                    exec(compile(code, '<python>', 'exec'), names)
+                elif what == 'set':
+                    names[code] = value
+                else:
+                    all = dict(names, **value) if value else names
+                    value = eval(compile(code.strip(), '<python>', 'eval'), all)
+                return '+' + json.dumps(value if what == 'eval' else None, default=plain)
+            except BaseException as e:
+                line, at = '', e.__traceback__
+                while at:
+                    if at.tb_frame.f_code.co_filename == '<python>' and what == 'run':
+                        line = ' (line %d)' % at.tb_lineno
+                    at = at.tb_next
+                return '-' + (type(e).__name__ + ': ' + str(e) + line).encode('utf-8', 'replace').decode()
+            finally:
+                for f in (sys.stdout, sys.stderr):
+                    if f:
+                        f.flush()
+        sys.modules['_kpp'].ask = ask
+    _start()
+    del _start
+"
+}

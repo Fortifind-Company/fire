@@ -1,4 +1,4 @@
-# Programs made with `fire build` must run on computers without the Visual C++ runtime.
+# Programs made with `kpp build` must run on computers without the Visual C++ runtime.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
 

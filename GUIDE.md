@@ -1,12 +1,12 @@
-# Fire for AI models
+# K++ for AI models
 
-Fire is a small, fast language with types. It looks like Rust, but the rules below are different. You have not seen it before, so use only what the guide says.
+K++ is a small, fast language with types. It looks like Rust, but the rules below are different. You have not seen it before, so use only what the guide says.
 
-These two pages are enough for most programs. Check every program: `fire check name.fire` finds mistakes and says what to write instead, `fire test name.fire` runs its tests, `fire run name.fire` runs `main`. If you have tools called `fire_check`, `fire_test` and `fire_run`, give them the text of the program.
+These two pages are enough for most programs. Check every program: `kpp check name.kpp` finds mistakes and says what to write instead, `kpp test name.kpp` runs its tests, `kpp run name.kpp` runs `main`. If you have tools called `kpp_check`, `kpp_test` and `kpp_run`, give them the text of the program.
 
 ## A whole program
 
-```fire
+```kpp
 // A comment. `//` never divides: 7 / 2 is 3.
 struct Item { name: str, price: float, tags: [str] }
 
@@ -87,7 +87,7 @@ test "adds prices" { assert total([]) == 0.0 }
 
 These are services. A function that uses one says `needs`, and so does every function that calls it, up to `main`. `print` alone needs nothing.
 
-```fire
+```kpp
 fn greet() needs { Console, Clock } {
     let name = Console.read_line() ?? "nobody"
     print("Hello ${name}, it is ${Clock.now_ms()}")
@@ -100,13 +100,13 @@ Also `Fs.read_text(path) -> str?`, `Fs.write_text(path, text) -> bool`, `Random.
 
 ## Topics
 
-`fire guide <topic>` tells more, `fire guide sort_by` finds where a word is explained, and `fire guide all` gives everything. With tools, call `fire_guide` with a `topic`: `types` (your own, generic ones), `errors`, `methods` (all of them), `lists` (and maps), `services` (files, tests without real ones), `json`, `libraries` (what comes with Fire), `dates`, `patterns` (search in text), `csv`, `math`, `collections` (sets, queues), `text`, `terminal`, `database` (keep and find data, SQL), `native` (use libraries in C, C++, Rust and others), `python` (use its libraries), `pages` (websites and apps that look good, without HTML), `desktop` (apps with a window, menus and dialogs), `web` (servers and APIs), `ai` (ask AI models), `security`, `learning` (train models), `bits` (bytes, fast numbers), `cores` (use all processors), `tests` (tests, several files, making an `.exe`).
+`kpp guide <topic>` tells more, `kpp guide sort_by` finds where a word is explained, and `kpp guide all` gives everything. With tools, call `kpp_guide` with a `topic`: `types` (your own, generic ones), `errors`, `methods` (all of them), `lists` (and maps), `services` (files, tests without real ones), `json`, `libraries` (what comes with K++), `dates`, `patterns` (search in text), `csv`, `math`, `collections` (sets, queues), `text`, `terminal`, `database` (keep and find data, SQL), `native` (use libraries in C, C++, Rust and others), `python` (use its libraries), `pages` (websites and apps that look good, without HTML), `desktop` (apps with a window, menus and dialogs), `web` (servers and APIs), `ai` (ask AI models), `security`, `learning` (train models), `bits` (bytes, fast numbers), `cores` (use all processors), `tests` (tests, several files, making an `.exe`).
 
 ## Types of your own
 
 `int` `float` `bool` `str` `bytes` `floats` `()`, `[int]` (list), `[str: int]` (map), `int?` (may be missing), `fn(int, str) -> bool`, `Result<int, str>`, and your own.
 
-```fire
+```kpp
 struct Stack<T> { items: [T] }
 
 fn push_on<T>(stack: Stack<T>, item: T) -> Stack<T> {
@@ -139,7 +139,7 @@ Make an enum value with `Tree.Leaf`, or `.Leaf` where the type is known. `match`
 
 ## Errors and missing values
 
-```fire
+```kpp
 fn first_word(text: str) -> str? {
     text.split(" ").find(w => w != "")
 }
@@ -186,7 +186,7 @@ Functions: `print(x)` `str(x)` `panic(text)` `parse_int(text) -> int?` `parse_fl
 
 ## Lists and maps
 
-```fire
+```kpp
 fn main() {
     let mut xs: [int] = []        // an empty list needs its type
     xs.push(3)
@@ -219,7 +219,7 @@ fn main() {
 
 A function that uses a service says so with `needs`, and so does every function that calls it. `main` gets the real ones. Tests put a layer in their place.
 
-```fire
+```kpp
 fn save(name: str) -> bool needs { Fs, Clock } {
     Fs.write_text("${name}.txt", "saved at ${Clock.now_ms()}")
 }
@@ -263,7 +263,7 @@ test "counts lines" {
 | `Http` | `get(url) -> Result<str, str>` `send(request) -> Result<Response, str>` | `FakeHttp(["https://a.com": "text"])` |
 | `Server` | `listen(address, handle) -> Result<(), str>` | call `handle` yourself |
 | `Window` | `show(width, height, handle) -> Result<(), str>` | call `handle` yourself |
-| `Desktop` | files, questions, notes, clipboard and the window itself: `fire guide desktop` | `FakeDesktop(["notes.txt", "yes"])` |
+| `Desktop` | files, questions, notes, clipboard and the window itself: `kpp guide desktop` | `FakeDesktop(["notes.txt", "yes"])` |
 | `Process` | `run(program, args) -> Result<Output, str>` `run_in(folder, program, args, input) -> Result<Output, str>` | `FakeProcess(["git status": "clean"])` |
 | `Net` | `connect(host, port, timeout_ms) -> Result<Connection, str>` `send(connection, data) -> Result<(), str>` `receive(connection, max, timeout_ms) -> Result<bytes, str>` `close(connection)` `lookup(name) -> Result<[str], str>` | `FakeNet(["localhost:80": "hello"])` |
 | `Ai` | `ask(question) -> Result<str, str>` `chat(messages) -> Result<str, str>` | `FakeAi(answers)` |
@@ -276,7 +276,7 @@ test "counts lines" {
 
 `from_json` makes the type that is expected, and explains what is wrong with the text if it can't.
 
-```fire
+```kpp
 struct User { name: str, age: int, email: str?, tags: [str] }
 
 fn read_user(text: str) -> Result<User, str> { from_json(text) }
@@ -295,7 +295,7 @@ fn main() {
 
 Structs are objects. An optional field may be missing, and fields you didn't declare are ignored. A field that would be a keyword gets `_` at the end: `in_` is `"in"`. The type must be written down somewhere: in a `let`, a parameter or the result of the function. A function that reads any type says `fn load<T: Json>(text: str) -> Result<T, str> { from_json(text) }`.
 
-## Libraries: what comes with Fire
+## Libraries: what comes with K++
 
 Each needs its `import` at the top of the file. Their functions can be called like methods: `pad_left(text, 8)` or `text.pad_left(8)`. Nothing is changed in place: write `q = q.add(x)`.
 
@@ -315,11 +315,11 @@ Each needs its `import` at the top of the file. Their functions can be called li
 | `import "crypto"` | passwords, encryption: topic `security` |
 | `import "learn"` | training models: topic `learning` |
 
-If you use a name from a library without its import, `fire check` says which one to add. Your own functions can have the same names.
+If you use a name from a library without its import, `kpp check` says which one to add. Your own functions can have the same names.
 
 ## Dates and times
 
-```fire
+```kpp
 import "dates"
 
 fn main() {
@@ -347,7 +347,7 @@ All times are in UTC. For a place that is 2 hours ahead: `now().plus_minutes(120
 
 ## Patterns: find parts of a text
 
-```fire
+```kpp
 import "patterns"
 
 fn main() {
@@ -359,7 +359,7 @@ fn main() {
     print(time.all_in("from 9:30 to 17:05").map(m => m.text)) // ["9:30", "17:05"]
     print(time.replace_in("at 9:30", "\$2 past \$1"))         // at 30 past 9
     print(pattern("[,;] *").split_text("a, b;c"))             // ["a", "b", "c"]
-    print(pattern("[a-z]+@[a-z]+\\.com").fits("ada@fire.com")) // true: the whole text has this form
+    print(pattern("[a-z]+@[a-z]+\\.com").fits("ada@kpp.com")) // true: the whole text has this form
 }
 ```
 
@@ -370,7 +370,7 @@ fn main() {
 
 ## Csv: tables as text
 
-```fire
+```kpp
 import "csv"
 
 fn main() {
@@ -387,7 +387,7 @@ fn main() {
 
 ## Math
 
-```fire
+```kpp
 import "math"
 
 fn main() {
@@ -406,7 +406,7 @@ fn main() {
 
 ## Collections: sets, queues, networks
 
-```fire
+```kpp
 import "collections"
 
 fn main() {
@@ -415,9 +415,9 @@ fn main() {
     print("${seen.items()} ${seen.has("pie")} ${seen.count()}") // ["cake", "pie", "tea"] true 3
 
     let mut jobs = queue(["wash"])            // first in, first out
-    jobs = jobs.add("dry").add_with("fire!", -1.0) // lower ranks come first; `add` has rank 0
+    jobs = jobs.add("dry").add_with("kpp!", -1.0) // lower ranks come first; `add` has rank 0
     while jobs.left_in() > 0 {
-        print(jobs.first() ?? "")             // fire!, wash, dry
+        print(jobs.first() ?? "")             // kpp!, wash, dry
         jobs = jobs.rest()                    // the queue without the first one
     }
 
@@ -438,7 +438,7 @@ fn main() {
 
 ## Text helpers
 
-```fire
+```kpp
 import "text"
 
 fn main() {
@@ -455,10 +455,10 @@ fn main() {
 
 ## Terminal: programs for the command line
 
-```fire
+```kpp
 import "terminal"
 
-// What `fire run greet.fire Ada --times 2 --loud` prints.
+// What `kpp run greet.kpp Ada --times 2 --loud` prints.
 fn greet(args: [str]) -> Result<str, str> {
     let given = read_options(args, ["loud"], ["times"])?   // options without and with a value
     if given.words.len() == 0 { return .Err("say who") }
@@ -490,7 +490,7 @@ test "options" { assert greet(["Ada", "--times", "2"]) == .Ok("Hello Ada\nHello 
 
 `import "database"` gives a program a SQLite database: one file, nothing to install. Use it for users, orders, messages and everything else that grows; for a few settings, `to_json` and a file are enough.
 
-```fire
+```kpp
 import "database"
 
 enum Level { Basic, Gold }
@@ -561,7 +561,7 @@ test "finds users" {
 - `transaction(work)` can be inside another. Many changes in one transaction are also many times faster than one by one.
 - In columns, `bool` is 0 or 1, a variant without values is its name as text, and lists, maps and structs are JSON, for `json_each` and `json_extract` in SQL. `bytes` and `floats` go into a `blob`.
 - `where age = ${age}` never finds a missing value. If `age` may be `none`, write `where age is ${age}`.
-- `fire check` compares the SQL with the tables that the program makes and with the fields of your structs.
+- `kpp check` compares the SQL with the tables that the program makes and with the fields of your structs.
 - To build SQL from parts: `let part: Sql = "age > ${18}"`, then `find("select * from users where ${part}")`. `joined_sql(parts, " and ")` puts a `[Sql]` together. `sql_name(name)` is for the name of a table or column that is only known later, and `raw_sql(text)` for SQL from a file. Never use `raw_sql` for what people type in.
 - Servers can use one `Database` around `Server.listen`. If a request stops with an error, its open transactions are undone.
 - Full-text search is there too: `create virtual table notes using fts5(title, body)`, then `where notes match ${words} order by rank`.
@@ -571,7 +571,7 @@ test "finds users" {
 
 Every library that offers functions in the way of C works: the ones of Windows or Linux, `.dll` and `.so` files of other projects, and your own in C, C++ or Rust. A service says what you need from it, with the types and the order that its documentation gives. Then its functions are called like all others.
 
-```fire
+```kpp
 service C from "c" {
     struct Time { second: i32, minute: i32, hour: i32, day: i32, month: i32, year: i32, others: [i32; 8] }
     struct Parts { whole: i32, rest: i32 }
@@ -616,12 +616,12 @@ fn main() needs { C } {
 | `int (*f)(int, void*)` | `fn(i32, Ptr) -> i32` | any function value |
 | may be `NULL` | `Ptr?` `str?` `ref Point?` `fn(i32)?` `(fn(i32) -> i32)?` | `none` |
 
-- The name after `from`: `"kernel32"` and others of the system, `"mylib"` for a file next to the program, or a path from there like `"libs/mylib"`. `.dll` is added, or on Linux `lib` and `.so`, so the same program works on both. `"c"` is the library of C itself. `fire build` puts libraries that lie next to the program next to the app.
-- `fire check` looks into the library and says which functions it doesn't have. It can't check the types, so take them from the documentation. When a wrong one makes a library crash, the error names the function.
+- The name after `from`: `"kernel32"` and others of the system, `"mylib"` for a file next to the program, or a path from there like `"libs/mylib"`. `.dll` is added, or on Linux `lib` and `.so`, so the same program works on both. `"c"` is the library of C itself. `kpp build` puts libraries that lie next to the program next to the app.
+- `kpp check` looks into the library and says which functions it doesn't have. It can't check the types, so take them from the documentation. When a wrong one makes a library crash, the error names the function.
 - `c_size(Time)` is the size of a struct in C, and `c_zero(Time)` one with zeros in it. Many functions of Windows want the size in the first field.
 - Functions with `...` in C, like `printf`, are declared with what you pass. Unions have no form: use `[u8; 16]`.
 - C may keep function values for later, but may only call them on the same thread. In a long loop, make a function value once before it.
-- In tools of AI apps, libraries only work after the person allowed them with `fire mcp --allow C`.
+- In tools of AI apps, libraries only work after the person allowed them with `kpp mcp --allow C`.
 - `import "memory"` (and `needs { Memory }`) reads and writes at addresses: `p.text_at()` `p.wide_text_at()` `p.bytes_at(count)` `p.put_bytes(data)` `p.moved(8)` `p.is_null()` `null()`, `allocate(size)` and `p.release()`. `text_in(data)` and `wide_text_in(units)` give the text that C wrote into `mut bytes` or `mut [u16]`. When C returns a text that you must free, declare a `Ptr`, take `p.text_at()` and give it back with the function of that library.
 - A struct at an address: `fn read_time(to: mut Time, from: Ptr, count: u64) -> Ptr = "memcpy"` in a service from `"c"`.
 - Tests can use the real library with `provide { C } { ... }`, or a layer `layer Fake: C { ... }`. A layer isn't possible when a function has `mut`; then put a service of your own in between.
@@ -663,14 +663,14 @@ fn main() needs { Python } { print(work()) }
 - `py_eval(expression)` gives its value as the type that is expected: `let n: int = py_eval("max(3, 4)")?`. `py_eval_with(expression, struct)` has the fields of the struct as names. `py_set(name, value)` keeps a value.
 - Pass values with `py_eval_with` or `py_set`, never by putting text into the code.
 - Values travel as JSON: numbers, texts, lists, maps and structs. Arrays of numpy become lists, and tables of pandas maps.
-- An active environment (`VIRTUAL_ENV`) comes first, then the Python in `PATH`, then the newest one. The app from `fire build` needs a Python on the other computer too.
+- An active environment (`VIRTUAL_ENV`) comes first, then the Python in `PATH`, then the newest one. The app from `kpp build` needs a Python on the other computer too.
 - Libraries of JavaScript run in Node: `Process.run("node", ["-e", code])`, and `from_json` reads what they print.
 
 ## Pages and apps that look good
 
 `import "ui"` gives you a design, animations and apps without HTML, CSS or JavaScript. Use it for everything that people look at. An app is a value, an `update` that changes it, and a `view` that shows it:
 
-```fire
+```kpp
 import "ui"
 
 struct NewTask { name: str, urgent: bool }
@@ -718,12 +718,12 @@ test "adds a task" {
 ```
 
 - `app(start, update, view)` gives every visitor values of their own, until the program stops. `saved_app("file.json", start, update, view)` (needs `Fs` too) keeps one value for everybody in a file.
-- For a desktop app, give `tasks` to `run_app` in place of `Server.listen`: see `fire guide desktop`.
-- `fire new` lists programs to start with. `fire new dashboard` writes one into a file: `landing`, `dashboard`, `settings` or `editor`.
+- For a desktop app, give `tasks` to `run_app` in place of `Server.listen`: see `kpp guide desktop`.
+- `kpp new` lists programs to start with. `kpp new dashboard` writes one into a file: `landing`, `dashboard`, `settings` or `editor`.
 - A page without buttons that change something needs no app: `page_reply(200, page(...))` in any `handle`. `page_html(page)` gives the whole page as one HTML file.
 - `update` and `view` may need services, for example to ask an AI model or read a file.
 
-**Page:** `page(title, theme, blocks)`, then `.with_nav("Name", [link("Prices", "/prices")])` `.with_footer(blocks)` `.with_backdrop(.Glow)` (`.Embers` `.Stars` `.Waves` `.Plain`) `.with_icon("🔥")` `.with_about(text)` `.with_dark(theme(.Dusk))` (a second theme for computers that are set to dark, and `look_button("Dark")` in the bar switches) `.with_css(text)` `.with_script(text)`. In apps also `.every(1000, Msg.Tick)` and `.on_key("ArrowLeft", Msg.Left)`.
+**Page:** `page(title, theme, blocks)`, then `.with_nav("Name", [link("Prices", "/prices")])` `.with_footer(blocks)` `.with_backdrop(.Glow)` (`.Embers` `.Stars` `.Waves` `.Plain`) `.with_icon("🔥")` (or the text of an SVG picture) `.with_about(text)` `.with_dark(theme(.Dusk))` (a second theme for computers that are set to dark, and `look_button("Dark")` in the bar switches) `.with_css(text)` `.with_script(text)`. In apps also `.every(1000, Msg.Tick)` and `.on_key("ArrowLeft", Msg.Left)`.
 
 **Themes:** `theme(.Dusk)` (dark blue and orange) `.Paper` (light, serif, green) `.Bloom` (pink, round) `.Signal` (white, sharp, blue) `.Plum` (dark violet and yellow) `.Meadow` (dark green and lime) `.Aurora` (dark indigo and mint) `.Sand` (warm and light, serif) `.Night` and `.Day` (quiet, for desktop apps). Your own: `Theme { ..theme(.Paper), accent: "#b3261e", round: 12, motion: .Lively }`. The fields are `ground` `raised` `ink` `soft` `accent` `title_font` `text_font` `round` `motion` (`.Off` `.Calm` `.Lively`).
 
@@ -748,7 +748,7 @@ A program can draw: `Picture { width: 2, colors: ["#000000", "#ff8a3d"], points:
 
 `import "desktop"` opens a real window, with menus, shortcuts and dialogs of the system. The pages come from `import "ui"`. This is a whole app:
 
-```fire
+```kpp
 import "ui"
 import "desktop"
 
@@ -799,7 +799,7 @@ test "opens a text" {
 - **The window:** `window(title, width, height)`, then `.with_least_size(400, 300)` `.with_fixed_size()` `.with_dark_frame()` `.with_menu(name, commands)` `.with_tray(commands)` (an icon next to the clock; closing then only hides the window, so put `quit_command("Quit")` into it) `.with_close(Msg.Close)` (the app gets this message in place of being closed, and calls `Desktop.close()` itself). It opens with the size it had last time.
 - **Commands:** `command(words, "Ctrl+Shift+S", Msg.SaveAs)` gives the app a message, like a button. `""` means no shortcut. Also `menu_line()` `quit_command(words)` `fullscreen_command(words)`.
 - **`Desktop`:** `open_file(title, kinds) -> str?` `open_files(title, kinds) -> [str]` `open_folder(title) -> str?` `save_file(title, name, kinds) -> str?` `ask(title, text) -> bool` `tell(title, text)` `notify(title, text)` `copy(text)` `paste() -> str?` `minimize()` `maximize()` `fullscreen()` `close()` `open_outside(address) -> bool` (a website or file, in its usual program). `kinds` are the ends of file names, like `["png", "jpg"]`, or `[]` for all.
-- **The icon** is a picture with the name of the program next to it: `notes.png` for `notes.fire`, 256 by 256 points. `fire build notes.fire` makes one file with everything in it.
+- **The icon** is a picture with the name of the program next to it: `notes.png` for `notes.kpp`, 256 by 256 points. `kpp build notes.kpp` makes one file with everything in it.
 - Links to other websites open in the browser. A program has one window.
 - Windows draws the page with WebView2, which is part of Windows 11 and comes to Windows 10 with updates. Linux needs WebKitGTK (`sudo apt install libwebkit2gtk-4.1-0`). Without it, `run_app` gives an error that says so.
 
@@ -809,7 +809,7 @@ test "opens a text" {
 
 A web server is a function from a request to a response:
 
-```fire
+```kpp
 struct Sum { a: int, b: int }
 
 fn handle(request: Request) -> Response {
@@ -843,14 +843,14 @@ Call `start()` from `fn main() needs { Server }`. `handle` can need services too
 
 ## AI models in your program
 
-```fire
+```kpp
 fn summarize(text: str) -> Result<str, str> needs { Ai } {
     Ai.ask("Summarize this in one sentence:\n${text}")
 }
 
 fn show() needs { Http, Env } {
     provide { Claude("claude-opus-5-6") } {
-        match summarize("Fire is a small language.") {
+        match summarize("K++ is a small language.") {
             .Ok(answer) => print(answer)
             .Err(why) => print("no answer: ${why}")
         }
@@ -876,7 +876,7 @@ For anything else write your own layer: `layer Other(url: str): Ai needs { Http,
 
 `import "crypto"` has well-known methods, so never write your own for real use. Everything works on `bytes`.
 
-```fire
+```kpp
 import "crypto"
 
 fn main() needs { Random } {
@@ -903,7 +903,7 @@ Also there: `lock(data, password)` and `unlock(data, password) -> bytes?` encryp
 
 `import "learn"` trains models on this computer, on its processor. For numbers in, numbers out, a `Network` is enough:
 
-```fire
+```kpp
 import "learn"
 
 fn main() needs { Random } {
@@ -917,7 +917,7 @@ fn main() needs { Random } {
 
 For your own models, weights are a map of tables, and a function works out the loss: how wrong the model is.
 
-```fire
+```kpp
 import "learn"
 
 fn main() {
@@ -940,11 +940,11 @@ fn main() {
 - Tables: `Tensor { rows: int, cols: int, data: floats }` `table([[1.0]])` `zeros(rows, cols)` `random_table(rows, cols, size)` `t.row_of(i) -> [float]` `product(a, b)` `dot(a, b)`.
 - In a loss (needs `Tape`, from the layer `Recorder`): `given(tensor)` `plus` `minus` `times` (each with a table of the same size or a single row) `scaled(x)` `matmul` `relu()` `tanh()` `sigmoid()` `silu()` `normalize()` `pick_rows([int])` `reshape(rows, cols)` `asks.attention(offers, gives, length, heads)`, and at the end `mean_square(tensor)` or `surprise([int])`, where the answer -1 doesn't count. `Tape.value(v)` is the table of a step.
 - Learning: `learner(weights, rate)` `l.learn(loss)`, or `gradients(weights, loss)` on several cores with `parallel_map`, then `l.improve(average(parts))`. Choosing: `chances(scores, heat)` `choose(chances)`.
-- `to_json(l.weights)` saves a model. `examples/names.fire` is a whole small language model.
+- `to_json(l.weights)` saves a model. `examples/names.kpp` is a whole small language model.
 
 ## Bits, bytes and many numbers
 
-```fire
+```kpp
 // A checksum: every byte changes all the bits of the result.
 fn checksum(data: bytes) -> int {
     let mut hash = 0xcbf29ce484222325
@@ -954,7 +954,7 @@ fn checksum(data: bytes) -> int {
 
 fn main() {
     print(6 & 3 | 1 << 4)             // 18. Also ^ ~ >> and >>> (fills with zeros), and &= |= ^= <<= >>= >>>=
-    print(checksum("fire".to_bytes()).hex())
+    print(checksum("kpp".to_bytes()).hex())
 
     let mut data = new_bytes(2)       // two zeros
     data[0] = 0xff                    // a byte is an `int` from 0 to 255
@@ -974,7 +974,7 @@ fn main() {
 
 `xs.parallel_map(f)` gives the same list as `xs.map(f)`, but shares the work between all processor cores. Text that `f` prints comes in order, and the first item that fails stops the program. Use it when each item takes a while, such as the rows of a picture.
 
-```fire
+```kpp
 fn primes_below(n: int) -> int { range(2, n).filter(x => range(2, x).all(d => d * d > x || x % d != 0)).len() }
 
 fn main() { print([100, 200, 300].parallel_map(primes_below)) }
@@ -986,8 +986,8 @@ fn main() { print([100, 200, 300].parallel_map(primes_below)) }
 
 `test "name" { assert a == b }` shows both sides when it fails. `test "name" (n: int, xs: [str]) { ... }` runs 100 times with made-up values.
 
-`import "lib/stats.fire"` adds everything from another file. There is no prefix, and names must differ. `private fn` stays in its own file.
+`import "lib/stats.kpp"` adds everything from another file. There is no prefix, and names must differ. `private fn` stays in its own file.
 
-`fire build name.fire` makes `name.exe`, or `name` on Linux, which runs on computers without Fire. The licenses of Fire and of the packages inside come along: `name.exe --fire-licenses` shows them, as `fire licenses` does. An app with a window has no console, so write `name.exe --fire-licenses > licenses.txt`.
+`kpp build name.kpp` makes `name.exe`, or `name` on Linux, which runs on computers without K++. The licenses of K++ and of the packages inside come along: `name.exe --kpp-licenses` shows them, as `kpp licenses` does. An app with a window has no console, so write `name.exe --kpp-licenses > licenses.txt`.
 
 A name that starts with a capital letter is a type, service or layer. Everything else is lower case.

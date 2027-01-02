@@ -1,26 +1,26 @@
 [
   {
-    "name": "fire_guide",
-    "title": "Learn Fire",
-    "description": "Explains the Fire programming language. Call it without a topic once before writing any Fire code: it returns two pages that are enough for most programs, because Fire is new and differs from other languages. Call it with a topic when you need more.",
+    "name": "kpp_guide",
+    "title": "Learn K++",
+    "description": "Explains the K++ programming language. Call it without a topic once before writing any K++ code: it returns two pages that are enough for most programs, because K++ is new and differs from other languages. Call it with a topic when you need more.",
     "inputSchema": {
       "type": "object",
       "properties": {
-        "topic": {"type": "string", "description": "One of: types, errors, methods, lists, services (files, time, layers for tests), json, libraries (what comes with Fire), dates, patterns (regular expressions), csv, math, collections (sets, queues), text, terminal, database (keep and find data with SQL), native (use libraries in C, C++, Rust and others), python (use its libraries), pages (websites and apps that look good), desktop (apps with a window and menus), web (servers and APIs), ai (ask AI models), security, learning (train models), bits (bytes and fast numbers), cores, tests. Or a word to look up, such as sort_by. Leave it out for the basics."}
+        "topic": {"type": "string", "description": "One of: types, errors, methods, lists, services (files, time, layers for tests), json, libraries (what comes with K++), dates, patterns (regular expressions), csv, math, collections (sets, queues), text, terminal, database (keep and find data with SQL), native (use libraries in C, C++, Rust and others), python (use its libraries), pages (websites and apps that look good), desktop (apps with a window and menus), web (servers and APIs), ai (ask AI models), security, learning (train models), bits (bytes and fast numbers), cores, tests. Or a word to look up, such as sort_by. Leave it out for the basics."}
       },
       "additionalProperties": false
     },
     "annotations": {"readOnlyHint": true, "openWorldHint": false}
   },
   {
-    "name": "fire_check",
-    "title": "Check Fire code",
-    "description": "Looks for errors in Fire code without running it. Returns each error with its place and often a suggested fix.",
+    "name": "kpp_check",
+    "title": "Check K++ code",
+    "description": "Looks for errors in K++ code without running it. Returns each error with its place and often a suggested fix.",
     "inputSchema": {
       "type": "object",
       "properties": {
-        "code": {"type": "string", "description": "The whole program, as one Fire file"},
-        "files": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Other Fire files that the program imports: name to text, for example {\"shapes.fire\": \"fn area() -> int { 3 }\"}"}
+        "code": {"type": "string", "description": "The whole program, as one K++ file"},
+        "files": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Other K++ files that the program imports: name to text, for example {\"shapes.kpp\": \"fn area() -> int { 3 }\"}"}
       },
       "required": ["code"],
       "additionalProperties": false
@@ -28,14 +28,14 @@
     "annotations": {"readOnlyHint": true, "openWorldHint": false}
   },
   {
-    "name": "fire_run",
-    "title": "Run Fire code",
-    "description": "Checks a Fire program, runs its `main` and returns what it printed. The program can use Console, Clock and Random. Fs (files), Http (websites), Env (arguments and environment variables), Process (other programs) and Net (connections) only work if the person allowed them; the error says so if not. It is stopped after `seconds`, 1 GB of memory or 100 KB of output.",
+    "name": "kpp_run",
+    "title": "Run K++ code",
+    "description": "Checks a K++ program, runs its `main` and returns what it printed. The program can use Console, Clock and Random. Fs (files), Http (websites), Env (arguments and environment variables), Process (other programs) and Net (connections) only work if the person allowed them; the error says so if not. It is stopped after `seconds`, 1 GB of memory or 100 KB of output.",
     "inputSchema": {
       "type": "object",
       "properties": {
-        "code": {"type": "string", "description": "The whole program, as one Fire file with a `main` function"},
-        "files": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Other Fire files that the program imports: name to text"},
+        "code": {"type": "string", "description": "The whole program, as one K++ file with a `main` function"},
+        "files": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Other K++ files that the program imports: name to text"},
         "input": {"type": "string", "description": "What `Console.read_line` reads"},
         "seconds": {"type": "integer", "minimum": 1, "maximum": 60, "description": "Time limit, 10 if left out"}
       },
@@ -45,14 +45,14 @@
     "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
   },
   {
-    "name": "fire_test",
-    "title": "Test Fire code",
-    "description": "Runs the `test` blocks in Fire code and says which passed. Tests never touch real files, websites or the clock.",
+    "name": "kpp_test",
+    "title": "Test K++ code",
+    "description": "Runs the `test` blocks in K++ code and says which passed. Tests never touch real files, websites or the clock.",
     "inputSchema": {
       "type": "object",
       "properties": {
-        "code": {"type": "string", "description": "The whole program with its tests, as one Fire file"},
-        "files": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Other Fire files that the program imports: name to text"},
+        "code": {"type": "string", "description": "The whole program with its tests, as one K++ file"},
+        "files": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Other K++ files that the program imports: name to text"},
         "filter": {"type": "string", "description": "Only run tests with this text in their name"},
         "seconds": {"type": "integer", "minimum": 1, "maximum": 60, "description": "Time limit, 10 if left out"}
       },

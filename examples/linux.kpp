@@ -1,0 +1,71 @@
+// How this computer is doing, asked from the library of C that every Linux has. computer.kpp is
+// the same for Windows.
+//   kpp run examples/linux.kpp
+
+service C from "c" {
+    struct Memory {
+        on_for: i64
+        waiting: [u64; 3]
+        total: u64
+        free: u64
+        others: [u64; 9]
+    }
+    struct Disk {
+        block: u64
+        unit: u64
+        units: u64
+        free: u64
+        free_for_me: u64
+        others: [u64; 9]
+    }
+    fn sysinfo(to: mut Memory) -> i32
+    fn statvfs(folder: str, to: mut Disk) -> i32
+    fn get_nprocs() -> i32
+    fn gethostname(to: mut bytes, room: u64) -> i32
+}
+
+struct Facts { name: str, processors: int, memory_total: int, memory_free: int, disk_total: int, disk_free: int, on_for: int }
+
+fn look() -> Facts needs { C } {
+    let mut memory = c_zero(Memory)
+    if C.sysinfo(mut memory) != 0 { panic("Linux doesn't tell about the memory") }
+    let mut disk = c_zero(Disk)
+    if C.statvfs("/", mut disk) != 0 { panic("Linux doesn't tell about the disk") }
+    let mut name = new_bytes(65)
+    C.gethostname(mut name, 64)
+    let end = name.find([0].to_bytes()) ?? 0
+    Facts {
+        name: name.slice(0, end).to_str() ?? "?"
+        processors: C.get_nprocs()
+        memory_total: memory.total, memory_free: memory.free
+        disk_total: disk.units * disk.unit, disk_free: disk.free_for_me * disk.unit
+        on_for: memory.on_for
+    }
+}
+
+// Ten blocks for how much of something is used.
+fn bar(free: int, total: int) -> str {
+    let used = if total == 0 { 0 } else { 10 - free * 10 / total }
+    "█".repeat(used) + "░".repeat(10 - used)
+}
+
+fn gigabytes(bytes: int) -> str { "${(bytes + 500000000) / 1000000000} GB" }
+
+fn report(f: Facts) -> str {
+    let hours = f.on_for / 3600
+    [
+        "Name        ${f.name}",
+        "Processors  ${f.processors}",
+        "Memory      ${bar(f.memory_free, f.memory_total)}  ${gigabytes(f.memory_free)} of ${gigabytes(f.memory_total)} free",
+        "Disk        ${bar(f.disk_free, f.disk_total)}  ${gigabytes(f.disk_free)} of ${gigabytes(f.disk_total)} free",
+        "On for      ${hours / 24} days and ${hours % 24} hours",
+    ].join("\n")
+}
+
+fn main() needs { C } { print(report(look())) }
+
+test "the report" {
+    let text = report(Facts { name: "home", processors: 8, memory_total: 16000000000, memory_free: 4000000000, disk_total: 0, disk_free: 0, on_for: 97200 })
+    assert text.contains("████████░░  4 GB of 16 GB free")
+    assert text.ends_with("1 days and 3 hours")
+}

@@ -1,0 +1,118 @@
+// Reads the sales of a shop from a file for spreadsheets and prints a report.
+//
+//   kpp run examples/report.kpp                      the sales in this file
+//   kpp run examples/report.kpp sales.csv --top 3    your own, with the 3 best things only
+
+import "collections"
+import "csv"
+import "dates"
+import "math"
+import "terminal"
+import "text"
+
+struct Sale { day: Date, what: str, price: float }
+
+fn sample() -> str {
+    "day,what,price
+2026-11-30,tea,2.50
+2026-12-01,\"cake, large\",14.00
+2026-12-01,tea,2.50
+2026-12-05,coffee,3.20
+2026-12-24,\"cake, large\",16.50
+2026-12-24,coffee,3.20
+2026-12-31,tea,2.80
+"
+}
+
+fn read_sales(file: str) -> Result<[Sale], str> {
+    let mut sales: [Sale] = []
+    for i, row in read_table(file)? {
+        match read_date(row.get("day") ?? "") {
+            some(day) => match parse_float(row.get("price") ?? "") {
+                some(price) => sales.push(Sale { day: day, what: row.get("what") ?? "?", price: price })
+                none => return .Err("sale ${i + 1} has no price")
+            }
+            none => return .Err("sale ${i + 1} has no day such as 2026-12-31")
+        }
+    }
+    .Ok(sales)
+}
+
+fn money(x: float) -> str { fixed(x, 2) }
+
+fn earned(sales: [Sale]) -> float { total(sales.map(s => s.price)) }
+
+// What was sold, the best first.
+fn best(sales: [Sale], top: int) -> [[str]] {
+    let mut rows: [[str]] = []
+    let things = sales.group_by(s => s.what)
+    for what in things.keys().sort_by(w => -earned(things[w])).take(top) {
+        let prices = things[what].map(s => s.price)
+        rows.push([what, str(prices.len()), money(mean(prices) ?? 0.0), money(total(prices))])
+    }
+    rows
+}
+
+fn months(sales: [Sale]) -> [[str]] {
+    let all = earned(sales)
+    let mut rows: [[str]] = []
+    for _, list in sales.group_by(s => s.day.format_date("YYYY-MM")) {
+        rows.push([list[0].day.format_date("MMMM YYYY"), money(earned(list)), progress_line(earned(list) / all, 20)])
+    }
+    rows
+}
+
+fn report(file: str, top: int) -> Result<str, str> {
+    let sales = read_sales(file)?
+    if sales.len() == 0 { return .Err("there are no sales in this file") }
+    let days = sales.map(s => s.day).sort_by(d => d.day_number())
+    let from = days[0]
+    let to = days[days.len() - 1]
+    .Ok([
+        "${sales.len()} sales in ${from.days_until(to) + 1} days, ${from.format_date("D MMMM")} to ${to.format_date("D MMMM YYYY")}".paint(.Bold),
+        "",
+        text_table(["what", "sold", "price", "total"], best(sales, top)),
+        "",
+        text_table(["month", "total", ""], months(sales)),
+    ].join("\n"))
+}
+
+fn start() -> Result<str, str> needs { Env, Fs } {
+    let given = read_options(Env.args(), [], ["top"])?
+    let top = parse_int(given.option("top") ?? "10")
+    if top.is_none() { return .Err("--top needs a number") }
+    if given.words.len() == 0 { return report(sample(), top ?? 10) }
+    match Fs.read_text(given.words[0]) {
+        some(file) => report(file, top ?? 10)
+        none => .Err("can't read ${given.words[0]}")
+    }
+}
+
+fn main() needs { Env, Fs } {
+    match start() {
+        .Ok(page) => print(page)
+        .Err(why) => print(why.paint(.Red))
+    }
+}
+
+test "the best comes first" {
+    match read_sales(sample()) {
+        .Ok(sales) => {
+            assert best(sales, 2) == [["cake, large", "2", "15.25", "30.50"], ["tea", "3", "2.60", "7.80"]]
+            assert months(sales)[0][1] == "2.50"
+        }
+        .Err(why) => panic(why)
+    }
+}
+
+test "mistakes in the file" {
+    assert read_sales("day,what,price\n2026-02-30,tea,2.50\n").why_not() == "sale 1 has no day such as 2026-12-31"
+    assert read_sales("day,what,price\n2026-02-28,tea,cheap\n").why_not() == "sale 1 has no price"
+}
+
+fn why_not(r: Result<[Sale], str>) -> str {
+    match r {
+        .Ok(_) => ""
+        .Err(why) => why
+    }
+}

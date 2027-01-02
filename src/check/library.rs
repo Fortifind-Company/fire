@@ -1,7 +1,7 @@
 //! Services from libraries in other languages, as in `service Kernel from "kernel32" { ... }`.
 //!
 //! Inside the braces types are written with their size, as C sees them. Outside, programs only see
-//! the types of Fire: `i32` is an `int`, `wstr` is a `str`, and a struct of C is a struct like others.
+//! the types of K++: `i32` is an `int`, `wstr` is a `str`, and a struct of C is a struct like others.
 
 use super::*;
 use crate::diag::c_habit;
@@ -20,7 +20,7 @@ enum At {
 /// Larger structs than this are a mistake.
 const MAX_SIZE: usize = 1 << 28;
 
-/// Only here does Fire know how structs are passed without an address.
+/// Only here does K++ know how structs are passed without an address.
 const STRUCTS_BY_VALUE: bool = cfg!(all(any(windows, unix), target_arch = "x86_64"));
 
 impl Defs {
@@ -155,7 +155,7 @@ impl Defs {
             .help(format!("declare a service of your own with what the program needs, and a layer for it that `needs {{ {name} }}`. Tests can then use another layer")))
     }
 
-    /// The type as C sees it, and what it is in Fire.
+    /// The type as C sees it, and what it is in K++.
     fn c_type(&self, t: &TypeExpr, at: At) -> Res<(CType, Type)> {
         let error = |msg: String, help: &str| Err(Diag::new(t.span, msg).help(help));
         let (n, args) = match &t.kind {
@@ -200,7 +200,7 @@ impl Defs {
             TypeKind::Map(..) => return error("C has no maps".into(), "use a struct, or a list of structs"),
             TypeKind::Fn(params, ret) => {
                 if !matches!(at, At::Param | At::Field) {
-                    return error("Fire can't call a function that C gives it here".into(), "use `Ptr` for its address");
+                    return error("K++ can't call a function that C gives it here".into(), "use `Ptr` for its address");
                 }
                 let mut in_c = Vec::new();
                 let mut own = Vec::new();
@@ -235,7 +235,7 @@ impl Defs {
             "bool" => return Ok((CType::Bool, Type::Bool)),
             "Ptr" => return Ok((CType::Ptr, Type::Struct(POINTER, Rc::default()))),
             "str" | "wstr" if at == At::CallbackResult => {
-                return error("C could still use this text when Fire has forgotten it".into(), "return a `Ptr` to memory that stays: `import \"memory\"`");
+                return error("C could still use this text when K++ has forgotten it".into(), "return a `Ptr` to memory that stays: `import \"memory\"`");
             }
             "str" | "wstr" => return Ok((CType::Text { wide: n == "wstr" }, Type::Str)),
             "bytes" | "floats" => {
@@ -259,7 +259,7 @@ impl Defs {
                     _ => STRUCTS_BY_VALUE,
                 };
                 if !how {
-                    return error("Fire can't pass whole structs on this kind of computer".into(), "write `ref` in front of it if C takes an address");
+                    return error("K++ can't pass whole structs on this kind of computer".into(), "write `ref` in front of it if C takes an address");
                 }
                 Ok((CType::Struct(*id), Type::Struct(*id, Rc::default())))
             }

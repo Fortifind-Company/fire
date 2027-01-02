@@ -1,4 +1,4 @@
-//! What the library `database` is built on: SQLite, and the way between its values and those of Fire.
+//! What the library `database` is built on: SQLite, and the way between its values and those of K++.
 
 use crate::bytes;
 use crate::ir::{DbTypes, Program};
@@ -201,7 +201,7 @@ impl Database {
     pub fn begin(&self) -> Result<(), String> {
         let is_real = self.conn.is_autocommit();
         // Without `immediate`, two programs that first read and then write would stop each other.
-        self.command(if is_real { "begin immediate" } else { "savepoint fire" })?;
+        self.command(if is_real { "begin immediate" } else { "savepoint kpp" })?;
         self.levels.borrow_mut().push(is_real);
         Ok(())
     }
@@ -218,8 +218,8 @@ impl Database {
         match (is_real, keep) {
             (true, true) => self.command("commit").inspect_err(|_| drop(self.command("rollback"))),
             (true, false) => self.command("rollback"),
-            (false, true) => self.command("release fire"),
-            (false, false) => self.command("rollback to fire; release fire"),
+            (false, true) => self.command("release kpp"),
+            (false, false) => self.command("rollback to kpp; release kpp"),
         }
     }
 
@@ -430,7 +430,7 @@ fn write_name(name: &str, out: &mut String) {
     out.push('"');
 }
 
-// ---- from Fire to SQL ----
+// ---- from K++ to SQL ----
 
 fn sql_value(types: DbTypes, kind: u16, v: Option<Value>) -> Value {
     Value::Variant(kind, types.value, v.into_iter().collect())
@@ -562,7 +562,7 @@ pub fn update(p: &Program, types: DbTypes, table: &str, row: &Value) -> Result<V
     Ok(sql(types, text, values))
 }
 
-// ---- from SQL to Fire ----
+// ---- from SQL to K++ ----
 
 /// Rows travel as bytes: for each value its kind, and then a number, or a length and the text.
 fn write_cell(v: ValueRef, out: &mut Vec<u8>) {

@@ -20,14 +20,14 @@ fn with(body: &str, want: &str) {
     program(&format!("{START}fn work() -> Result<(), str> needs {{ Db }} {{\nmake()?\n{body}\n.Ok(())\n}}\nfn main() {{ provide {{ MemDb }} {{ match work() {{ .Ok(_) => {{}}, .Err(why) => print(\"error: ${{why}}\") }} }} }}"), want);
 }
 
-/// `fire check` finds this mistake in `body`.
+/// `kpp check` finds this mistake in `body`.
 fn wrong(body: &str, want: &str) {
     rejects(&format!("{START}fn work() -> Result<(), str> needs {{ Db }} {{\nmake()?\n{body}\n.Ok(())\n}}"), want);
 }
 
-/// A path for a new file, written as in Fire.
+/// A path for a new file, written as in K++.
 fn new_file(name: &str) -> (PathBuf, String) {
-    let path = std::env::temp_dir().join(format!("fire-db-{}-{name}", std::process::id()));
+    let path = std::env::temp_dir().join(format!("kpp-db-{}-{name}", std::process::id()));
     remove(&path);
     let text = path.to_str().unwrap().replace('\\', "/");
     (path, text)
@@ -172,8 +172,8 @@ Result.Err(`update` finds the row by its field `id`, and this has none)",
     );
     // Without `Fs`, SQL can't reach files either.
     with(
-        "print(Db.run(\"attach ${\"fire-test-x.db\"} as other\"))
-         print(Db.run(\"vacuum into ${\"fire-test-x.db\"}\"))
+        "print(Db.run(\"attach ${\"kpp-test-x.db\"} as other\"))
+         print(Db.run(\"vacuum into ${\"kpp-test-x.db\"}\"))
          print(Db.run(\"vacuum\"))",
         "Result.Err(\"a database in memory can't reach files\")\nResult.Err(\"a database in memory can't reach files\")\nResult.Ok(Changes { count: 0, id: 0 })",
     );

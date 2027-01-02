@@ -1,4 +1,4 @@
-// Shows the mistakes that `fire check` finds, and runs programs and tests.
+// Shows the mistakes that `kpp check` finds, and runs programs and tests.
 
 const { execFile } = require('child_process')
 const fs = require('fs')
@@ -6,9 +6,9 @@ const os = require('os')
 const path = require('path')
 const vscode = require('vscode')
 
-const WEBSITE = 'https://fortifind-company.github.io/fire/docs/'
+const WEBSITE = 'https://fortifind-company.github.io/kpp/docs/'
 const WINDOWS = process.platform === 'win32'
-const PROGRAM = WINDOWS ? 'fire.exe' : 'fire'
+const PROGRAM = WINDOWS ? 'kpp.exe' : 'kpp'
 
 /** What each checked file has: its path, and the mistakes by the file they are in. */
 const found = new Map()
@@ -19,16 +19,16 @@ let mistakes
 let missingShown = false
 
 function activate(context) {
-  mistakes = vscode.languages.createDiagnosticCollection('fire')
+  mistakes = vscode.languages.createDiagnosticCollection('kpp')
   context.subscriptions.push(
     mistakes,
     vscode.workspace.onDidOpenTextDocument(check),
     vscode.workspace.onDidSaveTextDocument(check),
     vscode.workspace.onDidCloseTextDocument((document) => forget(document.uri.fsPath)),
     vscode.workspace.onDidGrantWorkspaceTrust(checkAll),
-    vscode.workspace.onDidChangeConfiguration((change) => change.affectsConfiguration('fire') && checkAll()),
-    vscode.commands.registerCommand('fire.run', (file) => start('run', file)),
-    vscode.commands.registerCommand('fire.test', (file) => start('test', file))
+    vscode.workspace.onDidChangeConfiguration((change) => change.affectsConfiguration('kpp') && checkAll()),
+    vscode.commands.registerCommand('kpp.run', (file) => start('run', file)),
+    vscode.commands.registerCommand('kpp.test', (file) => start('test', file))
   )
   checkAll()
 }
@@ -38,12 +38,12 @@ function checkAll() {
   vscode.workspace.textDocuments.forEach(check)
 }
 
-/** Where Fire is. Only whole paths count, so that a folder can't bring its own `fire`. */
-async function findFire() {
-  const own = vscode.workspace.getConfiguration('fire').get('path')
+/** Where K++ is. Only whole paths count, so that a folder can't bring its own `kpp`. */
+async function findKpp() {
+  const own = vscode.workspace.getConfiguration('kpp').get('path')
   if (own) return isFile(own) ? own : undefined
   // The docs put it into the last one. An editor that was open before doesn't have that in its PATH yet.
-  const docs = path.join(os.homedir(), WINDOWS ? 'fire' : '.local/bin')
+  const docs = path.join(os.homedir(), WINDOWS ? 'kpp' : '.local/bin')
   for (const folder of [...(process.env.PATH || '').split(path.delimiter), docs]) {
     const file = path.join(folder, PROGRAM)
     if (path.isAbsolute(folder) && isFile(file)) return file
@@ -51,7 +51,7 @@ async function findFire() {
   return WINDOWS ? fromWindows() : undefined
 }
 
-/** A folder can have the name `fire` too. */
+/** A folder can have the name `kpp` too. */
 function isFile(file) {
   try {
     return fs.statSync(file).isFile()
@@ -60,10 +60,10 @@ function isFile(file) {
   }
 }
 
-/** The one that `fire setup` was run with. */
+/** The one that `kpp setup` was run with. */
 function fromWindows() {
   const reg = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'reg.exe')
-  const key = 'HKCU\\Software\\Classes\\Fire.Program\\shell\\run\\command'
+  const key = 'HKCU\\Software\\Classes\\Kpp.Program\\shell\\run\\command'
   return new Promise((done) =>
     execFile(reg, ['query', key, '/ve'], { windowsHide: true }, (_, out) => {
       const file = /REG_SZ\s+"([^"]+)"/.exec(out || '')?.[1]
@@ -74,29 +74,29 @@ function fromWindows() {
 
 async function missing() {
   if (process.platform === 'darwin') {
-    vscode.window.showInformationMessage('Fire runs on Windows and Linux so far. On a Mac, its files only have colors.')
+    vscode.window.showInformationMessage('K++ runs on Windows and Linux so far. On a Mac, its files only have colors.')
     return
   }
   const choose = `Choose ${PROGRAM}`
   const choice = await vscode.window.showErrorMessage(
-    `Fire was not found on this computer. Get it from the website, or choose where ${PROGRAM} is.`,
-    'Get Fire',
+    `K++ was not found on this computer. Get it from the website, or choose where ${PROGRAM} is.`,
+    'Get K++',
     choose
   )
-  if (choice === 'Get Fire') vscode.env.openExternal(vscode.Uri.parse(WEBSITE))
+  if (choice === 'Get K++') vscode.env.openExternal(vscode.Uri.parse(WEBSITE))
   if (choice !== choose) return
   const files = await vscode.window.showOpenDialog({ title: `Where is ${PROGRAM}?`, openLabel: 'Use this' })
-  if (files) await vscode.workspace.getConfiguration('fire').update('path', files[0].fsPath, vscode.ConfigurationTarget.Global)
+  if (files) await vscode.workspace.getConfiguration('kpp').update('path', files[0].fsPath, vscode.ConfigurationTarget.Global)
 }
 
 async function check(document) {
-  if (document.languageId !== 'fire' || document.uri.scheme !== 'file' || !vscode.workspace.isTrusted) return
+  if (document.languageId !== 'kpp' || document.uri.scheme !== 'file' || !vscode.workspace.isTrusted) return
   const file = document.uri.fsPath
-  if (!vscode.workspace.getConfiguration('fire').get('check')) return forget(file)
+  if (!vscode.workspace.getConfiguration('kpp').get('check')) return forget(file)
   const turn = ++checks
   newest.set(file, turn)
-  const fire = await findFire()
-  if (!fire) {
+  const kpp = await findKpp()
+  if (!kpp) {
     if (!missingShown) {
       missingShown = true
       missing()
@@ -104,7 +104,7 @@ async function check(document) {
     return
   }
   const options = { cwd: path.dirname(file), windowsHide: true, timeout: 20000, maxBuffer: 1 << 24 }
-  execFile(fire, ['check', file], options, (_, _out, errors) => {
+  execFile(kpp, ['check', file], options, (_, _out, errors) => {
     if (newest.get(file) !== turn) return
     const before = found.get(file)
     found.set(file, byFile(read(errors), file))
@@ -119,7 +119,7 @@ function forget(file) {
   show(before)
 }
 
-/** The mistakes in the text that `fire check` writes. Lines and columns start at 0. */
+/** The mistakes in the text that `kpp check` writes. Lines and columns start at 0. */
 function read(text) {
   const all = []
   for (const part of text.replace(/\r\n/g, '\n').split(/^(?=error: )/m)) {
@@ -131,7 +131,7 @@ function read(text) {
       continue
     }
     const [, file, line, column] = /--> (.+):(\d+):(\d+)$/.exec(lines[at])
-    // Fire counts letters, and editors count the units of UTF-16.
+    // K++ counts letters, and editors count the units of UTF-16.
     const letters = [...(lines[at + 2] || '').replace(/^\d+ \| /, '')]
     const units = (count) => letters.slice(0, count).join('').length
     const marks = /\^+/.exec(lines[at + 3] || '')?.[0].length || 1
@@ -152,7 +152,7 @@ function byFile(all, own) {
   for (const m of all) {
     const range = new vscode.Range(m.line, m.from, m.line, m.to)
     const diagnostic = new vscode.Diagnostic(range, m.message, vscode.DiagnosticSeverity.Error)
-    diagnostic.source = 'fire'
+    diagnostic.source = 'kpp'
     const file = path.normalize(m.file || own)
     files.set(file, [...(files.get(file) || []), diagnostic])
   }
@@ -172,18 +172,18 @@ function show(...changed) {
 
 async function start(what, uri) {
   const document = uri ? await vscode.workspace.openTextDocument(uri) : vscode.window.activeTextEditor?.document
-  if (document?.languageId !== 'fire' || document.uri.scheme !== 'file') return
+  if (document?.languageId !== 'kpp' || document.uri.scheme !== 'file') return
   if (!vscode.workspace.isTrusted) {
     vscode.window.showErrorMessage('Trust this folder first. Programs can change files on this computer.')
     return
   }
   if (document.isDirty && !(await document.save())) return
-  const fire = await findFire()
-  if (!fire) return missing()
+  const kpp = await findKpp()
+  if (!kpp) return missing()
   const file = document.uri.fsPath
   // Without a shell in between, every name of a file works.
-  const execution = new vscode.ProcessExecution(fire, [what, file], { cwd: path.dirname(file) })
-  const task = new vscode.Task({ type: 'fire', what, file }, vscode.TaskScope.Workspace, `${what} ${path.basename(file)}`, 'fire', execution, [])
+  const execution = new vscode.ProcessExecution(kpp, [what, file], { cwd: path.dirname(file) })
+  const task = new vscode.Task({ type: 'kpp', what, file }, vscode.TaskScope.Workspace, `${what} ${path.basename(file)}`, 'kpp', execution, [])
   task.presentationOptions = { clear: true, focus: what === 'run', panel: vscode.TaskPanelKind.Shared }
   return launch(task)
 }
@@ -206,4 +206,4 @@ async function launch(task, again = true) {
   look()
 }
 
-module.exports = { activate, findFire, read }
+module.exports = { activate, findKpp, read }

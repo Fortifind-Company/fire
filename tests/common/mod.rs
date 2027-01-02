@@ -1,4 +1,4 @@
-//! Runs the real `fire` command on small programs.
+//! Runs the real `kpp` command on small programs.
 #![allow(dead_code)]
 
 use std::io::{Read, Write};
@@ -10,8 +10,8 @@ use std::time::Duration;
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
-pub fn fire(args: &[&str], input: &str) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_fire"))
+pub fn kpp(args: &[&str], input: &str) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kpp"))
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -22,12 +22,12 @@ pub fn fire(args: &[&str], input: &str) -> Output {
     child.wait_with_output().unwrap()
 }
 
-/// Exit success, stdout and stderr of `fire <cmd>` on a program.
+/// Exit success, stdout and stderr of `kpp <cmd>` on a program.
 pub fn on(cmd: &str, code: &str) -> (bool, String, String) {
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!("fire-test-{}-{n}.fire", std::process::id()));
+    let path = std::env::temp_dir().join(format!("kpp-test-{}-{n}.kpp", std::process::id()));
     std::fs::write(&path, code).unwrap();
-    let o = fire(&[cmd, path.to_str().unwrap()], "");
+    let o = kpp(&[cmd, path.to_str().unwrap()], "");
     std::fs::remove_file(&path).unwrap();
     let text = |b: Vec<u8>| String::from_utf8(b).unwrap().replace("\r\n", "\n");
     (o.status.success(), text(o.stdout), text(o.stderr))
@@ -90,7 +90,7 @@ pub fn free_port() -> u16 {
 
 /// A place for the files of one test.
 pub fn folder(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("fire-test-{}-{name}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("kpp-test-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -102,9 +102,9 @@ pub fn start_server(dir: &Path, code: &str) -> (Running, u16) {
 
 pub fn start_server_with(dir: &Path, code: &str, more: &[&str]) -> (Running, u16) {
     let port = free_port();
-    let file = dir.join("server.fire");
+    let file = dir.join("server.kpp");
     std::fs::write(&file, code).unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_fire"))
+    let child = Command::new(env!("CARGO_BIN_EXE_kpp"))
         .args(["run", file.to_str().unwrap(), &format!("127.0.0.1:{port}")])
         .args(more)
         .stdout(Stdio::piped())

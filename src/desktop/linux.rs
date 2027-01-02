@@ -1,4 +1,4 @@
-//! Windows with GTK 3 and WebKitGTK. They are only loaded when a program opens a window, so that Fire
+//! Windows with GTK 3 and WebKitGTK. They are only loaded when a program opens a window, so that K++
 //! also runs where they aren't installed, such as on servers.
 
 use super::{icon, is_draft, is_own, keys, remember, remembered, script, Act, Change, Item, Look, Pick, Report};
@@ -194,7 +194,7 @@ pub fn start() -> Result<(), String> {
             Err(e) => return drop(out.send(Err(format!("{e}; {HELP}")))),
         }
         let name = std::env::current_exe().ok().and_then(|p| Some(p.file_stem()?.to_string_lossy().into_owned()));
-        (g().g_set_prgname)(c(name.as_deref().unwrap_or("fire")).into_raw());
+        (g().g_set_prgname)(c(name.as_deref().unwrap_or("kpp")).into_raw());
         if (g().gtk_init_check)(null_mut(), null_mut()) == 0 {
             return drop(out.send(Err("there is no screen to open a window on".to_string())));
         }
@@ -566,7 +566,7 @@ pub fn say(title: &str, words: &str, is_question: bool) -> bool {
 
 /// On a thread of its own, because it can take long when nothing on this computer shows notes.
 pub fn notify(title: &str, words: &str) {
-    let name = shown(|s| s.look.title.clone()).unwrap_or("Fire".to_string());
+    let name = shown(|s| s.look.title.clone()).unwrap_or("K++".to_string());
     // What shows it may read HTML in the text.
     let words = words.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let (name, title, words) = (c(&name), c(title), c(&words));

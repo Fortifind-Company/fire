@@ -1,0 +1,146 @@
+// A desktop app with its own window, menus, shortcuts and dialogs: a small editor for text files.
+//   kpp run examples/notes.kpp
+//   kpp build examples/notes.kpp     makes notes.exe, with notes.png as its icon
+
+import "ui"
+import "desktop"
+
+struct State { path: str?, text: str, saved: str, recent: [str] }
+struct Editor { text: str }
+
+enum Msg { New, Open, Reopen(str), Save, SaveAs, Write(str), CopyAll, About, Close }
+
+fn empty() -> State { State { path: none, text: "", saved: "", recent: [] } }
+
+fn file_name(path: str) -> str {
+    let parts = path.replace("\\", "/").split("/")
+    parts[parts.len() - 1]
+}
+
+// Whether the text on the screen may go away.
+fn may_leave(state: State) -> bool needs { Desktop } {
+    state.text == state.saved || Desktop.ask("Throw away your changes?", "The text has changes that aren't saved.")
+}
+
+fn load(state: State, path: str) -> State needs { Desktop, Fs } {
+    match Fs.read_text(path) {
+        some(text) => State { path: some(path), text: text, saved: text, recent: [path] + state.recent.filter(p => p != path) }
+        none => {
+            Desktop.tell("This file can't be opened", "${file_name(path)} isn't there, or isn't text.")
+            State { ..state, recent: state.recent.filter(p => p != path) }
+        }
+    }
+}
+
+fn save(state: State, path: str) -> State needs { Desktop, Fs } {
+    if !Fs.write_text(path, state.text) {
+        Desktop.tell("Not saved", "${path} can't be written.")
+        return state
+    }
+    State { ..state, path: some(path), saved: state.text }
+}
+
+fn save_as(state: State) -> State needs { Desktop, Fs } {
+    match Desktop.save_file("Save the note", "note.txt", ["txt", "md"]) {
+        some(path) => save(state, path)
+        none => state
+    }
+}
+
+fn update(state: State, msg: Msg) -> State needs { Desktop, Fs } {
+    match msg {
+        .New => if may_leave(state) { State { ..empty(), recent: state.recent } } else { state }
+        .Open => {
+            if !may_leave(state) { return state }
+            match Desktop.open_file("Open a note", ["txt", "md"]) {
+                some(path) => load(state, path)
+                none => state
+            }
+        }
+        .Reopen(path) => if may_leave(state) { load(state, path) } else { state }
+        .Save => match state.path {
+            some(path) => save(state, path)
+            none => save_as(state)
+        }
+        .SaveAs => save_as(state)
+        .Write(text) => State { ..state, text: text }
+        .CopyAll => {
+            Desktop.copy(state.text)
+            Desktop.notify("Copied", "The whole note is ready to be pasted.")
+            state
+        }
+        .About => {
+            Desktop.tell("Notes", "A small editor, written in K++.")
+            state
+        }
+        .Close => {
+            if may_leave(state) { Desktop.close() }
+            state
+        }
+    }
+}
+
+fn view(state: State) -> Page {
+    let name = match state.path { some(p) => file_name(p), none => "New note" }
+    let sign = if state.text == state.saved { "" } else { " •" }
+    let words = state.text.replace("\n", " ").split(" ").filter(w => w != "").len()
+    page("${name}${sign} - Notes", theme(.Night), [
+        workspace([
+            row([icon_button(.Plus, "New", Msg.New), icon_button(.Folder, "Open", Msg.Open), icon_button(.Save, "Save", Msg.Save)])
+            , quiet(if state.recent.len() == 0 { "Files that you open appear here." } else { "Opened before" })
+            , stack(state.recent.map(p => {
+                let open = button(file_name(p), Msg.Reopen(p)).key(p)
+                // The one that is open now stands out.
+                if state.path == some(p) { open.primary() } else { open }
+            }))
+        ], [
+            long_field(name, "text").value(state.text).sends(Msg.Write(""))
+            , quiet("${words} words, ${state.text.len()} characters").announced()
+        ])
+    ])
+}
+
+fn notes() -> AppWindow {
+    window("Notes", 980, 680).with_least_size(420, 320).with_dark_frame()
+        .with_menu("File", [
+            command("New", "Ctrl+N", Msg.New), command("Open...", "Ctrl+O", Msg.Open), menu_line()
+            , command("Save", "Ctrl+S", Msg.Save), command("Save as...", "Ctrl+Shift+S", Msg.SaveAs), menu_line()
+            , command("Close", "Ctrl+W", Msg.Close)
+        ])
+        .with_menu("Edit", [command("Copy everything", "Ctrl+Shift+C", Msg.CopyAll)])
+        .with_menu("View", [fullscreen_command("Full screen")])
+        .with_menu("Help", [command("About Notes", "F1", Msg.About)])
+        .with_close(Msg.Close)
+}
+
+fn main() needs { Desktop, Fs, Random } {
+    match run_app(notes(), app(empty(), (s, m) => update(s, m), view)) {
+        .Ok(_) => {}
+        .Err(why) => print(why)
+    }
+}
+
+test "writes, saves and opens" {
+    provide { MemFs, FakeDesktop(["a.txt", "no", "yes", "a.txt", ""]) } {
+        let mut state = update(empty(), .Write("hello you"))
+        assert shows(view(state), "2 words")
+        state = update(state, .Save)
+        assert Fs.read_text("a.txt") == some("hello you")
+        assert view(state).title == "a.txt - Notes"
+        state = update(state, .Write("other"))
+        assert view(state).title == "a.txt • - Notes"
+        // First the person says no, then yes.
+        assert update(state, .New) == state
+        state = update(state, .New)
+        assert state.text == "" && state.path == none
+        state = update(state, .Open)
+        assert state.text == "hello you" && state.recent == ["a.txt"]
+        assert update(state, .Open) == state
+    }
+}
+
+test "says what can't be opened" {
+    provide { MemFs, FakeDesktop([]) } {
+        assert update(State { ..empty(), recent: ["gone.txt"] }, .Reopen("gone.txt")).recent == []
+    }
+}

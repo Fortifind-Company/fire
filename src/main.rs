@@ -1,4 +1,4 @@
-//! The `fire` command.
+//! The `kpp` command.
 
 mod ahead;
 mod ast;
@@ -56,35 +56,35 @@ use std::sync::Arc;
 static ALLOCATOR: memory::Memory = memory::Memory;
 
 const HELP: &str = "\
-The Fire programming language
+The K++ programming language
 
 Usage:
-  fire                      start the REPL
-  fire run <file> [args]    check a program and run its `main`
-  fire test <file> [text]   run its tests, or only those with `text` in the name
-  fire check <file>         look for errors without running anything
-  fire new [kind] [file]    start with a template: landing, dashboard, settings or editor
-  fire build <file> [app]   make a program that runs on computers without Fire
-  fire guide [topic]        how to write Fire, on two pages. A topic, such as `web` or `sort_by`,
-                            tells more, and `all` everything
-  fire mcp                  let AI apps such as Claude and Cursor use Fire
-  fire setup                let Windows know .fire files: their icon, and what opens them.
-                            `fire setup remove` takes it back
-  fire licenses             show the license of Fire and of the packages inside
-  fire help                 show this message
-  fire version              show the version
+  kpp                      start the REPL
+  kpp run <file> [args]    check a program and run its `main`
+  kpp test <file> [text]   run its tests, or only those with `text` in the name
+  kpp check <file>         look for errors without running anything
+  kpp new [kind] [file]    start with a template: landing, dashboard, settings or editor
+  kpp build <file> [app]   make a program that runs on computers without K++
+  kpp guide [topic]        how to write K++, on two pages. A topic, such as `web` or `sort_by`,
+                           tells more, and `all` everything
+  kpp mcp                  let AI apps such as Claude and Cursor use K++
+  kpp setup                let Windows know .kpp files: their icon, and what opens them.
+                           `kpp setup remove` takes it back
+  kpp licenses             show the license of K++ and of the packages inside
+  kpp help                 show this message
+  kpp version              show the version
 ";
 
-/// They have to come along with every copy of Fire, so also with every app.
+/// They have to come along with every copy of K++, so also with every app.
 const LICENSES: [&str; 2] = [include_str!("../LICENSE"), include_str!("../THIRD-PARTY-NOTICES.txt")];
 
 /// What shows them in an app, whose other arguments are all for its program.
-const APP_LICENSES: &str = "--fire-licenses";
+const APP_LICENSES: &str = "--kpp-licenses";
 
 /// More at once wouldn't help anyone, and fills the memory of a small AI model.
 const MAX_ERRORS: usize = 10;
 
-/// Deep recursion in Fire code uses this stack. It is reserved, not used up front.
+/// Deep recursion in K++ code uses this stack. It is reserved, not used up front.
 const STACK_SIZE: usize = 1 << 30;
 
 fn main() -> ExitCode {
@@ -119,7 +119,7 @@ fn start() -> ExitCode {
             true
         }
         ["run", file, args @ ..] => run(&disk, file, args, u32::MAX),
-        // What "Run with Fire" in the Explorer does.
+        // What "Run with K++" in the Explorer does.
         ["run-window", file] => {
             let ok = run(&disk, file, &[], u32::MAX);
             keep_window();
@@ -148,7 +148,7 @@ fn start() -> ExitCode {
             true
         }
         ["version" | "--version" | "-V"] => {
-            println!("fire {}", env!("CARGO_PKG_VERSION"));
+            println!("kpp {}", env!("CARGO_PKG_VERSION"));
             true
         }
         _ => {
@@ -187,7 +187,7 @@ fn licenses() -> bool {
 
 /// The items every program starts with. The files here are the `diag::BUILT_IN` first ones.
 fn prelude(sources: &mut Sources) -> Vec<Item> {
-    let items = parse(sources, "<prelude>", include_str!("prelude.fire")).expect("the prelude parses");
+    let items = parse(sources, "<prelude>", include_str!("prelude.kpp")).expect("the prelude parses");
     // Their texts come when a program imports them.
     for (name, _) in LIBRARIES {
         sources.add(name, "");
@@ -197,14 +197,14 @@ fn prelude(sources: &mut Sources) -> Vec<Item> {
 
 /// Programs to start with: their name, what they are for, and their text.
 const TEMPLATES: [(&str, &str, &str); 4] = [
-    ("landing", "a website for a product, with prices and questions", include_str!("../templates/landing.fire")),
-    ("dashboard", "numbers, a chart and lists, as a desktop app or website", include_str!("../templates/dashboard.fire")),
-    ("settings", "a desktop app with settings that are kept in a file", include_str!("../templates/settings.fire")),
-    ("editor", "a desktop app for text files, with menus and dialogs", include_str!("../examples/notes.fire")),
+    ("landing", "a website for a product, with prices and questions", include_str!("../templates/landing.kpp")),
+    ("dashboard", "numbers, a chart and lists, as a desktop app or website", include_str!("../templates/dashboard.kpp")),
+    ("settings", "a desktop app with settings that are kept in a file", include_str!("../templates/settings.kpp")),
+    ("editor", "a desktop app for text files, with menus and dialogs", include_str!("../examples/notes.kpp")),
 ];
 
 fn templates() -> bool {
-    println!("Start with one of these, as in `fire new dashboard`:\n");
+    println!("Start with one of these, as in `kpp new dashboard`:\n");
     for (name, about, _) in TEMPLATES {
         println!("  {name:10} {about}");
     }
@@ -218,15 +218,15 @@ fn new(kind: &str, file: Option<&str>) -> bool {
         templates();
         return false;
     };
-    let file = file.map_or(format!("{name}.fire"), str::to_string);
-    let file = if file.ends_with(".fire") { file } else { file + ".fire" };
+    let file = file.map_or(format!("{name}.kpp"), str::to_string);
+    let file = if file.ends_with(".kpp") { file } else { file + ".kpp" };
     let stem = Path::new(&file).file_stem().unwrap_or_default().to_string_lossy();
     // The lines at the top that say how to run it name the new file.
-    let text = text.replace("examples/notes.fire", &file).replace("notes.exe", &format!("{stem}.exe")).replace("notes.png", &format!("{stem}.png"));
-    let text = text.replace(&format!(" {name}.fire"), &format!(" {file}"));
+    let text = text.replace("examples/notes.kpp", &file).replace("notes.exe", &format!("{stem}.exe")).replace("notes.png", &format!("{stem}.png"));
+    let text = text.replace(&format!(" {name}.kpp"), &format!(" {file}"));
     let made = std::fs::File::create_new(&file).and_then(|mut f| f.write_all(text.as_bytes()));
     match &made {
-        Ok(_) => println!("made {file}\n\nTry it with: fire run {file}"),
+        Ok(_) => println!("made {file}\n\nTry it with: kpp run {file}"),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => eprintln!("error: {file} is there already, and stays as it is"),
         Err(e) => eprintln!("error: can't write {file}: {e}"),
     }
@@ -236,22 +236,22 @@ fn new(kind: &str, file: Option<&str>) -> bool {
 /// The names in these files give way to those of a program.
 const _: () = assert!(LIBRARIES.len() as u32 + 1 == diag::BUILT_IN);
 
-/// `import "ui"` adds a library that is part of Fire and written in it.
+/// `import "ui"` adds a library that is part of K++ and written in it.
 const LIBRARIES: [(&str, fn() -> String); 14] = [
     ("ui", ui_library),
-    ("crypto", || include_str!("crypto.fire").to_string()),
-    ("learn", || include_str!("learn.fire").to_string()),
-    ("dates", || include_str!("lib/dates.fire").to_string()),
-    ("patterns", || include_str!("lib/patterns.fire").to_string()),
-    ("csv", || include_str!("lib/csv.fire").to_string()),
-    ("math", || include_str!("lib/math.fire").to_string()),
-    ("collections", || include_str!("lib/collections.fire").to_string()),
-    ("text", || include_str!("lib/text.fire").to_string()),
-    ("terminal", || include_str!("lib/terminal.fire").to_string()),
-    ("memory", || include_str!("lib/memory.fire").to_string()),
-    ("python", || include_str!("lib/python.fire").to_string()),
-    ("desktop", || include_str!("lib/desktop.fire").to_string()),
-    ("database", || include_str!("lib/database.fire").to_string()),
+    ("crypto", || include_str!("crypto.kpp").to_string()),
+    ("learn", || include_str!("learn.kpp").to_string()),
+    ("dates", || include_str!("lib/dates.kpp").to_string()),
+    ("patterns", || include_str!("lib/patterns.kpp").to_string()),
+    ("csv", || include_str!("lib/csv.kpp").to_string()),
+    ("math", || include_str!("lib/math.kpp").to_string()),
+    ("collections", || include_str!("lib/collections.kpp").to_string()),
+    ("text", || include_str!("lib/text.kpp").to_string()),
+    ("terminal", || include_str!("lib/terminal.kpp").to_string()),
+    ("memory", || include_str!("lib/memory.kpp").to_string()),
+    ("python", || include_str!("lib/python.kpp").to_string()),
+    ("desktop", || include_str!("lib/desktop.kpp").to_string()),
+    ("database", || include_str!("lib/database.kpp").to_string()),
 ];
 
 /// The library that declares this function or type, for a program that doesn't import it.
@@ -265,8 +265,8 @@ pub fn library_with(name: &str) -> Option<&'static str> {
 
 /// What to do about an import that isn't there.
 fn missing_import(path: &str) -> Option<String> {
-    let own = path.ends_with(".fire");
-    let instead = match path.trim_end_matches(".fire") {
+    let own = path.ends_with(".kpp");
+    let instead = match path.trim_end_matches(".kpp") {
         "re" | "regex" | "regexp" => "patterns",
         "datetime" | "date" | "time" | "calendar" => "dates",
         "statistics" | "stats" | "maths" | "numpy" | "numbers" => "math",
@@ -280,10 +280,13 @@ fn missing_import(path: &str) -> Option<String> {
         name => name,
     };
     if LIBRARIES.iter().any(|(name, _)| *name == instead) {
-        return Some(format!("write `import \"{instead}\"`, which comes with Fire"));
+        return Some(format!("write `import \"{instead}\"`, which comes with K++"));
+    }
+    if let Some(name) = path.strip_suffix(".fire") {
+        return Some(format!("K++ was called Fire before, and its files end with `.kpp` now: `import \"{name}.kpp\"`"));
     }
     let names: Vec<String> = LIBRARIES.iter().map(|(name, _)| format!("`{name}`")).collect();
-    (!own).then(|| format!("what comes with Fire is {}; your own files end with `.fire`", names.join(" ")))
+    (!own).then(|| format!("what comes with K++ is {}; your own files end with `.kpp`", names.join(" ")))
 }
 
 /// The style and script of its pages are texts in it.
@@ -294,7 +297,7 @@ fn ui_library() -> String {
         let short = lines.collect::<Vec<_>>().join("\n");
         short.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$")
     };
-    include_str!("ui/ui.fire")
+    include_str!("ui/ui.kpp")
         .replace("@ui.css", &text(include_str!("ui/ui.css")))
         .replace("@ui.js", &text(include_str!("ui/ui.js")))
 }
@@ -417,7 +420,7 @@ fn compile<'p>(p: &'p ir::Program, sources: &Sources, roots: impl Iterator<Item 
 
 fn main_of(p: &ir::Program, file: &str) -> Option<usize> {
     if p.main.is_none() {
-        eprintln!("error: {file} has no `main` function\n  help: add `fn main() {{ ... }}`, or use `fire test`");
+        eprintln!("error: {file} has no `main` function\n  help: add `fn main() {{ ... }}`, or use `kpp test`");
     }
     p.main
 }
@@ -491,7 +494,7 @@ fn run(files: &Files, file: &str, args: &[&str], real: u32) -> bool {
         let name = &p.service_names[*service];
         let help = match p.libraries.contains_key(service) {
             true => runtime::NO_LIBRARIES.to_string(),
-            false => format!("try it with a layer in a `test`, or ask the person to connect Fire with `fire mcp --allow {name}`"),
+            false => format!("try it with a layer in a `test`, or ask the person to connect K++ with `kpp mcp --allow {name}`"),
         };
         let error = Diag::new(*span, format!("this program isn't allowed to use `{name}`")).help(help);
         eprint!("{}", sources.render(&error));

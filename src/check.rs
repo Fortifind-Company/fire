@@ -246,7 +246,7 @@ const BUILTIN_TYPES: &[&str] = &["int", "float", "bool", "str", "bytes", "floats
 const BYTES: Type = Type::Packed(Packed::Bytes);
 const FLOATS: Type = Type::Packed(Packed::Floats);
 
-/// How many services `fire run` provides, counted from the top of the prelude.
+/// How many services `kpp run` provides, counted from the top of the prelude.
 pub const REAL_SERVICES: usize = 11;
 pub const REAL_NAMES: [&str; REAL_SERVICES] =
     ["Console", "Fs", "Clock", "Random", "Env", "Http", "Server", "Window", "Process", "Net", "Desktop"];
@@ -1999,7 +1999,7 @@ impl<'a> Cx<'a> {
             ExprKind::Call(callee, args) => return self.call(callee, args, span, want),
             ExprKind::Mut(_) => {
                 return Err(Diag::new(span, "`mut` here is only for functions from libraries that change a value")
-                    .help("a function of Fire returns what it changes: `x = f(x)`"));
+                    .help("a function of K++ returns what it changes: `x = f(x)`"));
             }
             ExprKind::Not(x) => (Kind::Not(Box::new(self.check(x, &Type::Bool)?)), Type::Bool),
             ExprKind::Neg(x) => {

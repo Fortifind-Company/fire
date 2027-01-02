@@ -1,4 +1,4 @@
-# The same as library.fire, with ctypes.
+# The same as library.kpp, with ctypes.
 import ctypes
 import ctypes.util
 import sys

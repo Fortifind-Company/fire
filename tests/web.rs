@@ -156,7 +156,7 @@ fn is_error(r: Result<Response, str>) -> bool {{ match r {{ .Ok(_) => false, .Er
 Result.Err(\"can't get ftp://x: the address must start with http:// or https://\")\ntrue"
         ),
     );
-    let taken = fire(&["run", dir.join("server.fire").to_str().unwrap(), &format!("127.0.0.1:{port}")], "");
+    let taken = kpp(&["run", dir.join("server.kpp").to_str().unwrap(), &format!("127.0.0.1:{port}")], "");
     let out = String::from_utf8_lossy(&taken.stdout);
     assert!(out.contains("can't listen on"), "{out}");
 }
@@ -286,28 +286,34 @@ fn standalone_apps() {
     let dir = folder("secret-place");
     std::fs::create_dir_all(dir.join("lib")).unwrap();
     let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
-    write("lib/a.fire", "import \"b.fire\"\nfn a() -> int { b() + 1 }");
-    write("lib/b.fire", "fn b() -> int { 41 }");
+    write("lib/a.kpp", "import \"b.kpp\"\nfn a() -> int { b() + 1 }");
+    write("lib/b.kpp", "fn b() -> int { 41 }");
     write(
-        "tool.fire",
-        "import \"lib/a.fire\"\nimport \"lib/../lib/b.fire\"\nfn main() needs { Env, Console } {
+        "tool.kpp",
+        "import \"lib/a.kpp\"\nimport \"lib/../lib/b.kpp\"\nfn main() needs { Env, Console } {
     print(\"${a()} ${Env.args()} ${Console.read_line()}\")\n    if Env.args().len() > 1 { print([1][b()]) }\n}",
     );
     let app = dir.join(format!("tool{}", std::env::consts::EXE_SUFFIX));
     let build = |to: &str| {
-        let o = fire(&["build", dir.join("tool.fire").to_str().unwrap(), dir.join(to).to_str().unwrap()], "");
+        let o = kpp(&["build", dir.join("tool.kpp").to_str().unwrap(), dir.join(to).to_str().unwrap()], "");
         (o.status.success(), String::from_utf8(o.stderr).unwrap())
     };
     assert!(build("tool").0);
     // An app may be replaced, other files not.
     assert!(build("tool").0);
+    // Also one that was made when K++ had its old name.
+    let mut old = std::fs::read(&app).unwrap();
+    let end = old.len() - 8;
+    old[end..].copy_from_slice(b"FIRE\0APP");
+    std::fs::write(&app, old).unwrap();
+    assert!(build("tool").0);
     write("mine.txt", "important");
     let (ok, err) = build("mine.txt");
-    assert!(!ok && err.contains("wasn't made by `fire build`"), "{err}");
+    assert!(!ok && err.contains("wasn't made by `kpp build`"), "{err}");
     assert_eq!(std::fs::read_to_string(dir.join("mine.txt")).unwrap(), "important");
 
     std::fs::remove_dir_all(dir.join("lib")).unwrap();
-    std::fs::remove_file(dir.join("tool.fire")).unwrap();
+    std::fs::remove_file(dir.join("tool.kpp")).unwrap();
     let run = |args: &[&str]| {
         let mut child = Command::new(&app)
             .args(args)
@@ -319,18 +325,18 @@ fn standalone_apps() {
         child.stdin.take().unwrap().write_all(b"hi\n").unwrap();
         child.wait_with_output().unwrap()
     };
-    // The arguments are the program's, even if `fire` would know them.
+    // The arguments are the program's, even if `kpp` would know them.
     let o = run(&["help"]);
     assert!(o.status.success());
     assert_eq!(String::from_utf8(o.stdout).unwrap().trim_end(), "42 [\"help\"] some(\"hi\")");
     // All but one: the licenses come along with every app.
-    let licenses = String::from_utf8(run(&["--fire-licenses"]).stdout).unwrap();
+    let licenses = String::from_utf8(run(&["--kpp-licenses"]).stdout).unwrap();
     assert!(licenses.starts_with("MIT License") && licenses.contains("SQLite"), "{licenses}");
-    let o = run(&["--fire-licenses", "b"]);
-    assert_eq!(String::from_utf8(o.stdout).unwrap().trim_end(), "42 [\"--fire-licenses\", \"b\"] some(\"hi\")");
+    let o = run(&["--kpp-licenses", "b"]);
+    assert_eq!(String::from_utf8(o.stdout).unwrap().trim_end(), "42 [\"--kpp-licenses\", \"b\"] some(\"hi\")");
     let o = run(&["a", "b"]);
     let err = String::from_utf8(o.stderr).unwrap();
-    assert!(!o.status.success() && err.contains("index 41 is out of range") && err.contains("tool.fire:5:"), "{err}");
+    assert!(!o.status.success() && err.contains("index 41 is out of range") && err.contains("tool.kpp:5:"), "{err}");
     let bytes = std::fs::read(&app).unwrap();
     assert!(!bytes.windows(12).any(|w| w == b"secret-place"), "the app says where it was made");
     std::fs::remove_dir_all(&dir).unwrap();

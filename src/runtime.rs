@@ -1,5 +1,5 @@
 //! What machine code needs while it runs: values, services, and helpers for everything that is
-//! more than a few instructions. The checker guarantees the types, so a wrong one is a bug in Fire.
+//! more than a few instructions. The checker guarantees the types, so a wrong one is a bug in K++.
 
 use crate::ast::BinOp;
 use crate::check::{service_bit, LIBRARIES, REAL_SERVICES};
@@ -281,7 +281,7 @@ pub fn fail<T>(span: Span, msg: impl Into<String>) -> Run<T> {
 
 /// A layer in use, with its own variables.
 struct Instance {
-    /// `None` for the real services of `fire run`.
+    /// `None` for the real services of `kpp run`.
     layer: Option<usize>,
     /// Has room for every variable from the start, so pointers into it stay valid.
     state: UnsafeCell<Vec<Value>>,
@@ -296,7 +296,7 @@ impl Instance {
     }
 }
 
-pub const NO_LIBRARIES: &str = "a library can do anything on this computer, so the person has to allow it: `fire mcp --allow C`. Without that, use a layer of your own";
+pub const NO_LIBRARIES: &str = "a library can do anything on this computer, so the person has to allow it: `kpp mcp --allow C`. Without that, use a layer of your own";
 
 /// The provider of each service, by service number.
 type Env = Rc<Vec<Option<Rc<Instance>>>>;
@@ -1225,7 +1225,7 @@ fn add_trace(e: &mut RunError, f: &Func, span: Span) {
 ///
 /// All pointers are to live values. `jit.rs` keeps the rules: arguments in the frame are owned by
 /// the helper and left as `Unit`, and `top` is set above everything in use before a helper that can
-/// run Fire code.
+/// run K++ code.
 pub mod rt {
     use super::*;
 

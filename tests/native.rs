@@ -182,10 +182,10 @@ fn full_structs() {
         print(match op.run { some(f) => f(7), none => 0 })
         print([S.first_of(some(op.pairs)), S.first_of(none)])",
         "-1\ntrue none none [S4 { a: 0, b: 0 }, S4 { a: 0, b: 0 }]\n1136\nfalse some(\"a\") some(S8 { x: 20.0, y: 0.0 }) S4 { a: 2, b: 2 }\n21\n[some(S4 { a: 2, b: 2 }), none]");
-    fails(&all, "let mut op = c_zero(Op)\nS.put_twice(mut op)", &["`run` in `Op`", "isn't one of Fire's; declare it as `Ptr`"]);
+    fails(&all, "let mut op = c_zero(Op)\nS.put_twice(mut op)", &["`run` in `Op`", "isn't one of K++'s; declare it as `Ptr`"]);
 }
 
-/// Calls from Fire to C and back, without an end.
+/// Calls from K++ to C and back, without an end.
 #[test]
 fn too_deep() {
     let code = format!("{}fn deep(n: int) -> float needs {{ S }} {{ S.visit(1, (i, x, name) => deep(n + 1)) }}\nfn main() needs {{ S }} {{ print(deep(0)) }}", service("fn visit(n: i32, f: fn(i32, f64, str) -> f64) -> f64"));
@@ -197,7 +197,7 @@ fn too_deep() {
 fn interactive() {
     let path = folder().join("shapes").display().to_string().replace('\\', "/");
     let input = format!("service C from \"c\" {{ fn abs(n: i32) -> i32 }}\nC.abs(-5)\nC.abs(-6)\nservice S from \"{path}\" {{ fn half(x: f32) -> f32 }}\nS.half(3.0)\n");
-    let o = fire(&[], &input);
+    let o = kpp(&[], &input);
     let out = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
     assert!(out.contains('5') && out.contains('6') && out.contains("1.5"), "{out}");
 }
@@ -294,14 +294,14 @@ fn on_linux() {
     let place = folder().join("short");
     std::fs::create_dir_all(&place).unwrap();
     std::fs::copy(folder().join("libshapes.so"), place.join("plain.so")).unwrap();
-    let file = place.join("main.fire");
-    std::fs::write(folder().join("main.fire"), "service S from \"short\\\\plain\" { fn half(x: f32) -> f32 }\nfn main() needs { S } { print(S.half(3.0)) }").unwrap();
-    let o = fire(&["run", folder().join("main.fire").to_str().unwrap()], "");
+    let file = place.join("main.kpp");
+    std::fs::write(folder().join("main.kpp"), "service S from \"short\\\\plain\" { fn half(x: f32) -> f32 }\nfn main() needs { S } { print(S.half(3.0)) }").unwrap();
+    let o = kpp(&["run", folder().join("main.kpp").to_str().unwrap()], "");
     assert_eq!(String::from_utf8_lossy(&o.stdout), "1.5\n", "{o:?}");
     std::fs::write(&file, "service S from \"plain\" { fn half(x: f32) -> f32 }\nfn main() needs { S } { print(S.half(5.0)) }").unwrap();
     let app = place.join("out").join("app");
     std::fs::create_dir_all(app.parent().unwrap()).unwrap();
-    let o = fire(&["build", file.to_str().unwrap(), app.to_str().unwrap()], "");
+    let o = kpp(&["build", file.to_str().unwrap(), app.to_str().unwrap()], "");
     assert!(o.status.success(), "{o:?}");
     let o = Command::new(&app).current_dir("/").output().unwrap();
     assert_eq!(String::from_utf8_lossy(&o.stdout), "2.5\n", "{o:?}");
@@ -365,13 +365,13 @@ fn python_library() {
 #[test]
 fn apps_take_their_libraries() {
     let place = folder().join("app");
-    let source = folder().join("fractal.fire");
-    std::fs::copy("examples/native/fractal.fire", &source).unwrap();
+    let source = folder().join("fractal.kpp");
+    std::fs::copy("examples/native/fractal.kpp", &source).unwrap();
     let app = place.join(format!("draw{}", std::env::consts::EXE_SUFFIX));
     std::fs::create_dir_all(&place).unwrap();
-    let o = fire(&["build", source.to_str().unwrap(), app.to_str().unwrap()], "");
+    let o = kpp(&["build", source.to_str().unwrap(), app.to_str().unwrap()], "");
     assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("next to it"), "{o:?}");
-    let picture = fire(&["run", source.to_str().unwrap()], "").stdout;
+    let picture = kpp(&["run", source.to_str().unwrap()], "").stdout;
     let o = Command::new(&app).current_dir("/").output().unwrap();
     assert!(o.status.success() && o.stdout == picture && picture.len() > 2000, "{o:?}");
 }

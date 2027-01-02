@@ -1,6 +1,6 @@
-//! `fire guide`: the basics of Fire on two pages, and more about one topic at a time.
+//! `kpp guide`: the basics of K++ on two pages, and more about one topic at a time.
 //!
-//! AI models read this before they write Fire. Small ones have room for a few thousand words in all,
+//! AI models read this before they write K++. Small ones have room for a few thousand words in all,
 //! so nobody gets everything at once without asking for it.
 
 use crate::diag::{habit, method_habit, type_habit};
@@ -38,7 +38,7 @@ pub fn about(wanted: &str) -> (String, bool) {
             _ => look_up(word, &GUIDE[basics.len()..]).or_else(|| look_up(word, basics)).unwrap_or_else(|| {
                 found = false;
                 let names: Vec<&str> = topics.iter().map(|(name, _)| name.as_str()).collect();
-                format!("The guide says nothing about `{word}`, so Fire probably doesn't have it. Topics: {}", names.join(" "))
+                format!("The guide says nothing about `{word}`, so K++ probably doesn't have it. Topics: {}", names.join(" "))
             }),
         });
     }
@@ -60,7 +60,7 @@ fn look_up(word: &str, text: &str) -> Option<String> {
     };
     let mut out = String::new();
     if let Some(h) = habit(word).or(method_habit(word)).or(type_habit(word)) {
-        out.push_str(&format!("`{word}` in Fire: {h}\n"));
+        out.push_str(&format!("`{word}` in K++: {h}\n"));
     }
     let (mut title, mut shown) = ("", "");
     for block in blocks(text) {

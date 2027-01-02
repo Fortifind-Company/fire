@@ -42,9 +42,9 @@ fn main() { provide { FakeDesktop([\"a.txt\", \"b.txt\", \"yes\", \"\"]) } { pri
 #[cfg(target_os = "linux")]
 fn without_a_screen() {
     let dir = folder("screen");
-    let file = dir.join("a.fire");
+    let file = dir.join("a.kpp");
     std::fs::write(&file, "import \"desktop\"\nfn main() needs { Desktop } {\nmatch run_app(window(\"a\", 300, 200), r => text_reply(200, \"\")) { .Ok(_) => print(\"shown\"), .Err(why) => print(\"no: ${why}\") }\nDesktop.tell(\"a\", \"b\") }").unwrap();
-    let o = Command::new(env!("CARGO_BIN_EXE_fire")).args(["run", file.to_str().unwrap()]).env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY").output().unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_kpp")).args(["run", file.to_str().unwrap()]).env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY").output().unwrap();
     let (out, err) = (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     assert!(out.starts_with("no: ") && out.contains("window"), "{out}{err}");
     assert!(!o.status.success() && err.contains("window") && !err.contains("panicked"), "{out}{err}");
@@ -57,11 +57,11 @@ fn without_a_screen() {
 fn private_pages() {
     use std::os::unix::fs::PermissionsExt;
     let dir = folder("private");
-    let (file, browser, noted) = (dir.join("a.fire"), dir.join("browser.sh"), dir.join("address"));
+    let (file, browser, noted) = (dir.join("a.kpp"), dir.join("browser.sh"), dir.join("address"));
     std::fs::write(&file, "fn main() needs { Window } { print(Window.show(300, 200, r => text_reply(200, \"secret ${r.url}\"))) }").unwrap();
     std::fs::write(&browser, format!("#!/bin/sh\necho \"$1\" > '{}.new'\nmv '{0}.new' '{0}'\nsleep 20\n", noted.display())).unwrap();
     std::fs::set_permissions(&browser, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let run = Command::new(env!("CARGO_BIN_EXE_fire")).args(["run", file.to_str().unwrap()]).env("FIRE_BROWSER", &browser).env("HOME", &dir).spawn().unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_kpp")).args(["run", file.to_str().unwrap()]).env("KPP_BROWSER", &browser).env("HOME", &dir).spawn().unwrap();
     let _run = Running(run);
     let mut tries = (0..200).map(|_| {
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -71,7 +71,7 @@ fn private_pages() {
     let (host, key) = address.trim().strip_prefix("--app=http://").unwrap().split_once("/?").unwrap();
     let port: u16 = host.rsplit(':').next().unwrap().parse().unwrap();
     let ask = |path: &str, head: &str| talk(port, format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n{head}Connection: close\r\n\r\n").as_bytes());
-    for (path, head) in [("/", ""), ("/?wrong", ""), ("/x?y", "Cookie: fire-key=1\r\n"), (&*format!("/x?{key}"), "")] {
+    for (path, head) in [("/", ""), ("/?wrong", ""), ("/x?y", "Cookie: kpp-key=1\r\n"), (&*format!("/x?{key}"), "")] {
         let got = ask(path, head);
         assert!(got.contains("403") && !got.contains("secret"), "{got}");
     }

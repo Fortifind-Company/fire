@@ -634,7 +634,7 @@ impl Image {
         }
         (self.machine != own).then(|| Problem {
             msg: format!("{name} is for {}", bits(self.machine)),
-            help: format!("Fire needs the one for {}", bits(own)),
+            help: format!("K++ needs the one for {}", bits(own)),
         })
     }
 }

@@ -1,10 +1,14 @@
 # What is new
 
+## 0.3.0
+
+- The language has a new name: Fire is now K++. Its files end with `.kpp`, and its program is `kpp`.
+- It has a new icon, too.
+
 ## 0.2.0
 
-- The extension is now called Fire Language.
 - Its messages are right on Linux too.
-- It finds Fire where the docs put it, even in an editor that was open before.
+- It finds the language where the docs put it, even in an editor that was open before.
 
 ## 0.1.0
 

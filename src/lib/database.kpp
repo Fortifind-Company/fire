@@ -1,0 +1,97 @@
+// Keeps data in a file and finds it again, with SQL. The database is SQLite, which is part of K++.
+
+// SQL and the values in it. A text is this where a `Sql` is expected, and each `${value}` in it is
+// passed on its own. So nothing that a person types in can change what the SQL does.
+struct Sql {
+    text: str
+    values: [SqlValue]
+}
+
+enum SqlValue { Null, Int(int), Float(float), Text(str), Blob(bytes) }
+
+// How many rows were changed by all commands together, and the id of the row that was added last.
+struct Changes { count: int, id: int }
+
+// The rows of an answer. `find` turns them into structs.
+struct Rows { columns: [str], data: bytes }
+
+service Db {
+    // Runs one or more commands that change something.
+    fn run(sql: Sql) -> Result<Changes, str>
+    // For `find`. A limit below 0 means all rows.
+    fn rows(sql: Sql, limit: int) -> Result<Rows, str>
+    // For `transaction`.
+    fn begin() -> Result<(), str>
+    fn end(keep: bool) -> Result<(), str>
+}
+
+// A database in a file, which is made if it isn't there. With `MemFs` it is only in memory.
+layer Database(path: str): Db needs { Fs } {
+    fn run(sql: Sql) -> Result<Changes, str> { native_db_run(path, sql) }
+    fn rows(sql: Sql, limit: int) -> Result<Rows, str> { native_db_rows(path, sql, limit) }
+    fn begin() -> Result<(), str> { native_db_begin(path) }
+    fn end(keep: bool) -> Result<(), str> { native_db_end(path, keep) }
+}
+
+// A database in memory, for tests. It is empty at first.
+layer MemDb: Db {
+    fn run(sql: Sql) -> Result<Changes, str> { native_db_run("", sql) }
+    fn rows(sql: Sql, limit: int) -> Result<Rows, str> { native_db_rows("", sql, limit) }
+    fn begin() -> Result<(), str> { native_db_begin("") }
+    fn end(keep: bool) -> Result<(), str> { native_db_end("", keep) }
+}
+
+// All rows that the SQL gives. The columns go into the fields with the same names.
+fn find<T: Json>(sql: Sql) -> Result<[T], str> needs { Db } { native_db_read(Db.rows(sql, -1)?) }
+
+// The first row, if there is one. A single value that is NULL counts as none too, such as the
+// `sum` of no rows.
+fn find_one<T: Json>(sql: Sql) -> Result<T?, str> needs { Db } {
+    let rows: [T?] = native_db_read(Db.rows(sql, 1)?)?
+    .Ok(if rows.len() == 0 { none } else { rows[0] })
+}
+
+// Adds a row and gives its id. Fields that are `none` are left to the database.
+fn insert<T: Json>(table: str, row: T) -> Result<int, str> needs { Db } {
+    .Ok(Db.run(native_db_insert(table, row)?)?.id)
+}
+
+// Adds many rows, or none of them if one doesn't fit. This is much faster than one by one.
+fn insert_all<T: Json>(table: str, rows: [T]) -> Result<(), str> needs { Db } {
+    transaction(() => {
+        for row in rows { Db.run(native_db_insert(table, row)?)? }
+        .Ok(())
+    })
+}
+
+// Changes the row with the same `id`. False if there is none.
+fn update<T: Json>(table: str, row: T) -> Result<bool, str> needs { Db } {
+    .Ok(Db.run(native_db_update(table, row)?)?.count > 0)
+}
+
+// Keeps all changes of `work`, or none of them if it gives an error or stops.
+fn transaction<T>(work: fn() -> Result<T, str>) -> Result<T, str> needs { Db } {
+    Db.begin()?
+    match work() {
+        .Ok(value) => {
+            Db.end(true)?
+            .Ok(value)
+        }
+        .Err(why) => {
+            Db.end(false)?
+            .Err(why)
+        }
+    }
+}
+
+// SQL from a file or another text that isn't written in the program. Never use this for what
+// people type in.
+fn raw_sql(text: str) -> Sql { Sql { text: text, values: [] } }
+
+// The name of a table or column, for `"select * from ${sql_name(table)}"`.
+fn sql_name(name: str) -> Sql { raw_sql("\"" + name.replace("\"", "\"\"") + "\"") }
+
+// Several pieces of SQL with a text between them, such as `" and "`.
+fn joined_sql(parts: [Sql], between: str) -> Sql {
+    Sql { text: parts.map(p => p.text).join(between), values: parts.fold([], (all, p) => all + p.values) }
+}

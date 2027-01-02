@@ -1,5 +1,5 @@
-// The same work as mix.fire. Structs are copied, maps are sorted and whole numbers can't overflow
-// in Fire, and this does none of that.
+// The same work as mix.kpp. Structs are copied, maps are sorted and whole numbers can't overflow
+// in K++, and this does none of that.
 const step = (b, dt) => ({ x: b.x + b.v * dt, v: b.v - b.x * dt });
 const now = () => performance.now();
 const a = now();

@@ -29,7 +29,7 @@ impl Drop for Window {
 
 /// Browsers that can show a page without anything around it.
 fn browsers() -> Vec<PathBuf> {
-    if let Some(own) = std::env::var_os("FIRE_BROWSER").filter(|b| !b.is_empty()) {
+    if let Some(own) = std::env::var_os("KPP_BROWSER").filter(|b| !b.is_empty()) {
         return vec![own.into()];
     }
     let mut out = Vec::new();
@@ -54,8 +54,8 @@ fn browsers() -> Vec<PathBuf> {
 /// would hand its page over to the first and couldn't tell when its window is closed.
 fn folder() -> Option<(PathBuf, File)> {
     let base = match std::env::var_os("LOCALAPPDATA") {
-        Some(local) => PathBuf::from(local).join("Fire"),
-        None => PathBuf::from(std::env::var_os("HOME")?).join(".cache/fire"),
+        Some(local) => PathBuf::from(local).join("Kpp"),
+        None => PathBuf::from(std::env::var_os("HOME")?).join(".cache/kpp"),
     };
     let all = base.join("windows");
     std::fs::create_dir_all(&all).ok()?;
@@ -84,7 +84,7 @@ pub fn show_error(text: &str) {
         if hidden && unsafe { GetConsoleWindow() }.is_null() {
             let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
             const ERROR_ICON: u32 = 0x10;
-            unsafe { MessageBoxW(std::ptr::null_mut(), wide(text).as_ptr(), wide("Fire").as_ptr(), ERROR_ICON) };
+            unsafe { MessageBoxW(std::ptr::null_mut(), wide(text).as_ptr(), wide("K++").as_ptr(), ERROR_ICON) };
         }
     }
     #[cfg(not(windows))]

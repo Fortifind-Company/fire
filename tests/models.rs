@@ -1,9 +1,9 @@
 //! What AI models meet that learned other languages: the guide, and the hints for old habits.
 mod common;
-use common::{fire, on, program, rejects};
+use common::{kpp, on, program, rejects};
 
 fn guide(topic: &str) -> (bool, String) {
-    let o = fire(&["guide", topic], "");
+    let o = kpp(&["guide", topic], "");
     (o.status.success(), String::from_utf8(o.stdout).unwrap().replace("\r\n", "\n"))
 }
 
@@ -127,7 +127,7 @@ fn several_mistakes_at_once() {
     let (_, _, err) = on("check", code);
     // `b` lacks a `}`, which shows at `c`; what is wrong in `c` itself still comes too.
     assert_eq!(err.matches("error: ").count(), 3, "{err}");
-    for place in ["fire:3:1", "fire:10:1", "fire:10:12"] {
+    for place in ["kpp:3:1", "kpp:10:1", "kpp:10:12"] {
         assert!(err.contains(place), "{place}\n{err}");
     }
     let many: String = (0..14).map(|i| format!("fn f{i}() {{ let = 1 }}\n")).collect();

@@ -308,7 +308,7 @@ fn new_module() -> (JITModule, Start) {
     ] {
         flags.set(name, value).expect("a known setting");
     }
-    let isa = cranelift_native::builder().expect("Fire supports this processor");
+    let isa = cranelift_native::builder().expect("K++ supports this processor");
     let isa = isa.finish(settings::Flags::new(flags)).expect("the settings go together");
     let mut builder = JITBuilder::with_isa(isa, default_libcall_names());
     let start = Start::default();
@@ -1648,7 +1648,7 @@ impl<'a, 'p> Gen<'a, 'p> {
 
     // ---- calls ----
 
-    /// Prepares for a helper that can run Fire code. `n` temporaries stay in use.
+    /// Prepares for a helper that can run K++ code. `n` temporaries stay in use.
     fn sync(&mut self, n: usize) {
         self.max_tmp = self.max_tmp.max(n);
         let top = self.temp_address(n);
@@ -2008,7 +2008,7 @@ impl<'a, 'p> Gen<'a, 'p> {
         let call = self.b.ins().call_indirect(sig, code, &words);
         let results = self.b.inst_results(call).to_vec();
         self.b.ins().store(FLAGS, zero, calling, 0);
-        // A function of Fire that C called may have failed.
+        // A function of K++ that C called may have failed.
         let error = self.load(self.vm, VM_ERROR);
         self.check(Some(error));
         let v = match f.sig.ret {

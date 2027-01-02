@@ -227,7 +227,7 @@ impl Lexer<'_> {
 
 #[test]
 fn editors_know_all_keywords() {
-    let grammar = include_str!("../editors/vscode/fire.tmLanguage.json");
+    let grammar = include_str!("../editors/vscode/kpp.tmLanguage.json");
     let words: Vec<&str> = grammar.split(|c: char| !c.is_ascii_lowercase()).collect();
     // A `\b` in front of a word is part of its pattern.
     let missing = KEYWORDS.iter().filter(|k| !words.contains(k) && !words.contains(&&*format!("b{k}")));

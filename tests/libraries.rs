@@ -1,4 +1,4 @@
-//! The libraries that come with Fire for everyday work. The answers here were compared with those of
+//! The libraries that come with K++ for everyday work. The answers here were compared with those of
 //! Python's libraries.
 
 mod common;
@@ -179,9 +179,10 @@ fn advice() {
     rejects("fn main() { print([1].groupBy(x => x)) }", "list.group_by(x => ...)");
     rejects("fn main() { print([1].take(3)) }", "write `import \"collections\"` at the top of the file");
     rejects("import \"re\"\nfn main() { }", "write `import \"patterns\"`");
-    rejects("import \"math.fire\"\nfn main() { }", "write `import \"math\"`");
-    rejects("import \"left-pad\"\nfn main() { }", "what comes with Fire is `ui`");
-    let (_, _, err) = on("check", "import \"shapes.fire\"\nfn main() { }");
+    rejects("import \"math.kpp\"\nfn main() { }", "write `import \"math\"`");
+    rejects("import \"left-pad\"\nfn main() { }", "what comes with K++ is `ui`");
+    rejects("import \"lib/shapes.fire\"\nfn main() { }", "`import \"lib/shapes.kpp\"`");
+    let (_, _, err) = on("check", "import \"shapes.kpp\"\nfn main() { }");
     assert!(err.contains("can't import") && !err.contains("help"), "{err}");
 }
 

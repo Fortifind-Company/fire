@@ -1,6 +1,6 @@
 //! Source files, spans and error rendering.
 
-/// Files with a lower number are part of Fire: the prelude and the libraries.
+/// Files with a lower number are part of K++: the prelude and the libraries.
 pub const BUILT_IN: u32 = 15;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -39,7 +39,7 @@ impl Diag {
     }
 }
 
-/// What to write in Fire, for things that other languages have.
+/// What to write in K++, for things that other languages have.
 pub fn habit(word: &str) -> Option<&'static str> {
     Some(match word {
         "null" | "nil" | "None" | "undefined" | "NULL" | "nullptr" => "a value that may be missing has a type like `int?` and is `none` or `some(x)`",
@@ -133,11 +133,11 @@ pub fn habit(word: &str) -> Option<&'static str> {
         "unless" | "until" => "write `if !a { ... }` or `while !a { ... }`",
         "del" => "write `map.remove(key)`; a list without some items is `list.filter(x => ...)`",
         "extern" | "ffi" | "ctypes" | "dlopen" | "LoadLibrary" | "DllImport" | "cffi" | "libc" => {
-            "a library in C is a service: `service C from \"c\" { fn abs(n: i32) -> i32 }`. `fire guide native` tells more"
+            "a library in C is a service: `service C from \"c\" { fn abs(n: i32) -> i32 }`. `kpp guide native` tells more"
         }
-        "numpy" | "np" | "pandas" | "pd" => "write `import \"python\"`, and then `py_run` and `py_eval`. `fire guide python` tells more",
+        "numpy" | "np" | "pandas" | "pd" => "write `import \"python\"`, and then `py_run` and `py_eval`. `kpp guide python` tells more",
         "pub" | "export" => "leave it out: other files can use everything that isn't `private`",
-        "use" | "from" | "include" | "using" | "require" | "package" | "mod" => "what comes with Fire needs no import; another file is `import \"shapes.fire\"`",
+        "use" | "from" | "include" | "using" | "require" | "package" | "mod" => "what comes with K++ needs no import; another file is `import \"shapes.kpp\"`",
         "interface" | "trait" => "write a `struct` or `enum` for data, or a `service` for functions that can be replaced",
         "type" | "typedef" => "there are no other names for types; write a `struct` or `enum`",
         "0.." => "a range only works in `for`; a list of numbers is `range(0, 10)`",

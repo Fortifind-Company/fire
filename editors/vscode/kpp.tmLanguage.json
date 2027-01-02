@@ -1,0 +1,132 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "K++",
+  "scopeName": "source.kpp",
+  "fileTypes": ["kpp"],
+  "patterns": [{ "include": "#code" }],
+  "repository": {
+    "code": {
+      "patterns": [
+        { "include": "#comment" },
+        { "include": "#text" },
+        { "include": "#block" },
+        { "include": "#declaration" },
+        { "include": "#keyword" },
+        { "include": "#number" },
+        { "include": "#type" },
+        { "include": "#call" },
+        { "include": "#operator" },
+        { "name": "variable.other.kpp", "match": "[\\p{L}_][\\p{L}\\p{N}_]*" }
+      ]
+    },
+    "comment": {
+      "name": "comment.line.double-slash.kpp",
+      "match": "(//).*$",
+      "captures": { "1": { "name": "punctuation.definition.comment.kpp" } }
+    },
+    "text": {
+      "name": "string.quoted.double.kpp",
+      "begin": "\"",
+      "end": "\"",
+      "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.kpp" } },
+      "endCaptures": { "0": { "name": "punctuation.definition.string.end.kpp" } },
+      "patterns": [
+        { "name": "constant.character.escape.kpp", "match": "\\\\[ntr0\"\\\\$]" },
+        { "name": "invalid.illegal.escape.kpp", "match": "\\\\." },
+        {
+          "name": "meta.interpolation.kpp",
+          "contentName": "meta.embedded.line.kpp",
+          "begin": "\\$\\{",
+          "end": "\\}",
+          "beginCaptures": { "0": { "name": "punctuation.section.embedded.begin.kpp" } },
+          "endCaptures": { "0": { "name": "punctuation.section.embedded.end.kpp" } },
+          "patterns": [{ "include": "#code" }]
+        }
+      ]
+    },
+    "block": {
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": { "0": { "name": "punctuation.section.block.begin.kpp" } },
+      "endCaptures": { "0": { "name": "punctuation.section.block.end.kpp" } },
+      "patterns": [{ "include": "#code" }]
+    },
+    "declaration": {
+      "patterns": [
+        {
+          "match": "\\b(fn)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+          "captures": { "1": { "name": "storage.type.function.kpp" }, "2": { "name": "entity.name.function.kpp" } }
+        },
+        {
+          "match": "\\b(service)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)(?:\\s+(from)\\b)?",
+          "captures": {
+            "1": { "name": "storage.type.service.kpp" },
+            "2": { "name": "entity.name.type.service.kpp" },
+            "3": { "name": "keyword.control.from.kpp" }
+          }
+        },
+        {
+          "match": "\\b(struct|layer)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+          "captures": { "1": { "name": "storage.type.$1.kpp" }, "2": { "name": "entity.name.type.$1.kpp" } }
+        },
+        {
+          "begin": "\\b(enum)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+          "end": "\\}",
+          "beginCaptures": { "1": { "name": "storage.type.enum.kpp" }, "2": { "name": "entity.name.type.enum.kpp" } },
+          "endCaptures": { "0": { "name": "punctuation.section.block.end.kpp" } },
+          "patterns": [
+            { "include": "#comment" },
+            { "begin": "<", "end": ">", "patterns": [{ "include": "#code" }] },
+            { "begin": "\\(", "end": "\\)", "patterns": [{ "include": "#code" }] },
+            { "name": "variable.other.enummember.kpp", "match": "[\\p{L}_][\\p{L}\\p{N}_]*" }
+          ]
+        }
+      ]
+    },
+    "keyword": {
+      "patterns": [
+        { "name": "keyword.control.kpp", "match": "\\b(?:if|else|match|while|for|in|return|break|continue)\\b" },
+        { "name": "keyword.control.import.kpp", "match": "\\bimport\\b" },
+        { "name": "keyword.other.kpp", "match": "\\b(?:test|assert|needs|provide)\\b" },
+        { "name": "storage.type.kpp", "match": "\\b(?:let|fn|struct|enum|service|layer)\\b" },
+        { "name": "storage.modifier.kpp", "match": "\\b(?:mut|private)\\b|\\bref\\b(?=\\s+[\\p{L}\\[(])" },
+        { "name": "constant.language.kpp", "match": "\\b(?:true|false|none)\\b" }
+      ]
+    },
+    "number": {
+      "patterns": [
+        { "name": "constant.numeric.hex.kpp", "match": "\\b0x[0-9A-Fa-f_]+\\b" },
+        { "name": "constant.numeric.binary.kpp", "match": "\\b0b[01_]+\\b" },
+        { "name": "constant.numeric.float.kpp", "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*\\b" },
+        { "name": "constant.numeric.integer.kpp", "match": "\\b[0-9][0-9_]*\\b" }
+      ]
+    },
+    "type": {
+      "patterns": [
+        {
+          "name": "support.type.primitive.kpp",
+          "match": "(?<!\\.)\\b(?:int|float|bool|str|bytes|floats|wstr|[iu](?:8|16|32|64)|f32|f64)\\b(?!\\s*\\()"
+        },
+        { "name": "variable.other.enummember.kpp", "match": "(?<=\\.)\\p{Lu}[\\p{L}\\p{N}_]*" },
+        { "name": "entity.name.type.kpp", "match": "\\b\\p{Lu}[\\p{L}\\p{N}_]*" }
+      ]
+    },
+    "call": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.kpp",
+          "match": "(?<!\\.)\\b(?:print|str|some|range|parse_int|parse_float|to_json|from_json)\\b(?=\\s*\\()"
+        },
+        { "name": "entity.name.function.call.kpp", "match": "[\\p{L}_][\\p{L}\\p{N}_]*(?=\\s*\\()" }
+      ]
+    },
+    "operator": {
+      "patterns": [
+        { "name": "storage.type.function.arrow.kpp", "match": "=>" },
+        { "name": "keyword.operator.kpp", "match": "->|\\.\\.=?|\\?\\??|&&|\\|\\||<<=?|>>>?=?|[=!<>]=|[-+*/%&|^]=?|[=<>!~]" },
+        { "name": "punctuation.separator.kpp", "match": "[,:;]" },
+        { "name": "punctuation.accessor.kpp", "match": "\\." }
+      ]
+    }
+  }
+}

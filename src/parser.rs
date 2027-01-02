@@ -298,7 +298,7 @@ impl Parser {
                     [StrPart::Lit(path)] => Ok(Item::Import { path: path.clone(), span }),
                     _ => Err(Diag::new(span, "an import can't contain `${ }`")),
                 },
-                _ => Err(Diag::new(span, "expected a file name in quotes").help("for example `import \"dates\"` for something that comes with Fire, or `import \"shapes.fire\"` for another file")),
+                _ => Err(Diag::new(span, "expected a file name in quotes").help("for example `import \"dates\"` for something that comes with K++, or `import \"shapes.kpp\"` for another file")),
             };
         }
         if self.at("struct") {
