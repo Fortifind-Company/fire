@@ -6,7 +6,7 @@ const os = require('os')
 const path = require('path')
 const vscode = require('vscode')
 
-const WEBSITE = 'https://kpplang.vercel.app/docs/'
+const WEBSITE = 'https://kpp.fortifind.org/docs/'
 const WINDOWS = process.platform === 'win32'
 const PROGRAM = WINDOWS ? 'kpp.exe' : 'kpp'
 

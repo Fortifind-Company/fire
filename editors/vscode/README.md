@@ -1,6 +1,6 @@
 # K++ (kpplang)
 
-[K++](https://kpplang.vercel.app/) is a small, fast programming language for Windows and Linux. One program makes websites, desktop apps, databases and models that learn.
+[K++](https://kpp.fortifind.org/) is a small, fast programming language for Windows and Linux. One program makes websites, desktop apps, databases and models that learn.
 
 ```
 fn greet(name: str) -> str { "Hello ${name}!" }
@@ -22,7 +22,7 @@ It works in VS Code and in the editors made from it, such as Cursor, Windsurf, A
 
 ## Get K++
 
-The colors work right away. To find mistakes and run programs, the extension needs K++ itself, which is one file: [the docs](https://kpplang.vercel.app/docs/) show how to get it.
+The colors work right away. To find mistakes and run programs, the extension needs K++ itself, which is one file: [the docs](https://kpp.fortifind.org/docs/) show how to get it.
 
 The extension looks for it in your `PATH`, in the folder that the docs use, and where you have run `kpp setup`. For any other place there is the setting `kpp.path`.
 

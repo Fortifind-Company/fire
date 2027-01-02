@@ -1,8 +1,12 @@
 # What is new
 
+## 0.3.2
+
+- The website has its own address now: [kpp.fortifind.org](https://kpp.fortifind.org/).
+
 ## 0.3.1
 
-- Its links lead to the new website, [kpplang.vercel.app](https://kpplang.vercel.app/).
+- Its links lead to the new website.
 - It is called "K++ (kpplang)", because the store has other extensions with similar names.
 
 ## 0.3.0
