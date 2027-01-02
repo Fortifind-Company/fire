@@ -108,6 +108,14 @@ fn main() {
     print(html.contains("T</title>"))
     print(html.split("<script>").len())
     print(html.contains("--on-color:#eef1ec"))
+
+    // A page with a second theme for the dark, and one without.
+    let both = page_html(page("T", theme(.Paper), [look_button("Dark")]).with_dark(theme(.Dusk)))
+    let night = both.split("@media screen and (prefers-color-scheme:dark){:root:not([data-look=light]){color-scheme:dark;")
+    print("${night.len()} ${night[1].contains("--ground:#1b3444")} ${both.contains(":root[data-look=dark]{color-scheme:dark;")}")
+    print("${both.contains(":root{color-scheme:light;")} ${html.contains("data-look=dark")}")
+    has(copy_button("Copy <it>", "a < 'b'\nc"), "aria-label='Copy &lt;it&gt;' class='button icon-only two' data-copy='a &lt; &#39;b&#39;\nc'")
+    has(look_button("Dark"), "aria-label='Dark' class='button icon-only two' data-look-button title='Dark'")
 }"##,
         "<p class='x y' id='z'>a &lt; b &amp; &#39;c&#39;</p>
 <label class='field'><span>Age</span><input autocomplete='off' maxlength='2' name='age' type='number' value='3'></label>
@@ -115,7 +123,9 @@ fn main() {
 <label class='check'><input checked data-do='1' name='on' type='checkbox'><span>On</span></label>
 false
 3
-true",
+true
+2 true true
+true false",
     );
 }
 

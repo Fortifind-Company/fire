@@ -76,7 +76,7 @@ test "adds prices" { assert total([]) == 0.0 }
 ## Methods
 
 - text: `len()` `trim()` `upper()` `lower()` `contains(s)` `starts_with(s)` `ends_with(s)` `split(s)` `lines()` `replace(a, b)` `chars()` `slice(from, to)` `find(s) -> int?` `repeat(n)`
-- list: `len()` `push(x)` `pop() -> T?` `contains(x)` `reverse()` `sort()` `sort_by(x => key)` `slice(from, to)` `min() -> T?` `max() -> T?` `map(f)` `filter(f)` `fold(start, (total, x) => ...)` `any(f)` `all(f)` `find(f) -> T?`, and `join(s)` for a list of text
+- list: `len()` `push(x)` `pop() -> T?` `contains(x)` `reverse()` `repeat(n)` `sort()` `sort_by(x => key)` `slice(from, to)` `min() -> T?` `max() -> T?` `map(f)` `filter(f)` `fold(start, (total, x) => ...)` `any(f)` `all(f)` `find(f) -> T?`, and `join(s)` for a list of text
 - map: `len()` `has(key)` `get(key) -> V?` `remove(key) -> V?` `keys()` `values()`
 - numbers: `to_float()` `to_int()` `abs()` `sqrt()` `pow(2.0)` `floor()` `ceil()` `round()`. The larger of two is `[a, b].max() ?? a`.
 - maybe missing: `is_some()` `is_none()` `map(f)`
@@ -174,7 +174,7 @@ Where an optional value is wanted, write `some(x)` or `none`; a plain `x` is an 
 ## Methods, all of them
 
 - `str`: `len()` `trim()` `upper()` `lower()` `contains(s)` `starts_with(s)` `ends_with(s)` `split(s)` `lines()` `replace(from, to)` `chars() -> [str]` `slice(from, to)` `find(s) -> int?` `repeat(n)` `to_bytes()` `from_hex() -> bytes?` `from_base64() -> bytes?`
-- list: `len()` `push(x)` `pop() -> T?` `contains(x)` `reverse()` `sort()` `sort_by(x => key)` `slice(from, to)` `min() -> T?` `max() -> T?` `map(f)` `parallel_map(f)` `filter(f)` `fold(start, (total, x) => ...)` `any(f)` `all(f)` `find(f) -> T?`, `join(s)` for lists of text, `to_bytes()` for lists of `int` and `to_floats()` for lists of `float`
+- list: `len()` `push(x)` `pop() -> T?` `contains(x)` `reverse()` `repeat(n)` (`[0].repeat(5)` is five zeros) `sort()` `sort_by(x => key)` `slice(from, to)` `min() -> T?` `max() -> T?` `map(f)` `parallel_map(f)` `filter(f)` `fold(start, (total, x) => ...)` `any(f)` `all(f)` `find(f) -> T?`, `join(s)` for lists of text, `to_bytes()` for lists of `int` and `to_floats()` for lists of `float`
 - map: `len()` `has(key)` `get(key) -> V?` `remove(key) -> V?` `keys()` `values()`
 - `bytes`: `len()` `push(n)` `slice(from, to)` `find(b) -> int?` `to_str() -> str?` `hex()` `base64()` `to_list()`. `floats`: `len()` `push(x)` `slice(from, to)` `to_list()`
 - `int`: `to_float()` `abs()` `hex()` `count_ones()` `wrap_add(n)` `wrap_sub(n)` `wrap_mul(n)`. `float`: `to_int()` `sqrt()` `floor()` `round()` `abs()` (the last three give a `float`), `pow(y)` `exp()` `ln()` `sin()` `cos()` `tan()` `asin()` `acos()` `atan()` `atan2(x)` `tanh()` `ceil()`
@@ -628,10 +628,10 @@ fn main() needs { C } {
 
 Your own library, in C++ and in Rust (`cl /O2 /LD fast.cpp`, on Linux `g++ -O2 -shared -fPIC -o libfast.so fast.cpp`, `rustc --crate-type cdylib -O fast.rs`), and there is more in `examples/native`. On Linux leave out `__declspec(dllexport)`:
 
-```
+```cpp
 extern "C" __declspec(dllexport) int twice(int n) { return n * 2; }
 ```
-```
+```rust
 #[unsafe(no_mangle)] pub extern "C" fn twice(n: i32) -> i32 { n * 2 }
 ```
 
@@ -723,7 +723,7 @@ test "adds a task" {
 - A page without buttons that change something needs no app: `page_reply(200, page(...))` in any `handle`. `page_html(page)` gives the whole page as one HTML file.
 - `update` and `view` may need services, for example to ask an AI model or read a file.
 
-**Page:** `page(title, theme, blocks)`, then `.with_nav("Name", [link("Prices", "/prices")])` `.with_footer(blocks)` `.with_backdrop(.Glow)` (`.Embers` `.Stars` `.Waves` `.Plain`) `.with_icon("🔥")` `.with_about(text)` `.with_css(text)` `.with_script(text)`. In apps also `.every(1000, Msg.Tick)` and `.on_key("ArrowLeft", Msg.Left)`.
+**Page:** `page(title, theme, blocks)`, then `.with_nav("Name", [link("Prices", "/prices")])` `.with_footer(blocks)` `.with_backdrop(.Glow)` (`.Embers` `.Stars` `.Waves` `.Plain`) `.with_icon("🔥")` `.with_about(text)` `.with_dark(theme(.Dusk))` (a second theme for computers that are set to dark, and `look_button("Dark")` in the bar switches) `.with_css(text)` `.with_script(text)`. In apps also `.every(1000, Msg.Tick)` and `.on_key("ArrowLeft", Msg.Left)`.
 
 **Themes:** `theme(.Dusk)` (dark blue and orange) `.Paper` (light, serif, green) `.Bloom` (pink, round) `.Signal` (white, sharp, blue) `.Plum` (dark violet and yellow) `.Meadow` (dark green and lime) `.Aurora` (dark indigo and mint) `.Sand` (warm and light, serif) `.Night` and `.Day` (quiet, for desktop apps). Your own: `Theme { ..theme(.Paper), accent: "#b3261e", round: 12, motion: .Lively }`. The fields are `ground` `raised` `ink` `soft` `accent` `title_font` `text_font` `round` `motion` (`.Off` `.Calm` `.Lively`).
 
@@ -733,12 +733,12 @@ test "adds a task" {
 - Larger: `hero(title, words, buttons)` `stat("98%", words)` `question(ask, answer)` `table(columns, rows)` `bars(names, values)` `progress(0.5, words)` `image(url, words)` `drawing(picture, words)` `icon(.Star)`
 - For apps: `workspace(side, main)` (fills the window, with a panel at the side) `nav_button(icon, words, msg, is_on)` (for that panel, inside a `stack`) `toolbar(title, buttons)` `tabs(names, messages, on)` `trend("Income", "$15,080", 12.4)` (a number and its change in percent) `line_chart(names, values)` `person(name, about)` `notice(icon, words)` `nothing_yet(icon, title, words, buttons)` (in place of an empty list)
 - For websites also `price(name, "$9", "a month", points, go("Buy", "/buy"))`
-- Actions: `button(words, msg)` `icon_button(icon, words, msg)` `go(words, url)` (a link like a button) `submit(words)`. Add `.primary()` to the most important one, and `.off(condition)` to one that can't be used now.
+- Actions: `button(words, msg)` `icon_button(icon, words, msg)` `go(words, url)` (a link like a button) `submit(words)` `copy_button("Copy the code", text)` (puts the text on the clipboard). Add `.primary()` to the most important one, and `.off(condition)` to one that can't be used now.
 - Fields: `field(label, name)` `long_field(label, name)` `choice(label, name, options)` `slider(label, name, low, high)` `check(label, name, on)` `toggle(label, about, name, on)` (a switch), with `.value(s)` `.kind("email")` `.optional()` `.limit(80)` `.example(s)`. In a `form`, or with `.sends(msg)`, which sends the message at every change with the new value as its last part.
 
 **For any block:** `.reveal(.Up)` (`.Left` `.Right` `.Fade` `.Grow` `.Still`) says how it comes in when it is scrolled to, `.hover(.Lift)` (`.Glow` `.Tilt` `.Grow`) what it does under the mouse, and `.drift(0.3)` moves it slower than the page, for depth. `.key(name)` lets the items of a list glide when their order changes. `.id("prices")` is for links to `/#prices`, and `.announced()` reads changes to people who can't see them. `.css("max-width: 30rem")` `.class(name)` `.attr(name, value)` and `tag(name, blocks)` are for everything else.
 
-Icons: `Arrow` `Back` `Check` `Cross` `Plus` `Minus` `Search` `Star` `Heart` `Bolt` `Flame` `Shield` `Lock` `Clock` `Calendar` `Mail` `Person` `Home` `Gear` `Chart` `Code` `Globe` `Play` `Pause` `Trash` `Pencil` `Download` `Sun` `Moon` `Cloud` `Warning` `Eye`.
+Icons: `Arrow` `Back` `Check` `Cross` `Plus` `Minus` `Search` `Star` `Heart` `Bolt` `Flame` `Shield` `Lock` `Clock` `Calendar` `Mail` `Person` `Home` `Gear` `Chart` `Code` `Globe` `Play` `Pause` `Trash` `Pencil` `Download` `Sun` `Moon` `Cloud` `Warning` `Eye` `Copy`.
 
 Text in blocks is always shown as it is, so it is safe with words from visitors; don't use `html_escape` with it. Animations stop by themselves for people who asked their computer for less motion. Buttons, fields and links work with the keyboard.
 

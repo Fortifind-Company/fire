@@ -1,0 +1,220 @@
+// Lists of small structs keep only the numbers. They must work like all other lists.
+
+struct P { x: int, y: float, on: bool }
+struct One { n: int }
+struct Named { name: str, p: P }
+struct Pair<T> { a: T, b: T }
+struct Both<A, B> { a: A, b: B }
+struct Holder<T> { items: [T], n: int }
+struct Wide { a: int, b: float, c: int, d: float, e: int, f: float, g: bool, h: float }
+struct Wider { a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int }
+
+fn p(x: int) -> P { P { x: x, y: x.to_float() / 2.0, on: x % 2 == 0 } }
+fn some_points(n: int) -> [P] { range(0, n).map(p) }
+
+test "items" (n: int) {
+    let mut ps = some_points(5)
+    assert ps[3] == p(3) && ps[3].y == 1.5 && !ps[3].on && ps.len() == 5
+    let old = ps
+    ps[1] = p(7)
+    ps[2].x = n
+    ps[2].y -= 0.5
+    ps[2].on = false
+    ps[4].x -= 4
+    assert ps == [p(0), p(7), P { x: n, y: 0.5, on: false }, p(3), P { x: 0, y: 2.0, on: true }]
+    assert old == some_points(5) && old != ps
+    ps[0] = ps[1]
+    ps[1].x += 1
+    assert ps[0] == p(7) && ps[1].x == 8 && "${ps[0]}" == "P { x: 7, y: 3.5, on: false }"
+    let mut i = 0
+    while i < ps.len() {
+        if ps[i].on { ps[i].x = -1 } else { ps[i].x = i }
+        i += 1
+    }
+    assert ps.map(p => p.x) == [0, 1, 2, 3, -1]
+}
+
+test "adding and taking away" (xs: [int]) {
+    let mut ps: [P] = []
+    assert ps == [] && ps.len() == 0 && ps.pop() == none && "${ps}" == "[]" && ps.reverse() == []
+    for x in xs { ps.push(p(x)) }
+    assert ps == xs.map(p) && ps.map(p => p.x) == xs && ps.len() == xs.len()
+    let all = ps
+    ps += all
+    ps += []
+    assert ps == all + all && ps.len() == 2 * xs.len() && all + [] == all && [] + all == all
+    for x in xs { assert ps.pop() != none }
+    assert ps == all
+    for i in 0..100 { ps.push(p(i)) }
+    assert ps.slice(xs.len(), ps.len()) == some_points(100) && all == xs.map(p)
+}
+
+test "list functions" {
+    let ps = some_points(6)
+    assert ps.reverse()[0] == p(5) && ps.reverse().reverse() == ps && ps.slice(2, 4) == [p(2), p(3)] && ps.slice(3, 3) == []
+    assert ps.contains(p(4)) && !ps.contains(p(6)) && [p(1)].repeat(3) == [p(1), p(1), p(1)]
+    assert ps.sort_by(p => -p.x) == ps.reverse() && ps.filter(p => p.on).map(p => p.x) == [0, 2, 4]
+    assert ps.filter(p => p.on) == [p(0), p(2), p(4)] && ps.filter(p => p.x > 9) == []
+    assert (ps.find(p => p.x == 3) ?? ps[0]) == p(3) && ps.find(p => p.x == 9) == none
+    assert ps.any(p => p.y > 2.0) && ps.all(p => p.x < 6) && ps.fold(0.0, (s, p) => s + p.y) == 7.5
+    assert ps.map(p => P { x: p.x + 1, y: p.y + 0.5, on: !p.on }) == some_points(7).slice(1, 7)
+    assert ps.map(p => Named { name: "n${p.x}", p: p })[2] == Named { name: "n2", p: p(2) }
+    assert ps.map(p => Named { name: "", p: p }).map(n => n.p) == ps && ps.parallel_map(p => p.x * 2) == [0, 2, 4, 6, 8, 10]
+    assert ps.parallel_map(p => p) == ps && range(0, 6).parallel_map(p) == ps
+    assert ps.map(p => One { n: p.x }).filter(o => o.n > 2).map(o => o.n) == [3, 4, 5]
+    let nan = 0.0 / 0.0
+    assert [P { x: 1, y: nan, on: true }] != [P { x: 1, y: nan, on: true }] && [P { x: 1, y: 0.0, on: true }] == [P { x: 1, y: -0.0, on: true }]
+}
+
+fn first<T>(xs: [T]) -> T { xs[0] }
+fn last<T>(xs: [T]) -> T {
+    let mut found = xs[0]
+    for x in xs { found = x }
+    found
+}
+fn turned<T>(xs: [T]) -> [T] {
+    let mut out: [T] = []
+    let mut i = xs.len()
+    while i > 0 {
+        i -= 1
+        out.push(xs[i])
+    }
+    out
+}
+fn swapped<T>(xs: [T], i: int, j: int) -> [T] {
+    let mut all = xs
+    let old = all[i]
+    all[i] = all[j]
+    all[j] = old
+    all
+}
+fn pairs<T>(xs: [T]) -> [Pair<T>] { xs.map(x => Pair { a: x, b: x }) }
+fn lefts<T>(ps: [Pair<T>]) -> [T] {
+    let mut out: [T] = []
+    for p in ps { out.push(p.a) }
+    out + ps.map(p => p.b)
+}
+fn with_a<T>(ps: [Pair<T>], i: int, a: T) -> [Pair<T>] {
+    let mut all = ps
+    all[i].a = a
+    all.push(all[0])
+    all[1] = all[i]
+    all
+}
+fn adds<T: Num>(ps: [Pair<T>], by: T) -> [Pair<T>] {
+    let mut all = ps
+    for i in 0..all.len() {
+        all[i].a += by
+        all[i].b = all[i].a * all[i].b
+        all[i] = Pair { a: all[i].b, b: all[i].a }
+    }
+    all
+}
+fn inner<T>(x: T, y: T) -> T {
+    let mut grid = [[Pair { a: x, b: x }, Pair { a: x, b: y }], []]
+    let old = grid
+    grid[0][1].a = y
+    grid[1].push(grid[0][1])
+    grid[1][0].b = old[0][1].a
+    grid[1][0].b
+}
+fn held<T>(xs: [T]) -> Holder<T> { Holder { items: xs, n: xs.len() } }
+
+test "functions for any type" {
+    let ps = some_points(4)
+    assert first(ps) == p(0) && last(ps) == p(3) && turned(ps) == ps.reverse() && swapped(ps, 0, 3)[3] == p(0)
+    assert pairs([1, 2])[1] == Pair { a: 2, b: 2 } && pairs(["a", "b"])[0].b == "a" && pairs(ps)[2].a == p(2)
+    assert lefts(pairs([1, 2])) == [1, 2, 1, 2] && lefts(pairs(["a"])) == ["a", "a"] && lefts(pairs([1.5])) == [1.5, 1.5] && lefts(pairs(ps)) == ps + ps
+    assert with_a(pairs([1, 2, 3]), 2, 9) == [Pair { a: 1, b: 1 }, Pair { a: 9, b: 3 }, Pair { a: 9, b: 3 }, Pair { a: 1, b: 1 }]
+    assert with_a(pairs(["x", "y"]), 0, "z").map(p => p.a) == ["z", "z", "z"]
+    assert adds(pairs([1, 2]), 3) == [Pair { a: 4, b: 4 }, Pair { a: 10, b: 5 }] && adds(pairs([0.5]), 1.0) == [Pair { a: 0.75, b: 1.5 }]
+    assert inner(1, 2) == 1 && inner("x", "y") == "x" && inner(true, false) && inner(p(1), p(2)) == p(1)
+    let none_left: [P] = []
+    let mut more = turned(none_left)
+    assert more == none_left && swapped([p(1)], 0, 0) == [p(1)] && lefts(pairs(none_left)) == []
+    more.push(p(4))
+    more[0].x += 1
+    assert more == [P { x: 5, y: 2.0, on: true }]
+    let mut ns = pairs([1, 2, 3])
+    for i in 0..3 { ns[i].b = ns[i].a * 10 }
+    assert ns.fold(0, (s, p) => s + p.b) == 60 && turned(ns)[0].b == 30
+    let mix = [Both { a: 1, b: "x" }, Both { a: 2, b: "y" }]
+    let plain = [Both { a: 1, b: 2.5 }, Both { a: 2, b: 3.5 }]
+    assert mix[1].b == "y" && plain[1].b == 3.5 && turned(mix)[0].a == 2 && turned(plain)[0] == plain[1]
+    assert held(ps).items == ps && held(ps).n == 4 && held(plain).items[0].b == 2.5
+}
+
+test "inside other values" {
+    let mut grid = [some_points(3), some_points(2), []]
+    let old = grid
+    grid[1][0].x = 50
+    grid[0][2] = p(8)
+    grid[2].push(p(1))
+    assert grid[1][0].x == 50 && grid[0][2] == p(8) && grid[2] == [p(1)] && old == [some_points(3), some_points(2), []]
+    let mut by: [str: [P]] = ["a": some_points(2)]
+    by["a"].push(p(9))
+    by["a"][0].y = 4.5
+    by["b"] = by["a"]
+    by["b"][1].x += 5
+    assert by["a"][0].y == 4.5 && by["a"][1].x == 1 && by["b"][1].x == 6 && by["b"].len() == 3
+    let mut named = Holder { items: some_points(3), n: 1 }
+    named.items[2].on = false
+    named.items[1].x *= 40
+    assert named.items[2] == P { x: 2, y: 1.0, on: false } && named.items[1].x == 40
+    let maybe: [P]? = some(grid[0])
+    assert (maybe ?? []).len() == 3
+    let mut keys: [[One]: int] = [[One { n: 1 }]: 1]
+    keys[[One { n: 1 }]] += 1
+    keys[[One { n: 1 }, One { n: 2 }]] = 5
+    assert keys[[One { n: 1 }]] == 2 && keys.len() == 2 && keys.has([One { n: 1 }, One { n: 2 }]) && !keys.has([])
+    assert [[One { n: 3 }], [One { n: 1 }, One { n: 9 }], []].sort_by(x => x.len()) == [[], [One { n: 3 }], [One { n: 1 }, One { n: 9 }]]
+}
+
+test "json" (xs: [int]) {
+    let ps = xs.map(p)
+    let text = to_json(some_points(2))
+    assert text == "[{\"x\":0,\"y\":0,\"on\":true},{\"x\":1,\"y\":0.5,\"on\":false}]"
+    let back: Result<[P], str> = from_json(text)
+    assert back == .Ok(some_points(2))
+    let again: Result<[P], str> = from_json(to_json(ps))
+    assert again == .Ok(ps)
+}
+
+test "the most fields" {
+    let mut ws = range(0, 9).map(i => Wide { a: i, b: 0.5, c: -i, d: 1.5, e: i * i, f: 2.5, g: i > 4, h: i.to_float() })
+    for i in 0..9 { ws[i].h += ws[i].b + ws[i].d + ws[i].f }
+    ws[8].g = false
+    ws[3] = ws[8]
+    assert ws[3].e == 64 && ws[3].h == 12.5 && !ws[3].g && ws[5].g && ws.fold(0, (s, w) => s + w.a + w.c + w.e) == 204 + 64 - 9
+    let mut more = range(0, 9).map(i => Wider { a: i, b: i, c: i, d: i, e: i, f: i, g: i, h: i })
+    more[2].h = 100
+    more.push(more[2])
+    assert more[9].h == 100 && more.len() == 10 && more[1].h == 1
+}
+
+struct Ball { x: float, vx: float, hits: int }
+
+test "loops that change them" {
+    let mut balls = range(0, 40).map(i => Ball { x: i.to_float(), vx: 1.5, hits: 0 })
+    let start = balls
+    for s in 0..100 {
+        for i in 0..balls.len() {
+            balls[i].x += balls[i].vx
+            if balls[i].x > 50.0 || balls[i].x < 0.0 {
+                balls[i].vx = -balls[i].vx
+                balls[i].hits += 1
+            }
+        }
+    }
+    let mut far = 0.0
+    for i in 0..balls.len() {
+        for j in i + 1..balls.len() {
+            let d = balls[i].x - balls[j].x
+            if d * d > far { far = d * d }
+        }
+    }
+    assert balls.all(b => b.x >= -1.5 && b.x <= 51.5) && balls.map(b => b.hits).fold(0, (a, b) => a + b) > 100
+    assert start[7] == Ball { x: 7.0, vx: 1.5, hits: 0 } && far > 100.0
+    for i in 1..40 { balls[i] = balls[i - 1] }
+    assert balls == [balls[0]].repeat(40)
+}

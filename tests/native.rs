@@ -323,6 +323,11 @@ fn crashes() {
     fails("fn dive(n: i32) -> i32", "S.dive(1)", &["crashed: it used up the stack", "calls itself without an end"]);
     if cfg!(target_arch = "x86_64") {
         fails("fn divide(a: i32, b: i32) -> i32", "print(S.divide(7, 2))\nS.divide(1, 0)", &["crashed: it divided by zero"]);
+        // The size of the code around it changes where the functions start.
+        for n in 0..12 {
+            let more = "print(S.divide(7, 2))\n".repeat(n);
+            fails("fn divide(a: i32, b: i32) -> i32", &format!("{more}S.divide(1, 0)"), &["crashed: it divided by zero"]);
+        }
     }
     if cfg!(target_os = "linux") {
         fails("fn give_up()", "S.give_up()", &["`give_up` of the library", "crashed: it gave up"]);

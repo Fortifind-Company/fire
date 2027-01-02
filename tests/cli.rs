@@ -716,7 +716,7 @@ fn website() {
         let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
         (o.status.success(), text.replace("\r\n", "\n"))
     };
-    for name in ["main", "blaze", "colors", "samples/needs"] {
+    for name in ["main", "blaze", "colors", "docs", "markdown", "samples/needs"] {
         let (ok, text) = run(&["test", &format!("website/{name}.fire")]);
         assert!(ok && !text.contains("0 passed"), "{name}: {text}");
     }
@@ -760,6 +760,84 @@ fn website() {
         let (ok, _, err) = on("check", &format!("import \"{name}\"\nfn main() {{ }}"));
         assert!(ok, "{name}: {err}");
     }
+
+    // Every topic of the guide has a page in the docs with the same name.
+    let guide = fire(&["guide", "nothing-like-this"], "").stdout;
+    let topics = String::from_utf8(guide).unwrap().split("Topics: ").nth(1).unwrap().trim().to_string();
+    assert!(topics.split(' ').count() > 20, "{topics}");
+    for topic in topics.split(' ').chain(["", "language"]) {
+        let page = std::fs::read_to_string(folder.join("docs").join(topic).join("index.html")).expect(topic);
+        assert!(page.contains("<h1>") && page.contains("aria-current='page'"), "{topic}");
+        // Nothing of the Markdown is left over.
+        let words = page.split("<article>").nth(1).unwrap().split("<figure").map(|p| p.split("</figure>").last().unwrap()).collect::<String>();
+        assert!(!words.contains("**") && !words.contains("```") && !words.contains("]("), "{topic}");
+    }
+}
+
+/// The programs in the docs do what the docs say, down to the letter.
+#[test]
+fn docs() {
+    let text = std::fs::read_to_string("website/docs.md").unwrap().replace("\r\n", "\n");
+    let folder = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("docs");
+    std::fs::create_dir_all(&folder).unwrap();
+    let run = |args: &[&str], input: &str| {
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_fire"))
+            .args(args)
+            .current_dir(&folder)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes()).unwrap();
+        let o = child.wait_with_output().unwrap();
+        (String::from_utf8(o.stdout).unwrap() + &String::from_utf8(o.stderr).unwrap()).replace("\r\n", "\n")
+    };
+    // The kind of every block of code, and what is in it.
+    let blocks: Vec<(&str, &str)> = text.split("\n```").skip(1).step_by(2).map(|b| b.split_once('\n').unwrap_or((b, ""))).collect();
+    let mut compared = 0;
+    for (i, (kind, code)) in blocks.iter().enumerate() {
+        if kind.ends_with(".fire") {
+            std::fs::write(folder.join(kind), code).unwrap();
+        } else if *kind == "output" {
+            let (before, command) = blocks[i - 1];
+            assert_eq!(before, "terminal");
+            let args: Vec<&str> = command.trim().split(' ').collect();
+            assert_eq!(args[0], "fire");
+            // Apps have no ending in their name on Linux.
+            let code = if cfg!(windows) { code.to_string() } else { code.replace(".exe", "") };
+            assert_eq!(run(&args[1..], "").trim_end(), code.trim_end(), "{command}");
+            compared += 1;
+        } else if *kind == "prompt" {
+            let typed: String = code.lines().filter_map(|l| l.strip_prefix("fire> ")).map(|l| format!("{l}\n")).collect();
+            let shown: Vec<&str> = code.lines().filter(|l| !l.starts_with("fire> ")).collect();
+            assert_eq!(run(&[], &typed).lines().collect::<Vec<_>>(), shown);
+            compared += 1;
+        }
+    }
+    assert!(compared >= 6, "{compared}");
+
+    // Every command has a part, and the services that it names for `--allow` are the real ones.
+    let help = String::from_utf8(fire(&["help"], "").stdout).unwrap();
+    for name in help.lines().filter_map(|l| l.strip_prefix("  fire ")).filter_map(|l| l.split(' ').find(|w| !w.is_empty())) {
+        assert!(name == "version" || name == "start" || text.contains(&format!("\n### fire {name}\n")), "{name}");
+    }
+    let table = text.split("| Name | What it allows |").nth(1).unwrap().split("\n\n").next().unwrap();
+    let names: Vec<&str> = table.lines().filter_map(|l| l.strip_prefix("| `")).map(|l| l.split('`').next().unwrap()).collect();
+    assert_eq!(names.len(), 8);
+    assert!(fire(&["mcp", "--allow", &names.join(",")], "").status.success(), "{names:?}");
+}
+
+#[test]
+fn extension() {
+    let o = fire(&["test", "tools/extension.fire"], "");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
+    let file = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("fire.vsix");
+    let o = fire(&["run", "tools/extension.fire", file.to_str().unwrap()], "");
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).starts_with("made "));
+    assert!(std::fs::read(&file).unwrap().starts_with(b"PK\x03\x04"));
+    let read = |name: &str| std::fs::read_to_string(name).unwrap().replace("\r\n", "\n");
+    assert_eq!(read("assets/logo.svg"), read("editors/vscode/fire.svg"));
 }
 
 /// The notices are for the packages that are really built in. If this fails: `fire run tools/notices.fire`.

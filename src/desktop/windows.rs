@@ -156,7 +156,15 @@ unsafe fn new_looks() {
 
 fn picture() -> HICON {
     let own = PICTURE.get();
-    if own.is_invalid() { unsafe { LoadIconW(None, IDI_APPLICATION).unwrap_or_default() } } else { own }
+    if !own.is_invalid() {
+        return own;
+    }
+    // The one that Fire has itself, or else the one of Windows.
+    const FIRST_ICON: PCWSTR = PCWSTR(1 as *const u16);
+    unsafe {
+        let module = GetModuleHandleW(None).unwrap_or_default();
+        LoadIconW(Some(module.into()), FIRST_ICON).or_else(|_| LoadIconW(None, IDI_APPLICATION)).unwrap_or_default()
+    }
 }
 
 /// Whether the person likes dark windows.
@@ -824,12 +832,14 @@ unsafe fn put_icon(file: &Path, png: &[u8], width: u32) -> windows::core::Result
     const ICON: PCWSTR = PCWSTR(3 as *const u16);
     const GROUP: PCWSTR = PCWSTR(14 as *const u16);
     const ONE: PCWSTR = PCWSTR(1 as *const u16);
+    // The icon of Fire has this language and number too, see `build.rs`, and this takes its place.
+    const ENGLISH: u16 = 0x409;
     // One picture, whose size is 0 when it is 256.
     let mut group: Vec<u8> = vec![0, 0, 1, 0, 1, 0, width as u8, width as u8, 0, 0, 1, 0, 32, 0];
     group.extend((png.len() as u32).to_le_bytes());
     group.extend(1u16.to_le_bytes());
     let update = BeginUpdateResourceW(&HSTRING::from(file.as_os_str()), false)?;
-    let add = |kind, data: &[u8]| UpdateResourceW(update, kind, ONE, 0, Some(data.as_ptr().cast()), data.len() as u32);
+    let add = |kind, data: &[u8]| UpdateResourceW(update, kind, ONE, ENGLISH, Some(data.as_ptr().cast()), data.len() as u32);
     let good = add(ICON, png).and_then(|_| add(GROUP, &group));
     EndUpdateResourceW(update, good.is_err())?;
     good

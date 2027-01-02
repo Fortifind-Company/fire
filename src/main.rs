@@ -1,5 +1,6 @@
 //! The `fire` command.
 
+mod ahead;
 mod ast;
 mod bytes;
 mod check;
@@ -19,6 +20,7 @@ mod guide;
 mod ir;
 mod jit;
 mod json;
+mod known;
 mod lexer;
 mod matrix;
 mod mcp;
@@ -27,7 +29,11 @@ mod moves;
 mod parallel;
 mod parser;
 mod repl;
+mod rows;
 mod runtime;
+mod setup;
+mod start;
+mod state;
 mod system;
 mod text;
 mod values;
@@ -62,6 +68,8 @@ Usage:
   fire guide [topic]        how to write Fire, on two pages. A topic, such as `web` or `sort_by`,
                             tells more, and `all` everything
   fire mcp                  let AI apps such as Claude and Cursor use Fire
+  fire setup                let Windows know .fire files: their icon, and what opens them.
+                            `fire setup remove` takes it back
   fire licenses             show the license of Fire and of the packages inside
   fire help                 show this message
   fire version              show the version
@@ -101,10 +109,7 @@ fn start() -> ExitCode {
     let args: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     if let Some((main, files)) = files::own_app() {
         let ok = if args == [APP_LICENSES] { licenses() } else { run(&files, &main, &args, u32::MAX) };
-        if files::owns_console() {
-            println!("\nPress Enter to close this window.");
-            let _ = std::io::stdin().read_line(&mut String::new());
-        }
+        keep_window();
         return if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE };
     }
     let disk = Files::default();
@@ -114,6 +119,12 @@ fn start() -> ExitCode {
             true
         }
         ["run", file, args @ ..] => run(&disk, file, args, u32::MAX),
+        // What "Run with Fire" in the Explorer does.
+        ["run-window", file] => {
+            let ok = run(&disk, file, &[], u32::MAX);
+            keep_window();
+            ok
+        }
         ["test", file] => test(&disk, file, "", check::LIBRARIES),
         ["test", file, filter] => test(&disk, file, filter, check::LIBRARIES),
         ["build", file] => build(file, None),
@@ -129,6 +140,8 @@ fn start() -> ExitCode {
             println!("{text}");
             found
         }
+        ["setup"] => tell(setup::add()),
+        ["setup", "remove"] => tell(setup::remove()),
         ["licenses" | "license"] | [APP_LICENSES] => licenses(),
         ["help" | "--help" | "-h"] => {
             print!("{HELP}");
@@ -148,6 +161,22 @@ fn start() -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// After a double click the window would close before anyone can read what is in it.
+fn keep_window() {
+    if files::owns_console() {
+        println!("\nPress Enter to close this window.");
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+}
+
+fn tell(result: Result<String, String>) -> bool {
+    match &result {
+        Ok(text) => println!("{text}"),
+        Err(e) => eprintln!("error: {e}"),
+    }
+    result.is_ok()
 }
 
 fn licenses() -> bool {

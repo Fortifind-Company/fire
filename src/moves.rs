@@ -7,7 +7,8 @@
 //! This goes through a function from its end to its start and keeps the variables that something may
 //! still use later. Where the order isn't certain, everything counts as used later.
 
-use crate::ir::{Func, Kind, Loc, Node, Pat, Place, Repr, Step};
+use crate::ast::BinOp;
+use crate::ir::{Func, Kind, Loc, Method, Node, Pat, Place, Repr, Step};
 use std::collections::HashSet;
 
 /// Variables, by their slots.
@@ -188,6 +189,55 @@ impl Moves<'_> {
     }
 }
 
+/// The variables with lists that the parts of a loop only use item by item, or for their length.
+/// Only items that are numbers, bools or small structs of them can change. Such a list keeps its length, and its items stay where they are, except that
+/// the first change makes a copy when something else has the same list. The loop itself sets `own`
+/// in every round.
+pub fn steady(f: &Func, own: &[usize], parts: &[&Node]) -> Vec<usize> {
+    let size = f.slots.len().div_ceil(64);
+    let (mut items, mut other) = (Slots(vec![0; size]), Slots(vec![0; size]));
+    own.iter().for_each(|i| other.add(*i));
+    for n in parts {
+        by_item(f, n, &mut items, &mut other);
+        makes(n, &mut other);
+    }
+    let found = items.without(&other);
+    (0..f.slots.len()).filter(|i| found.has(*i)).collect()
+}
+
+/// Adds the lists that are used by item to one set, and what is used in any other way to the other.
+fn by_item(f: &Func, n: &Node, items: &mut Slots, other: &mut Slots) {
+    let numbers = |t| matches!(f.repr(t), Repr::Int | Repr::Float | Repr::Bool | Repr::Flat(_));
+    match &n.kind {
+        Kind::Index(list, i) | Kind::Item(_, list, i) if !f.is_open(n.ty) => {
+            if let Kind::Load(Loc::Local(slot)) = list.kind {
+                items.add(slot);
+                return by_item(f, i, items, other);
+            }
+        }
+        Kind::Assign(Place { root: Loc::Local(slot), steps, ty, .. }, _, x) if numbers(*ty) => {
+            let item = match steps.as_slice() {
+                [Step::Index(i) | Step::Item(_, i)] => Some(i),
+                [Step::Index(i), Step::Field(_, whole)] if matches!(f.repr(*whole), Repr::Flat(_)) => Some(i),
+                _ => None,
+            };
+            if let Some(i) = item {
+                items.add(*slot);
+                by_item(f, i, items, other);
+                return by_item(f, x, items, other);
+            }
+        }
+        Kind::Method(Method::ListLen, list, _) => {
+            if let Kind::Load(Loc::Local(_)) = list.kind {
+                return;
+            }
+        }
+        _ => {}
+    }
+    parts(n, &mut |_, _| {}, &mut |i| other.add(i));
+    parts(n, &mut |x, _| by_item(f, x, items, other), &mut |_| {});
+}
+
 /// Adds the variables that something in here uses.
 fn mentions(n: &Node, used: &mut Slots) {
     parts(n, &mut |_, _| {}, &mut |i| used.add(i));
@@ -196,25 +246,48 @@ fn mentions(n: &Node, used: &mut Slots) {
 
 /// Adds the variables that `let` makes in here. Loops and patterns make theirs at their start.
 fn makes(n: &Node, made: &mut Slots) {
+    own_variables(n, &mut |i| made.add(i));
+    parts(n, &mut |x, _| makes(x, made), &mut |_| {});
+}
+
+/// Gives the variables that this node itself makes.
+fn own_variables(n: &Node, made: &mut dyn FnMut(usize)) {
     match &n.kind {
-        Kind::Let(i, _) | Kind::ForRange { slot: i, .. } => made.add(*i),
+        Kind::Let(i, _) | Kind::ForRange { slot: i, .. } => made(*i),
         Kind::ForList { slot, index, .. } => {
-            made.add(*slot);
-            index.iter().for_each(|i| made.add(*i));
+            made(*slot);
+            index.iter().for_each(|i| made(*i));
         }
         Kind::ForMap { key, value, .. } => {
-            made.add(*key);
-            made.add(*value);
+            made(*key);
+            made(*value);
         }
         Kind::Match(_, arms) => arms.iter().for_each(|(p, _)| binds(p, made)),
         _ => {}
     }
-    parts(n, &mut |x, _| makes(x, made), &mut |_| {});
 }
 
-fn binds(p: &Pat, made: &mut Slots) {
+/// Gives the variables that something in here changes, with how for `x += y` and the like. Lists
+/// only count when their length can change.
+pub fn changes<'a>(n: &'a Node, change: &mut dyn FnMut(usize, Option<(BinOp, &'a Node)>)) {
+    own_variables(n, &mut |i| change(i, None));
+    match &n.kind {
+        Kind::Assign(Place { root: Loc::Local(i), steps, .. }, op, x) if steps.is_empty() => {
+            change(*i, op.map(|op| (op, &**x)));
+        }
+        Kind::Push(p, _) | Kind::PushItem(_, p, _) | Kind::Pop(p) | Kind::Remove(p, _) if p.steps.is_empty() => {
+            if let Loc::Local(i) = p.root {
+                change(i, None);
+            }
+        }
+        _ => {}
+    }
+    parts(n, &mut |x, _| changes(x, change), &mut |_| {});
+}
+
+pub fn binds(p: &Pat, made: &mut dyn FnMut(usize)) {
     match p {
-        Pat::Bind(i) => made.add(*i),
+        Pat::Bind(i) => made(*i),
         Pat::Some(p) => binds(p, made),
         Pat::Variant(_, ps) => ps.iter().for_each(|p| binds(p, made)),
         Pat::Wild | Pat::Int(_) | Pat::Str(_) | Pat::Bool(_) | Pat::None => {}
@@ -222,21 +295,21 @@ fn binds(p: &Pat, made: &mut Slots) {
 }
 
 /// Whether this can leave a loop around it.
-fn jumps(n: &Node) -> bool {
+pub fn jumps(n: &Node) -> bool {
     let mut found = matches!(n.kind, Kind::Break | Kind::Continue);
     parts(n, &mut |x, _| found |= jumps(x), &mut |_| {});
     found
 }
 
 /// Gives the nodes right inside this one, with whether it keeps their value, and the variables that it uses itself.
-fn parts<'a>(n: &'a Node, node: &mut dyn FnMut(&'a Node, bool), slot: &mut dyn FnMut(usize)) {
+pub fn parts<'a>(n: &'a Node, node: &mut dyn FnMut(&'a Node, bool), slot: &mut dyn FnMut(usize)) {
     let mut place = |p: &'a Place, node: &mut dyn FnMut(&'a Node, bool)| {
         if let Loc::Local(i) = p.root {
             slot(i);
         }
         for step in &p.steps {
             match step {
-                Step::Field(_) => {}
+                Step::Field(..) => {}
                 Step::Index(x) | Step::Item(_, x) | Step::Key(x) => node(x, false),
             }
         }

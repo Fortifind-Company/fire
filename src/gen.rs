@@ -140,7 +140,7 @@ impl Gen {
                 out.into_iter().map(|b| Value::Bytes(Rc::new(b))).collect()
             }
             (_, Value::Floats(f)) => shorter(f).into_iter().map(|f| Value::Floats(Rc::new(f))).collect(),
-            (Gen::List(Some(g)), Value::List(_) | Value::Ints(_) | Value::Reals(_) | Value::Bools(_)) => {
+            (Gen::List(Some(g)), Value::List(_) | Value::Ints(_) | Value::Reals(_) | Value::Bools(_) | Value::Rows(_)) => {
                 let l = v.unpacked();
                 let mut out = shorter(&l);
                 out.extend(one_simpler(&mut l.iter().map(|v| (&**g, v))));
@@ -151,7 +151,7 @@ impl Gen {
                 std::iter::once(Value::None).chain(inner).collect()
             }
             (Gen::Map(Some(kv)), Value::Map(m)) => {
-                let pairs: Vec<(Value, Value)> = m.iter().map(|(k, v)| (k.0.clone(), v.clone())).collect();
+                let pairs: Vec<(Value, Value)> = m.iter().map(|(k, v)| (k.0, v)).collect();
                 let mut out = shorter(&pairs);
                 for (i, (k, v)) in pairs.iter().enumerate() {
                     let keys = kv.0.simpler(k).into_iter().map(|k| (k, v.clone()));

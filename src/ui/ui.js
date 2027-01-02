@@ -17,6 +17,32 @@
   root.classList.toggle("moves", moves())
   less.addEventListener("change", feel)
 
+  // ---- light or dark, for pages with both ----
+
+  const night = matchMedia("(prefers-color-scheme: dark)")
+  const usual = () => night.matches ? "dark" : "light"
+  const kept = () => { try { return localStorage.getItem("fire-look") } catch { return null } }
+  // This runs before anything is drawn, so nobody sees the other look first.
+  if (kept() === "dark" || kept() === "light") root.dataset.look = kept()
+  const redraw = []
+  const looked = box => {
+    for (const el of box.querySelectorAll("[data-look-button]")) el.setAttribute("aria-pressed", (root.dataset.look ?? usual()) === "dark")
+  }
+  const newLook = () => {
+    looked(document)
+    feel()
+    for (const draw of redraw) draw()
+  }
+  const turn = () => {
+    const look = (root.dataset.look ?? usual()) === "dark" ? "light" : "dark"
+    // Whoever is back at what the computer says goes on following it.
+    if (look === usual()) delete root.dataset.look
+    else root.dataset.look = look
+    try { look === usual() ? localStorage.removeItem("fire-look") : localStorage.setItem("fire-look", look) } catch {}
+    newLook()
+  }
+  night.addEventListener("change", newLook)
+
   const play = (el, frames, ms = time, delay = 0, part) =>
     moves() ? el.animate(frames, { duration: ms, delay, easing: ease, fill: "backwards", pseudoElement: part }) : null
 
@@ -138,6 +164,7 @@
       if (moves()) requestAnimationFrame(draw)
     }
     addEventListener("resize", fit)
+    redraw.push(() => moves() || draw(0))
     fit()
     if (moves()) requestAnimationFrame(draw)
   }
@@ -237,6 +264,7 @@
 
   // Things that depend on the browser: which link is this page, and which fields want numbers.
   const prepare = box => {
+    looked(box)
     for (const a of box.querySelectorAll(".links a, .top a")) if (a.pathname === location.pathname && !a.hash && !a.classList.contains("brand")) a.setAttribute("aria-current", "page")
     for (const form of box.querySelectorAll("form[data-do]")) {
       const { holder, key } = open(form.dataset.do), target = holder[key]
@@ -284,11 +312,23 @@
   }
 
   let app, toast, hide, timers = [], keys = []
-  const say = text => {
+  const say = (text, ms = 6000) => {
     toast.textContent = text
     toast.classList.add("on")
     clearTimeout(hide)
-    hide = setTimeout(() => toast.classList.remove("on"), 6000)
+    hide = setTimeout(() => toast.classList.remove("on"), ms)
+  }
+
+  const copy = async el => {
+    try {
+      await navigator.clipboard.writeText(el.dataset.copy)
+    } catch {
+      return say("This browser doesn't allow copying here. You can select the text instead.")
+    }
+    say("Copied", 1800)
+    el.dataset.copied = ""
+    clearTimeout(el.done)
+    el.done = setTimeout(() => delete el.dataset.copied, 1800)
   }
 
   const waiting = []
@@ -370,6 +410,8 @@
     const el = e.target.closest?.("button, a")
     if (!el) return
     if (el.ariaDisabled === "true") return e.preventDefault()
+    if ("copy" in el.dataset) return copy(el)
+    if ("lookButton" in el.dataset) return turn()
     if (el.nodeName !== "BUTTON" || !("do" in el.dataset)) return
     if (!("pick" in el.dataset)) return send(el.dataset.do, el)
     // A click with the keyboard has no place, so it means the middle.

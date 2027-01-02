@@ -76,7 +76,9 @@ impl Table {
         let Some(frames) = frames else { return };
         let place = |id| module.get_finalized_function(id) as u64;
         let first = place(frames);
-        let base = self.functions.iter().map(|f| place(f.0)).fold(first, u64::min);
+        // Functions can start at any byte, but the distance to a frame must be a multiple of 4: Windows
+        // takes an odd one for the place of another entry, and then looks for it without an end.
+        let base = self.functions.iter().map(|f| place(f.0)).fold(first, u64::min) & !15;
         let near = |a: u64| u32::try_from(a - base).ok();
         let size: usize = self.functions.iter().map(|f| f.2.len()).sum();
         let Some(jump) = near(first + size as u64) else { return };

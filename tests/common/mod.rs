@@ -78,8 +78,10 @@ pub fn free_port() -> u16 {
     loop {
         // Processes of Windows have every fourth number.
         let own = std::process::id() / if cfg!(windows) { 4 } else { 1 };
-        let n = own * 16 + NEXT.fetch_add(1, Ordering::Relaxed);
-        let port = 10_000 + (n % 32_000) as u16;
+        // Far enough from those of the next process, which may run at the same time.
+        let n = own.wrapping_mul(64) + NEXT.fetch_add(1, Ordering::Relaxed);
+        // Linux does the same from 32768 on.
+        let port = 10_000 + (n % if cfg!(windows) { 32_000 } else { 22_000 }) as u16;
         if TcpListener::bind(("127.0.0.1", port)).is_ok() {
             return port;
         }
@@ -111,7 +113,9 @@ pub fn start_server_with(dir: &Path, code: &str, more: &[&str]) -> (Running, u16
         .unwrap();
     let running = Running(child);
     for _ in 0..200 {
-        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        // Another test that looks for a free port can have this one for a moment.
+        let answers = || TcpStream::connect(("127.0.0.1", port)).is_ok();
+        if answers() && { std::thread::sleep(Duration::from_millis(20)); answers() } {
             return (running, port);
         }
         std::thread::sleep(Duration::from_millis(50));

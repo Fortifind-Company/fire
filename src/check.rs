@@ -102,7 +102,7 @@ enum Limit {
 type Limits = Rc<Vec<Option<Limit>>>;
 
 /// The prelude is always the first file.
-const PRELUDE: u32 = 0;
+pub const PRELUDE: u32 = 0;
 /// In place of a file number, for the public names of the prelude and other built-in files.
 const LIBRARY: Option<u32> = Some(u32::MAX);
 
@@ -633,7 +633,7 @@ const MAP_METHODS: &str = "len has get remove keys values";
 fn methods_of(t: &Type) -> &'static str {
     match t {
         Type::Str => "len trim upper lower contains starts_with ends_with split lines replace chars slice find repeat to_bytes from_hex from_base64",
-        Type::List(_) => "len push pop contains join reverse sort slice min max map parallel_map filter fold any all find sort_by to_bytes to_floats",
+        Type::List(_) => "len push pop contains join reverse repeat sort slice min max map parallel_map filter fold any all find sort_by to_bytes to_floats",
         Type::Packed(Packed::Bytes) => "len push slice find to_str hex base64 to_list",
         Type::Packed(Packed::Floats) => "len push slice to_list",
         Type::Map(..) => MAP_METHODS,
@@ -1010,7 +1010,7 @@ struct Cx<'a> {
     in_test: bool,
     /// The types that the code refers to by number, and what they turn into.
     used: RefCell<Vec<Type>>,
-    types: Rc<OnceCell<Vec<(Repr, bool)>>>,
+    types: Rc<OnceCell<Vec<ir::Kept>>>,
     /// What each type variable turned out to be.
     subst: RefCell<Vec<Option<Type>>>,
     /// Whether this statement uses a variable whose own line has a mistake.
@@ -1207,15 +1207,25 @@ impl<'a> Cx<'a> {
             Type::Unit => Repr::Unit,
             _ => Repr::Boxed,
         };
+        let any = |t: &Type| matches!(t, Type::Param(_) | Type::Var(_) | Type::Never);
         let repr = |t: &Type| match self.resolve(t) {
             Type::Struct(i, args) => {
                 let (_, fields, names) = &self.defs.structs[i];
-                let flat = Flat::new(i, fields.iter().map(|(_, t)| simple(&t.subst(names, &args))));
-                (flat.map_or(Repr::Boxed, Repr::Flat), false)
+                let fields: Vec<Type> = fields.iter().map(|(_, t)| self.resolve(&t.subst(names, &args))).collect();
+                let flat = Flat::new(i, fields.iter().map(simple));
+                // With other types for its parameters it can be one that lists keep in another way.
+                let could = |t: &Type| any(t) || matches!(simple(t), Repr::Int | Repr::Float | Repr::Bool);
+                let is_open = flat.is_none() && fields.len() <= Flat::MOST && !fields.is_empty() && fields.iter().all(could);
+                (flat.map_or(Repr::Boxed, Repr::Flat), is_open)
             }
-            t => (simple(&t), matches!(t, Type::Param(_) | Type::Var(_) | Type::Never)),
+            t => (simple(&t), any(&t)),
         };
-        let _ = self.types.set(self.used.borrow().iter().map(repr).collect());
+        let kept = |t: &Type| {
+            let values = if let Type::Map(_, v) = self.resolve(t) { repr(&v) } else { (Repr::Boxed, false) };
+            let (repr, is_open) = repr(t);
+            ir::Kept { repr, is_open, values }
+        };
+        let _ = self.types.set(self.used.borrow().iter().map(kept).collect());
         for (t, limit, span, text) in self.pending.borrow().iter() {
             // A type that is still unknown has no values, so it can't go wrong.
             if !matches!(self.resolve(t), Type::Var(_)) && !self.allows(t, *limit) {
@@ -1599,8 +1609,17 @@ impl<'a> Cx<'a> {
                         Kind::ForRange { slot, low, high, inclusive: *inclusive, body }
                     }
                     Iter::List(e) => {
-                        let (list, ty) = self.infer(e, None)?;
+                        let (mut list, ty) = self.infer(e, None)?;
                         match (self.resolve(&ty), second) {
+                            // Nobody needs the list.
+                            (_, None) if self.is_range(&list) => {
+                                let Kind::CallFn(_, ends) = &mut list.kind else { unreachable!("just checked") };
+                                let (high, low) = (ends.pop().map(Box::new), ends.pop().map(Box::new));
+                                let (low, high) = low.zip(high).expect("it has two parameters");
+                                let slot = self.declare(&var.text, Type::Int, false);
+                                let body = Box::new(self.loop_body(body)?);
+                                Kind::ForRange { slot, low, high, inclusive: false, body }
+                            }
                             (Type::List(item), _) => {
                                 // With two variables the first is the index.
                                 let index = second.as_ref().map(|_| self.declare(&var.text, Type::Int, false));
@@ -1697,8 +1716,8 @@ impl<'a> Cx<'a> {
             ExprKind::Field(inner, f) => {
                 let (mut place, ty) = self.place(inner)?;
                 let (i, ty) = self.field(&ty, f)?;
+                place.steps.push(Step::Field(i, place.ty));
                 place.ty = self.type_id(&ty);
-                place.steps.push(Step::Field(i));
                 place.span = e.span;
                 Ok((place, ty))
             }
@@ -2096,7 +2115,7 @@ impl<'a> Cx<'a> {
                 }
                 (_, Type::Opt(_), _) | (_, _, Type::Opt(_)) => d.help("this may be `none`; use `?? default` or `match` first"),
                 (BinOp::Mul, Type::Str, Type::Int) => d.help("write `text.repeat(3)`"),
-                (BinOp::Mul, Type::List(_), Type::Int) => d.help("write `range(0, 3).map(i => 0)`"),
+                (BinOp::Mul, Type::List(_), Type::Int) => d.help("write `[0].repeat(3)`"),
                 (BinOp::Rem, Type::Str, _) => d.help("put values in a text like this: `\"n is ${n}\"`"),
                 _ => d,
             });
@@ -2433,6 +2452,12 @@ impl<'a> Cx<'a> {
         self.call_fn(id, None, args, span)
     }
 
+    /// Whether this calls the `range` of the prelude.
+    fn is_range(&self, n: &Node) -> bool {
+        let range = self.defs.fn_names.map.get(&("range".to_string(), LIBRARY));
+        matches!(n.kind, Kind::CallFn(id, _) if range == Some(&id))
+    }
+
     /// Calls a declared function. `first` is the value before the dot in `x.f()`.
     fn call_fn(&mut self, id: usize, first: Option<Typed>, args: &[Expr], span: Span) -> Res<Typed> {
         let sig = &self.defs.fns[id];
@@ -2562,6 +2587,7 @@ impl<'a> Cx<'a> {
             (Type::List(i), "contains") => (Method::ListContains, vec![(**i).clone()], Type::Bool),
             (Type::List(i), "join") if self.unify(i, &Type::Str) => (Method::ListJoin, vec![Type::Str], Type::Str),
             (Type::List(_), "reverse") => (Method::ListReverse, vec![], t.clone()),
+            (Type::List(_), "repeat") => (Method::ListRepeat, vec![Type::Int], t.clone()),
             (Type::List(i), "sort") if self.allows(i, Limit::Ord) => {
                 (Method::ListSort, vec![], t.clone())
             }

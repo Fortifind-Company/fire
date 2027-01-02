@@ -14,3 +14,5 @@ $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
 New-Item -ItemType Directory -Force bin | Out-Null
 Copy-Item "$target\release\fire.exe" bin\fire.exe -Force
 Write-Output "made $PSScriptRoot\bin\fire.exe"
+& bin\fire.exe run tools/extension.fire bin/fire.vsix
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

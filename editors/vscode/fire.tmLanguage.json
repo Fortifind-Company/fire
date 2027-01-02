@@ -1,0 +1,132 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Fire",
+  "scopeName": "source.fire",
+  "fileTypes": ["fire"],
+  "patterns": [{ "include": "#code" }],
+  "repository": {
+    "code": {
+      "patterns": [
+        { "include": "#comment" },
+        { "include": "#text" },
+        { "include": "#block" },
+        { "include": "#declaration" },
+        { "include": "#keyword" },
+        { "include": "#number" },
+        { "include": "#type" },
+        { "include": "#call" },
+        { "include": "#operator" },
+        { "name": "variable.other.fire", "match": "[\\p{L}_][\\p{L}\\p{N}_]*" }
+      ]
+    },
+    "comment": {
+      "name": "comment.line.double-slash.fire",
+      "match": "(//).*$",
+      "captures": { "1": { "name": "punctuation.definition.comment.fire" } }
+    },
+    "text": {
+      "name": "string.quoted.double.fire",
+      "begin": "\"",
+      "end": "\"",
+      "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.fire" } },
+      "endCaptures": { "0": { "name": "punctuation.definition.string.end.fire" } },
+      "patterns": [
+        { "name": "constant.character.escape.fire", "match": "\\\\[ntr0\"\\\\$]" },
+        { "name": "invalid.illegal.escape.fire", "match": "\\\\." },
+        {
+          "name": "meta.interpolation.fire",
+          "contentName": "meta.embedded.line.fire",
+          "begin": "\\$\\{",
+          "end": "\\}",
+          "beginCaptures": { "0": { "name": "punctuation.section.embedded.begin.fire" } },
+          "endCaptures": { "0": { "name": "punctuation.section.embedded.end.fire" } },
+          "patterns": [{ "include": "#code" }]
+        }
+      ]
+    },
+    "block": {
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": { "0": { "name": "punctuation.section.block.begin.fire" } },
+      "endCaptures": { "0": { "name": "punctuation.section.block.end.fire" } },
+      "patterns": [{ "include": "#code" }]
+    },
+    "declaration": {
+      "patterns": [
+        {
+          "match": "\\b(fn)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+          "captures": { "1": { "name": "storage.type.function.fire" }, "2": { "name": "entity.name.function.fire" } }
+        },
+        {
+          "match": "\\b(service)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)(?:\\s+(from)\\b)?",
+          "captures": {
+            "1": { "name": "storage.type.service.fire" },
+            "2": { "name": "entity.name.type.service.fire" },
+            "3": { "name": "keyword.control.from.fire" }
+          }
+        },
+        {
+          "match": "\\b(struct|layer)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+          "captures": { "1": { "name": "storage.type.$1.fire" }, "2": { "name": "entity.name.type.$1.fire" } }
+        },
+        {
+          "begin": "\\b(enum)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+          "end": "\\}",
+          "beginCaptures": { "1": { "name": "storage.type.enum.fire" }, "2": { "name": "entity.name.type.enum.fire" } },
+          "endCaptures": { "0": { "name": "punctuation.section.block.end.fire" } },
+          "patterns": [
+            { "include": "#comment" },
+            { "begin": "<", "end": ">", "patterns": [{ "include": "#code" }] },
+            { "begin": "\\(", "end": "\\)", "patterns": [{ "include": "#code" }] },
+            { "name": "variable.other.enummember.fire", "match": "[\\p{L}_][\\p{L}\\p{N}_]*" }
+          ]
+        }
+      ]
+    },
+    "keyword": {
+      "patterns": [
+        { "name": "keyword.control.fire", "match": "\\b(?:if|else|match|while|for|in|return|break|continue)\\b" },
+        { "name": "keyword.control.import.fire", "match": "\\bimport\\b" },
+        { "name": "keyword.other.fire", "match": "\\b(?:test|assert|needs|provide)\\b" },
+        { "name": "storage.type.fire", "match": "\\b(?:let|fn|struct|enum|service|layer)\\b" },
+        { "name": "storage.modifier.fire", "match": "\\b(?:mut|private)\\b|\\bref\\b(?=\\s+[\\p{L}\\[(])" },
+        { "name": "constant.language.fire", "match": "\\b(?:true|false|none)\\b" }
+      ]
+    },
+    "number": {
+      "patterns": [
+        { "name": "constant.numeric.hex.fire", "match": "\\b0x[0-9A-Fa-f_]+\\b" },
+        { "name": "constant.numeric.binary.fire", "match": "\\b0b[01_]+\\b" },
+        { "name": "constant.numeric.float.fire", "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*\\b" },
+        { "name": "constant.numeric.integer.fire", "match": "\\b[0-9][0-9_]*\\b" }
+      ]
+    },
+    "type": {
+      "patterns": [
+        {
+          "name": "support.type.primitive.fire",
+          "match": "(?<!\\.)\\b(?:int|float|bool|str|bytes|floats|wstr|[iu](?:8|16|32|64)|f32|f64)\\b(?!\\s*\\()"
+        },
+        { "name": "variable.other.enummember.fire", "match": "(?<=\\.)\\p{Lu}[\\p{L}\\p{N}_]*" },
+        { "name": "entity.name.type.fire", "match": "\\b\\p{Lu}[\\p{L}\\p{N}_]*" }
+      ]
+    },
+    "call": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.fire",
+          "match": "(?<!\\.)\\b(?:print|str|some|range|parse_int|parse_float|to_json|from_json)\\b(?=\\s*\\()"
+        },
+        { "name": "entity.name.function.call.fire", "match": "[\\p{L}_][\\p{L}\\p{N}_]*(?=\\s*\\()" }
+      ]
+    },
+    "operator": {
+      "patterns": [
+        { "name": "storage.type.function.arrow.fire", "match": "=>" },
+        { "name": "keyword.operator.fire", "match": "->|\\.\\.=?|\\?\\??|&&|\\|\\||<<=?|>>>?=?|[=!<>]=|[-+*/%&|^]=?|[=<>!~]" },
+        { "name": "punctuation.separator.fire", "match": "[,:;]" },
+        { "name": "punctuation.accessor.fire", "match": "\\." }
+      ]
+    }
+  }
+}

@@ -1,0 +1,115 @@
+// Maps whose keys are numbers have a table of their own. They must work like all other maps.
+
+fn keys_of(n: int, step: int) -> [int] { range(0, n).map(i => i * step % 1009) }
+
+test "numbers as keys" (xs: [int]) {
+    let mut m: [int: int] = [:]
+    let mut texts: [str: int] = [:]
+    for x in xs {
+        m[x] = (m.get(x) ?? 0) + 1
+        texts["${x}"] = (texts.get("${x}") ?? 0) + 1
+    }
+    assert m.len() == texts.len()
+    for x in xs { assert m[x] == texts["${x}"] && m.has(x) && m.get(x) == some(texts["${x}"]) }
+    assert m.keys() == m.keys().sort() && m.values().fold(0, (a, b) => a + b) == xs.len()
+    let all = m
+    for x in xs {
+        let gone = m.remove(x)
+        assert gone == texts.remove("${x}") && !m.has(x) && m.get(x) == none && m.len() == texts.len()
+        for k, v in m { assert texts["${k}"] == v && m[k] == v }
+    }
+    assert m == [:] && m.len() == 0 && all.len() == all.keys().len()
+    for x in xs { m[x] = all[x] }
+    assert m == all && "${m}" == "${all}"
+}
+
+test "many keys" {
+    let mut m: [int: str] = [:]
+    let ks = keys_of(3000, 7)
+    for k in ks { m[k] = "v${k}" }
+    assert m.len() == 1009 && m.keys() == range(0, 1009) && m[500] == "v500"
+    for k in ks { if k % 3 != 0 { m.remove(k) } }
+    assert m.len() == 337 && m.keys() == range(0, 337).map(i => i * 3) && m.values()[1] == "v3" && m.get(4) == none
+    for k in ks { if k % 3 != 0 { m[k] = "w${k}" } }
+    assert m.len() == 1009 && m.values()[0] == "v0" && m.values()[1] == "w1" && m.keys() == range(0, 1009)
+    for k in 0..1009 {
+        assert m.keys()[0] == k
+        if k % 50 == 0 { assert m.values()[0].slice(1, 2) == "${k}".slice(0, 1) }
+        m.remove(k)
+    }
+    assert m == [:]
+}
+
+test "all kinds of numbers" {
+    let big = 9223372036854775807
+    let small = -big - 1
+    let mut m = [0: 1.5, -1: 2.5, big: 3.5, small: 4.5, 4294967296: 5.5]
+    assert m.keys() == [small, -1, 0, 4294967296, big] && m[small] == 4.5 && m[big] == 3.5 && m[0] == 1.5 && !m.has(1)
+    m[0] *= 2.0
+    m[big] += 1.0
+    assert m.values() == [4.5, 2.5, 3.0, 5.5, 4.5] && m.remove(small) == some(4.5) && m.remove(small) == none && m.len() == 4
+    let mut powers: [int: int] = [:]
+    for i in 0..60 { powers[1 << i] = i }
+    for i in 0..60 { assert powers[1 << i] == i }
+    assert powers.len() == 60
+}
+
+test "copies" {
+    let mut a = [1: [1], 2: [2, 2]]
+    let b = a
+    a[1].push(5)
+    a[3] = []
+    a[2][0] = 9
+    assert b == [1: [1], 2: [2, 2]] && a == [1: [1, 5], 2: [9, 2], 3: []] && a != b
+    let mut inside: [str: [int: int]] = ["x": [1: 2]]
+    inside["x"][1] += 3
+    inside["x"][7] = 1
+    let c = inside
+    inside["x"][1] = 0
+    assert c["x"] == [1: 5, 7: 1] && inside["x"][1] == 0
+    let mut list = [[1: true], [:]]
+    list[1][4] = list[0][1]
+    assert list == [[1: true], [4: true]] && list[1].get(4) ?? false && !(list[0].get(4) ?? false)
+}
+
+struct P { x: int, y: float }
+
+fn count<K>(ks: [K]) -> [K: int] {
+    let mut m: [K: int] = [:]
+    for k in ks { m[k] = (m.get(k) ?? 0) + 1 }
+    for k in ks { m[k] += 1 }
+    m
+}
+fn without<K, V>(m: [K: V], k: K) -> [K: V] {
+    let mut all = m
+    all.remove(k)
+    all
+}
+
+test "for any type" {
+    assert count([3, 1, 3]) == [1: 2, 3: 4] && count(["b", "a", "b"]) == ["a": 2, "b": 4] && count([1.5]) == [1.5: 2]
+    assert count([P { x: 1, y: 0.5 }]).get(P { x: 1, y: 0.5 }) == some(2) && without(count([3, 1, 3]), 3) == [1: 2]
+    let ps = [5: P { x: 1, y: 1.0 }, 6: P { x: 2, y: 2.0 }]
+    assert ps[6].x == 2 && (ps.get(5) ?? ps[6]).y == 1.0 && (ps.get(4) ?? ps[6]).y == 2.0
+    let mut ms = ps
+    ms[5].x += 10
+    ms[7] = ms[5]
+    assert ms[7].x == 11 && ps[5].x == 1 && ms.values().map(p => p.x) == [11, 2, 11]
+    assert range(0, 9).parallel_map(i => [i: i * i])[4] == [4: 16]
+    let shared = count(range(0, 100))
+    assert range(0, 100).parallel_map(i => shared[i]) == [2].repeat(100)
+}
+
+test "keys by chance" (xs: [int], ys: [int]) {
+    let mut m: [int: int] = [:]
+    let mut seen: [[int]] = []
+    for x in xs {
+        for y in ys {
+            let k = x * 3 + y
+            if m.has(k) && y % 2 == 0 { m.remove(k) } else { m[k] = x }
+            if y % 5 == 0 { seen.push(m.keys()) }
+        }
+    }
+    for ks in seen { assert ks == ks.sort() }
+    for k, v in m { assert m[k] == v && m.get(k) ?? -99 == v }
+}

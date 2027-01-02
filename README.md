@@ -4,6 +4,7 @@
 
 <p align="center">
   <a href="https://fortifind-company.github.io/fire/"><b>Website</b></a> &nbsp;·&nbsp;
+  <a href="https://fortifind-company.github.io/fire/docs/"><b>Docs</b></a> &nbsp;·&nbsp;
   <a href="#start"><b>Start</b></a> &nbsp;·&nbsp;
   <a href="#what-you-can-make"><b>What you can make</b></a> &nbsp;·&nbsp;
   <a href="#libraries"><b>Libraries</b></a> &nbsp;·&nbsp;
@@ -46,7 +47,7 @@ test "reads the size from a file" {
 
 ## Start
 
-1. On Windows, get `fire.exe` from the [latest release](https://github.com/Fortifind-Company/fire/releases/latest), and put it into a folder `bin` inside this project. On Linux, run `./build.sh`, which needs [Rust](https://rustup.rs) and a C compiler.
+1. On Windows, get `fire.exe` from the [latest release](https://github.com/Fortifind-Company/fire/releases/latest), and put it into a folder `bin` inside this project. On Linux, unpack `fire-linux-x64.tar.gz` from there and put `fire` into `bin`.
 2. Try an example. On Linux, write `bin/fire` in place of `bin\fire`:
 
 ```
@@ -63,6 +64,7 @@ bin\fire run examples/hello.fire
 | `bin\fire build examples/words.fire` | Makes `words.exe`, or `words` on Linux, which runs on such computers without Fire |
 | `bin\fire guide` | The language on two pages. `guide web` or `guide sort_by` tells more |
 | `bin\fire mcp` | Says how to connect AI apps |
+| `bin\fire setup` | Shows `.fire` files with the Fire icon in Windows |
 | `bin\fire licenses` | The licenses of Fire and of the packages inside |
 
 <details>
@@ -72,7 +74,7 @@ bin\fire run examples/hello.fire
 
 **Linux:** run `./build.sh`. The result works on systems at least as new as yours. `./build.sh --portable` makes one for nearly every Linux since 2018 (glibc 2.28), and says what it needs. Only computers with processors by Intel and AMD have been tried.
 
-**Windows:** run `build.ps1` once. It needs [Rust](https://rustup.rs) with the Visual C++ build tools, and takes a few minutes the first time.
+**Windows:** run `build.ps1` once, which also makes the extension for VS Code. It needs [Rust](https://rustup.rs) with the Visual C++ build tools, and takes a few minutes the first time.
 
 On Windows, linking fails if this folder's full path is very long. Point the build somewhere shorter first: `$env:CARGO_TARGET_DIR = "C:\fire-build"`.
 
@@ -100,6 +102,12 @@ On Windows, linking fails if this folder's full path is very long. Point the bui
 | **All of it on one page** | [Campfire](Campfire/new%20test/main.fire), a live website with a zoomable fractal, a race against JavaScript, the weather and saved messages. Double-click `Campfire/new test/start.cmd` |
 
 `fire build <file>` makes one program with everything in it, for the kind of system that it runs on. The text of the program is inside and can be read, so keep no secrets in it. The licenses of Fire and of the packages inside come along, and the program shows them with `--fire-licenses`.
+
+## Editors and Windows
+
+`editors/vscode` is an extension for VS Code and the editors made from it, such as Cursor, Windsurf and Antigravity. It gives Fire code its colors, shows the mistakes that `fire check` finds, and has a button that runs the program. `bin\fire run tools/extension.fire` packs it into `bin/fire.vsix`, and **Extensions: Install from VSIX...** in the editor installs that file.
+
+`bin\fire setup` tells Windows what `.fire` files are. They get the Fire icon, a double click opens them in your editor, and **Run with Fire** is in the menu of the right mouse button. `bin\fire setup remove` takes it back.
 
 ## Libraries
 
@@ -159,14 +167,37 @@ fn main() needs { Kernel } { print("On for ${Kernel.GetTickCount64() / 3600000} 
 
 | | Fire | Python | Node |
 |---|---|---|---|
-| Function calls (`fib(30)`) | 11 | 174 | 15 |
-| List updates (sieve) | 12 | 344 | 43 |
-| Lists with `map`, `filter`, `fold` | 4 | 57 | 24 |
-| Text and maps | 15 | 58 | 18 |
-| Structs | 2 | 255 | 12 |
-| Float arithmetic | 28 | 1739 | 31 |
+| Function calls (`fib(30)`) | 3 | 182 | 17 |
+| List updates (sieve) | 8 | 346 | 43 |
+| Lists with `map`, `filter`, `fold` | 2 | 55 | 26 |
+| Text and maps | 17 | 56 | 19 |
+| Structs | 3 | 260 | 13 |
+| Float arithmetic | 24 | 1723 | 34 |
 
 These are small tests that measure one thing each, so a whole program can turn out differently. With floats, the processor itself is the limit.
+
+And 16 kinds of work compared with Rust 1.99 (`bench/rust.fire` and `bench/rust.rs`), the middle of 15 runs in turns. Rust is compiled with `-O`. Each program times its own work, so the time to translate it doesn't count for either:
+
+| | Fire | Rust |
+|---|---|---|
+| Making and walking trees | 148 | 460 |
+| Putting a long text together | 45 | 89 |
+| Maps with ints as keys | 144 | 208 |
+| Edit distance | 61 | 88 |
+| Multiplying matrices | 72 | 93 |
+| Calls that call themselves (`ack(3, 9)`) | 27 | 35 |
+| Taking texts apart | 189 | 238 |
+| Sorting | 73 | 74 |
+| Hashing numbers | 119 | 119 |
+| Fractal | 48 | 48 |
+| Sorting by hand | 56 | 55 |
+| Collatz | 59 | 57 |
+| Planets | 51 | 49 |
+| Lists of structs | 44 | 42 |
+| Lists in lists | 50 | 47 |
+| A small virtual machine | 120 | 94 |
+
+The Rust programs are written in the usual way, with its standard library. Someone who spends time on them can make several of them faster, for example with another hash function or a store for the trees. Fire also stops when an int gets too large, which Rust doesn't check with `-O`.
 
 Calls into the library of C (`bench/library.fire`), in nanoseconds for each, the middle of 3 runs. Python uses `ctypes`, which comes with it; packages written in C for Python are faster than that. Node has nothing built in to compare with:
 
@@ -177,31 +208,12 @@ Calls into the library of C (`bench/library.fire`), in nanoseconds for each, the
 | Structs (`div`) | 145 | 833 |
 | `qsort` that calls back, for one item | 2445 | 14830 |
 
-### Compared with Rust
-
-Rust is one of the fastest languages there is, and compiles for seconds before a program runs. Fire makes its machine code in a few milliseconds at the start. `bench/rust.fire` and `bench/rust.rs` do the same work; milliseconds on one Linux server with 4 cores, the middle of 9 runs in turns. Fire always notices numbers that get too large, and Rust only does with `overflow-checks`:
-
-| | Fire | Rust (`-O`) |
-|---|---|---|
-| Structs | 157 | 157 |
-| Float arithmetic | 105 | 104 |
-| Sorting | 93 | 90 |
-| List updates (sieve) | 109 | 99 |
-| Text and maps | 110 | 155 |
-| Lists with `map`, `filter`, `fold` | 82 | 52 |
-| Table of numbers (matrix) | 178 | 91 |
-| Function calls (`fib(38)`) | 257 | 99 |
-
-With `overflow-checks`, Rust needs 129 for the matrix and 152 for the calls. The rest stays nearly the same.
-
-So where the work is arithmetic, sorting or structs, Fire is about as fast. Rust is clearly ahead with many small function calls, chains of lists and tables of numbers. Fire is ahead with texts in maps, partly because Rust's standard map uses a slower hash that is safer against attacks.
-
 <details>
 <summary><b>Where the speed comes from</b></summary>
 
 <br>
 
-Ints, floats, bools and structs of up to 7 of them live in registers. Lists of them keep the bare numbers next to each other. List functions like `map` become plain loops when the function is written in place or given by name. Maps are hash tables that work out their sorted order when a program goes over them, so repeated passes over a very large map are slower than looking things up in it.
+Ints, floats, bools and structs of up to 7 of them live in registers. Lists of them, also of such structs, keep the bare numbers next to each other. List functions like `map` become plain loops when the function is written in place or given by name, and several in a row, like `map`, `filter` and `fold`, share one loop when their functions only use numbers, and `range(0, n).map(...)` doesn't make a list of the numbers first. What the condition of a loop has just read or multiplied isn't worked out again in its body. A loop that uses a list only item by item looks up once where the list is. A function that calls itself and only calculates with numbers is made twice: a fast version that contains a few copies of itself, so fewer real calls are left, and an exact one that takes over when something goes wrong and finds out what. Checks are left out only where the code before them already makes sure, like `xs[i]` after `i >= 0 && i < xs.len()`. A loop like `for k in 0..n { s += a[i * n + k] }` is tested once before it starts: when its first and last round are fine, all of them are, and it runs without checks. Otherwise the usual version runs and finds the exact error. Too large numbers, wrong indexes and too much recursion still stop the program with the same error. On Windows, very large lists grow in place instead of being copied. Maps are hash tables that work out their sorted order when a program goes over them, so repeated passes over a very large map are slower than looking things up in it. With ints as keys, the program looks in the table itself, without a call. And since some processors run a small loop up to twice as slowly when its jumps lie badly in memory, every function starts where its loops run well.
 
 </details>
 
@@ -293,7 +305,7 @@ Your program answers one web request at a time, so `handle` never has to think a
 ## Not there yet
 
 - **Packages:** there is no store of ready-made libraries like npm or PyPI, only the fourteen libraries that come with Fire, your own files, and libraries of other languages.
-- **Editors:** no colors, hints or debugger in editors such as VS Code yet.
+- **Editors:** VS Code shows colors and mistakes, but doesn't complete names while you type, and there is no debugger.
 - **Models:** they train on the processor. Large ones need graphics cards, which Fire can't use.
 - **Waiting for several things at once:** `parallel_map` shares calculations, but services such as `Http` do one thing at a time. Answers from AI models come in one piece.
 - **Other places:** Windows and Linux work, on processors by Intel and AMD. Macs and ARM processors haven't been tried. Pages are made on the server, not in the browser, because there is no WebAssembly yet. Phones can open the websites, but there are no phone apps.
@@ -301,9 +313,11 @@ Your program answers one web request at a time, so `handle` never has to think a
 
 ## How it works
 
-`lexer.rs` → `parser.rs` → `check.rs` (types and services, with `exhaustive.rs` for `match`) → `jit.rs` (machine code, made in memory each time a program starts, with [Cranelift](https://cranelift.dev); `moves.rs` finds the last use of each variable, so that its value moves on instead of being copied) → `runtime.rs` (what that code calls for text, maps, services and errors), with the containers for structs and maps in `values.rs`, texts in `text.rs` and the allocator in `memory.rs`. Small functions that only use numbers become part of the code that calls them. `parallel.rs` gives every processor core the whole program for itself, so nothing is shared while they work. The built-in services and layers are declared in `prelude.fire`. JSON is in `json.rs`, bytes in `bytes.rs`, files, programs and connections in `system.rs`, the library `crypto` in `crypto.fire` and `crypto.rs`, the library `learn` in `learn.fire` and `matrix.rs`, the library `database` in `lib/database.fire` and `database.rs`, the libraries for everyday work in `lib/`, libraries in other languages in `check/library.rs` (their declarations), `dll.rs` (finding and loading, with `elf.rs` for what is inside the files of Linux), `foreign.rs` (calls there and back) and `crash.rs`, the web client and server in `web.rs`, app windows in `window.rs`, pages and apps in `ui/` (most of it is Fire), real windows in `desktop/`, apps made by `fire build` in `files.rs`, the connection for AI apps in `mcp.rs`, and the guide by topic in `guide.rs`.
+`lexer.rs` → `parser.rs` → `check.rs` (types and services, with `exhaustive.rs` for `match`) → `jit.rs` (machine code, made in memory each time a program starts, with [Cranelift](https://cranelift.dev); `moves.rs` finds the last use of each variable, so that its value moves on instead of being copied, `known.rs` and `state.rs` work out which numbers an int can be, so that checks that can't fail are left out, `ahead.rs` finds what can be tested once before a loop, and `start.rs` chooses where in memory a function starts) → `runtime.rs` (what that code calls for text, maps, services and errors), with the containers for structs and maps in `values.rs`, lists of small structs in `rows.rs`, texts in `text.rs` and the allocator in `memory.rs`. Small functions that only use numbers become part of the code that calls them. `parallel.rs` gives every processor core the whole program for itself, so nothing is shared while they work. The built-in services and layers are declared in `prelude.fire`. JSON is in `json.rs`, bytes in `bytes.rs`, files, programs and connections in `system.rs`, the library `crypto` in `crypto.fire` and `crypto.rs`, the library `learn` in `learn.fire` and `matrix.rs`, the library `database` in `lib/database.fire` and `database.rs`, the libraries for everyday work in `lib/`, libraries in other languages in `check/library.rs` (their declarations), `dll.rs` (finding and loading, with `elf.rs` for what is inside the files of Linux), `foreign.rs` (calls there and back) and `crash.rs`, the web client and server in `web.rs`, app windows in `window.rs`, pages and apps in `ui/` (most of it is Fire), real windows in `desktop/`, apps made by `fire build` in `files.rs`, what Windows knows about `.fire` files in `setup.rs`, the icon in `build.rs`, the connection for AI apps in `mcp.rs`, and the guide by topic in `guide.rs`.
 
 `cargo test` runs everything.
+
+The [docs](https://fortifind-company.github.io/fire/docs/) are a part of the website: `website/docs.md` is the page about installing and commands, and the others are made from `GUIDE.md`.
 
 `fire run website/main.fire` shows the website on this computer, and `fire run website/main.fire build <folder>` writes its files. The branch `gh-pages` holds the files that are online.
 

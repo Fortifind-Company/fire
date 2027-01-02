@@ -13,6 +13,7 @@ use crate::values::{Fields, Key, Map};
 use crate::web::{self, Request, Response};
 use crate::matrix::{self, Matrix};
 use crate::parallel::{self, Pool};
+use crate::rows::Rows;
 use crate::system;
 use crate::text::{Short, Text};
 use crate::{desktop, window};
@@ -54,6 +55,8 @@ pub enum Value {
     Ints(Rc<Vec<i64>>) = 14,
     Reals(Rc<Vec<f64>>) = 15,
     Bools(Rc<Vec<bool>>) = 16,
+    /// The same for structs with only a few numbers and bools.
+    Rows(Rc<Rows>) = 17,
 }
 
 impl Clone for Value {
@@ -74,6 +77,7 @@ impl Clone for Value {
             Value::Ints(l) => Value::Ints(l.clone()),
             Value::Reals(l) => Value::Reals(l.clone()),
             Value::Bools(l) => Value::Bools(l.clone()),
+            Value::Rows(l) => Value::Rows(l.clone()),
             Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Unit | Value::None => unreachable!("copied above"),
         }
     }
@@ -103,6 +107,14 @@ impl Value {
             Some(Value::Int(_)) => pack!(Ints, Int),
             Some(Value::Float(_)) => pack!(Reals, Float),
             Some(Value::Bool(_)) => pack!(Bools, Bool),
+            Some(v @ Value::Struct(..)) => match Flat::of(v) {
+                Some(flat) => {
+                    let mut rows = Rows::with_capacity(flat, items.len());
+                    items.iter().for_each(|v| rows.push(v));
+                    Value::Rows(Rc::new(rows))
+                }
+                None => Value::List(Rc::new(items)),
+            },
             _ => Value::List(Rc::new(items)),
         }
     }
@@ -114,6 +126,7 @@ impl Value {
             Value::Ints(l) => Items::Ints(l.iter()),
             Value::Reals(l) => Items::Reals(l.iter()),
             Value::Bools(l) => Items::Bools(l.iter()),
+            Value::Rows(l) => Items::Rows(l, 0),
             v => unreachable!("expected a list, got {v:?}"),
         }
     }
@@ -136,6 +149,8 @@ pub enum Items<'a> {
     Ints(std::slice::Iter<'a, i64>),
     Reals(std::slice::Iter<'a, f64>),
     Bools(std::slice::Iter<'a, bool>),
+    /// With the position of the next one.
+    Rows(&'a Rows, usize),
 }
 
 impl ExactSizeIterator for Items<'_> {}
@@ -149,6 +164,10 @@ impl Iterator for Items<'_> {
             Items::Ints(l) => l.next().map(|i| Value::Int(*i)),
             Items::Reals(l) => l.next().map(|f| Value::Float(*f)),
             Items::Bools(l) => l.next().map(|b| Value::Bool(*b)),
+            Items::Rows(l, i) => (*i < l.len()).then(|| {
+                *i += 1;
+                l.get(*i - 1)
+            }),
         }
     }
 
@@ -158,6 +177,7 @@ impl Iterator for Items<'_> {
             Items::Ints(l) => l.size_hint(),
             Items::Reals(l) => l.size_hint(),
             Items::Bools(l) => l.size_hint(),
+            Items::Rows(l, i) => (l.len() - i, Some(l.len() - i)),
         }
     }
 }
@@ -238,9 +258,10 @@ impl PartialEq for Value {
             (Floats(a), Floats(b)) | (Reals(a), Reals(b)) => a == b,
             (Ints(a), Ints(b)) => a == b,
             (Bools(a), Bools(b)) => a == b,
+            (Rows(a), Rows(b)) => a == b,
             // Lists that are kept in different ways are only equal if both are empty.
-            (List(a), Ints(_) | Reals(_) | Bools(_)) => a.is_empty() && other.items().next().is_none(),
-            (Ints(_) | Reals(_) | Bools(_), List(_)) => other == self,
+            (List(a), Ints(_) | Reals(_) | Bools(_) | Rows(_)) => a.is_empty() && other.items().len() == 0,
+            (Ints(_) | Reals(_) | Bools(_) | Rows(_), List(_)) => other == self,
             _ => false,
         }
     }
@@ -556,7 +577,7 @@ impl<'p> Vm<'p> {
     #[inline(never)]
     fn method_with_fn(&mut self, m: Method, recv: &Value, args: &[Value], span: Span) -> Run<Value> {
         let list = match recv {
-            Value::List(_) | Value::Ints(_) | Value::Reals(_) | Value::Bools(_) => recv.unpacked(),
+            Value::List(_) | Value::Ints(_) | Value::Reals(_) | Value::Bools(_) | Value::Rows(_) => recv.unpacked(),
             Value::Some(v) => return Ok(Value::Some(Rc::new(self.call1(&args[0], v, span)?))),
             _ => return Ok(Value::None),
         };
@@ -1154,7 +1175,7 @@ fn to_text(v: &Value) -> String {
 
 fn to_headers(v: &Value) -> web::Headers {
     match v {
-        Value::Map(m) => m.iter().map(|(k, v)| (to_text(&k.0), to_text(v))).collect(),
+        Value::Map(m) => m.iter().map(|(k, v)| (to_text(&k.0), to_text(&v))).collect(),
         v => unreachable!("expected headers, got {v:?}"),
     }
 }
@@ -1233,7 +1254,29 @@ pub mod rt {
         if lent == 0 && matches!(parts, [Value::Str(_)]) {
             return;
         }
-        let text = short(parts).unwrap_or_else(|| long(vm, parts));
+        let text = together(vm, parts, |s| Text::from(s));
+        release(parts, lent);
+        args.write(Value::Str(text));
+    }
+
+    /// The same, but adds them to the end of a text.
+    pub unsafe extern "C" fn append(vm: &mut Vm, text: &mut Value, args: *mut Value, n: usize, lent: u64) {
+        let parts = std::slice::from_raw_parts_mut(args, n);
+        let Value::Str(text) = text else { unreachable!("the checker said text") };
+        if let [Value::Str(s)] = parts {
+            text.push_str(s);
+        } else {
+            together(vm, parts, |s| text.push_str(s));
+        }
+        release(parts, lent);
+    }
+
+    pub extern "C" fn append_text(text: &mut Value, more: &Text) {
+        let Value::Str(text) = text else { unreachable!("the checker said text") };
+        text.push_str(more);
+    }
+
+    unsafe fn release(parts: &mut [Value], lent: u64) {
         for (i, v) in parts.iter_mut().enumerate() {
             if i < 64 && lent >> i & 1 == 1 {
                 std::ptr::write(v, Value::Unit);
@@ -1241,33 +1284,32 @@ pub mod rt {
                 *v = Value::Unit;
             }
         }
-        args.write(Value::Str(text));
     }
 
     /// Most texts that are put together are short, from other texts and whole numbers.
-    fn short(parts: &[Value]) -> Option<Text> {
+    fn together<T>(vm: &mut Vm, parts: &[Value], then: impl FnOnce(&str) -> T) -> T {
         let mut out = Short::new();
         let fits = parts.iter().rev().all(|v| match v {
             Value::Str(s) => out.text(s),
             Value::Int(i) => out.int(*i),
             _ => false,
         });
-        fits.then(|| Text::from(out.as_str()))
+        if fits { then(out.as_str()) } else { long(vm, parts, then) }
     }
 
     #[inline(never)]
-    fn long(vm: &mut Vm, parts: &[Value]) -> Text {
+    fn long<T>(vm: &mut Vm, parts: &[Value], then: impl FnOnce(&str) -> T) -> T {
         let mut out = std::mem::take(&mut vm.scratch);
         for v in parts {
             show(vm.p, v, false, &mut out);
         }
-        let text = Text::from(out.as_str());
+        let result = then(&out);
         // The memory is used again, unless that would hold on to a lot of it.
         if out.capacity() <= 1 << 16 {
             out.clear();
             vm.scratch = out;
         }
-        text
+        result
     }
 
     pub unsafe extern "C" fn drop(v: *mut Value) {
@@ -1383,6 +1425,12 @@ pub mod rt {
             Value::Bools(l) => {
                 Rc::make_mut(l);
             }
+            Value::Rows(l) => {
+                Rc::make_mut(l);
+            }
+            Value::Map(m) => {
+                Rc::make_mut(m);
+            }
             v => unreachable!("can't change {v:?}"),
         }
     }
@@ -1397,10 +1445,45 @@ pub mod rt {
         Rc::into_raw(Rc::new(Value::Unit))
     }
 
-    /// The value of a key, or null.
+    /// The value of a key, or null. See `Map::address` for which of them have no tag.
     pub extern "C" fn map_find(map: &Value, key: &Value) -> *const Value {
         let Value::Map(m) = map else { unreachable!("the checker saw a map") };
-        m.get(Key::of(key)).map_or(std::ptr::null(), |v| v)
+        m.address(Key::of(key))
+    }
+
+    /// The same for values of any type. Some are written to `out` first, which needs no cleaning up.
+    pub unsafe extern "C" fn map_find_any(map: &Value, key: &Value, out: *mut Value) -> *const Value {
+        let Value::Map(m) = map else { unreachable!("the checker saw a map") };
+        let found = m.address(Key::of(key));
+        if found.is_null() || !m.has_numbers() {
+            return found;
+        }
+        out.write(m.get(Key::of(key)).expect("just found"));
+        out
+    }
+
+    /// `map[key] = v` or `map[key] += v` for any types, when the map is where nothing else shares it.
+    pub extern "C" fn map_set(vm: &mut Vm, node: &Node, at: &Node, map: &mut Value, key: &Value, v: &mut Value) -> u8 {
+        let Kind::Assign(_, op, _) = &node.kind else { unreachable!("only for assignments") };
+        let Value::Map(m) = map else { unreachable!("the checker saw a map") };
+        if op.is_some() {
+            let Some(mut now) = m.get(Key::of(key)) else {
+                no_key(vm, at, key);
+                return 1;
+            };
+            if update(vm, node, &mut now, v) != 0 {
+                return 1;
+            }
+            *v = now;
+        }
+        Rc::make_mut(m).set(Key::of(key), v.take());
+        0
+    }
+
+    /// An item of a map that is being made.
+    pub extern "C" fn map_put(map: &mut Value, key: &Value, v: &mut Value) {
+        let Value::Map(m) = map else { unreachable!("the checker saw a map") };
+        Rc::make_mut(m).set(Key::of(key), v.take());
     }
 
     pub extern "C" fn no_key(vm: &mut Vm, node: &Node, key: &Value) {
@@ -1414,12 +1497,28 @@ pub mod rt {
         if insert != 0 {
             return Rc::make_mut(m).place(Key::of(key));
         }
-        match Rc::make_mut(m).get_mut(Key::of(key)) {
-            Some(v) => v,
-            None => {
-                let r = super::no_key::<()>(vm.p, key, node.span);
-                done(vm, r);
-                std::ptr::null_mut()
+        let found = Rc::make_mut(m).address_mut(Key::of(key));
+        if found.is_null() {
+            no_key(vm, node, key);
+        }
+        found
+    }
+
+    /// Like `map_place` for an int that machine code didn't find. Nothing else shares the map. `tag`
+    /// is the one of the values if they are numbers.
+    pub extern "C" fn map_add(vm: &mut Vm, node: &Node, map: &mut Value, key: i64, insert: u8, tag: u64) -> *mut Value {
+        let Value::Map(m) = map else { unreachable!("the checker saw a map") };
+        let m = Rc::make_mut(m);
+        let key = Value::Int(key);
+        let found = m.address_mut(Key::of(&key));
+        match key {
+            Value::Int(k) if insert != 0 && tag <= 1 => m.address_of_number(k, tag == 1),
+            _ if insert != 0 => m.place(Key::of(&key)),
+            _ => {
+                if found.is_null() {
+                    no_key(vm, node, &key);
+                }
+                found
             }
         }
     }
@@ -1427,8 +1526,8 @@ pub mod rt {
     /// Splits a map into a list of keys and a list of values, for a loop. All items are values.
     pub unsafe extern "C" fn map_items(map: *mut Value) {
         let Value::Map(m) = (*map).take() else { unreachable!("the checker saw a map") };
-        map.write(Value::List(Rc::new(m.keys().map(|k| k.0.clone()).collect())));
-        map.add(1).write(Value::List(Rc::new(m.values().cloned().collect())));
+        map.write(Value::List(Rc::new(m.keys().collect())));
+        map.add(1).write(Value::List(Rc::new(m.values().collect())));
     }
 
     /// Gets ready to call a function value whose arguments are at `base`. Returns its machine code,
@@ -1450,12 +1549,13 @@ pub mod rt {
         add_trace(vm.error.as_mut().expect("set on failure"), &c.func, node.span);
     }
 
-    /// An empty list with room for `n` items. `jit.rs` says which kind.
+    /// An empty list with room for `n` items. `Tight::code` in `jit.rs` says which kind.
     pub unsafe extern "C" fn new_list(to: *mut Value, n: usize, tag: i64) {
-        to.write(match tag {
+        to.write(match tag & 0xff {
             14 => Value::Ints(Rc::new(Vec::with_capacity(n))),
             15 => Value::Reals(Rc::new(Vec::with_capacity(n))),
             16 => Value::Bools(Rc::new(Vec::with_capacity(n))),
+            17 => Value::Rows(Rc::new(Rows::with_capacity(Flat::from_code(tag), n))),
             _ => Value::List(Rc::new(Vec::with_capacity(n))),
         });
     }
@@ -1466,7 +1566,11 @@ pub mod rt {
             Value::Int(i) => push_int(list, i),
             Value::Float(f) => push_real(list, f),
             Value::Bool(b) => push_bool(list, b),
-            v => list_mut(list).push(v),
+            v => match (list, Flat::of(&v)) {
+                (Value::Rows(l), _) => Rc::make_mut(l).push(&v),
+                (list, Some(_)) => first_item(list, Value::list(vec![v])),
+                (list, None) => list_mut(list).push(v),
+            },
         }
     }
 
@@ -1503,6 +1607,7 @@ pub mod rt {
             Value::Ints(l) => Value::Int(l[i]),
             Value::Reals(l) => Value::Float(l[i]),
             Value::Bools(l) => Value::Bool(l[i]),
+            Value::Rows(l) => l.get(i),
             v => unreachable!("expected a list, got {v:?}"),
         });
     }
@@ -1523,7 +1628,35 @@ pub mod rt {
             (Value::Ints(l), Value::Int(v)) => Rc::make_mut(l)[i] = v,
             (Value::Reals(l), Value::Float(v)) => Rc::make_mut(l)[i] = v,
             (Value::Bools(l), Value::Bool(v)) => Rc::make_mut(l)[i] = v,
+            (Value::Rows(l), v) => Rc::make_mut(l).set(i, &v),
             (list, v) => unreachable!("{v:?} doesn't fit in {list:?}"),
+        }
+        0
+    }
+
+    /// `list[i].field = v` or `list[i].field += v` when the struct has a field of any type.
+    pub unsafe extern "C" fn set_part(vm: &mut Vm, node: &Node, list: &mut Value, i: usize, field: usize, v: &mut Value) -> u8 {
+        let Kind::Assign(_, op, _) = &node.kind else { unreachable!("only for assignments") };
+        match list {
+            Value::List(l) => {
+                let Value::Struct(_, fields) = &mut Rc::make_mut(l)[i] else { unreachable!("the checker saw a struct") };
+                let place = &mut fields.own_mut()[field];
+                if op.is_some() {
+                    return update(vm, node, place, v);
+                }
+                *place = v.take();
+            }
+            Value::Rows(l) => {
+                if op.is_some() {
+                    let mut now = l.part(i, field);
+                    if update(vm, node, &mut now, v) != 0 {
+                        return 1;
+                    }
+                    *v = now;
+                }
+                Rc::make_mut(l).set_part(i, field, &v.take());
+            }
+            list => unreachable!("{list:?} has no structs"),
         }
         0
     }
@@ -1538,7 +1671,7 @@ pub mod rt {
     /// Keeps a list in the way its items need.
     pub extern "C" fn pack(list: &mut Value) {
         if let Value::List(l) = list {
-            if matches!(l.first(), Some(Value::Int(_) | Value::Float(_) | Value::Bool(_))) {
+            if matches!(l.first(), Some(Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Struct(..))) {
                 *list = Value::list(std::mem::take(Rc::make_mut(l)));
             }
         }
@@ -1560,6 +1693,7 @@ pub mod rt {
             Value::Ints(l) => Rc::make_mut(l).pop().map(Value::Int),
             Value::Reals(l) => Rc::make_mut(l).pop().map(Value::Float),
             Value::Bools(l) => Rc::make_mut(l).pop().map(Value::Bool),
+            Value::Rows(l) => Rc::make_mut(l).pop(),
             list => list_mut(list).pop(),
         };
         to.write(last.map_or(Value::None, |v| Value::Some(Rc::new(v))));
@@ -1586,6 +1720,7 @@ pub mod rt {
             (BinOp::Add, Value::Ints(a), Value::Ints(b)) => grow(a, b),
             (BinOp::Add, Value::Reals(a), Value::Reals(b)) => grow(a, b),
             (BinOp::Add, Value::Bools(a), Value::Bools(b)) => grow(a, b),
+            (BinOp::Add, Value::Rows(a), Value::Rows(b)) => Rc::make_mut(a).append(b),
             (BinOp::Add, Value::Bytes(a), Value::Bytes(b)) => Rc::make_mut(a).extend_from_slice(b),
             (BinOp::Add, Value::Floats(a), Value::Floats(b)) => Rc::make_mut(a).extend_from_slice(b),
             (op, a, _) => {
@@ -1644,7 +1779,7 @@ pub fn total_order(a: &Value, b: &Value) -> Ordering {
         (Struct(_, a), Struct(_, b)) => lists(a, b),
         (Variant(i, _, a), Variant(j, _, b)) => i.cmp(j).then_with(|| lists(a, b)),
         (Map(a), Map(b)) => {
-            let pairs = |((k, v), (l, w)): ((&Key, &Value), (&Key, &Value))| k.cmp(l).then_with(|| total_order(v, w));
+            let pairs = |((k, v), (l, w)): ((Key, Value), (Key, Value))| k.cmp(&l).then_with(|| total_order(&v, &w));
             let first = a.iter().zip(b.iter()).map(pairs).find(|o| o.is_ne());
             first.unwrap_or(a.len().cmp(&b.len()))
         }
@@ -1656,8 +1791,12 @@ pub fn total_order(a: &Value, b: &Value) -> Ordering {
         }
         (Ints(a), Ints(b)) => a.cmp(b),
         (Bools(a), Bools(b)) => a.cmp(b),
+        (Rows(a), Rows(b)) => {
+            let first = a.fields().zip(b.fields()).map(|(a, b)| total_order(&a, &b)).find(|o| o.is_ne());
+            first.unwrap_or(a.len().cmp(&b.len()))
+        }
         // One of them is an empty `List`.
-        (List(_) | Ints(_) | Reals(_) | Bools(_), List(_) | Ints(_) | Reals(_) | Bools(_)) => {
+        (List(_) | Ints(_) | Reals(_) | Bools(_) | Rows(_), List(_) | Ints(_) | Reals(_) | Bools(_) | Rows(_)) => {
             a.items().len().cmp(&b.items().len())
         }
         _ => Ordering::Equal,
@@ -1734,11 +1873,24 @@ fn arith(op: BinOp, l: &Value, r: &Value, span: Span) -> Run<Value> {
         (Value::Ints(a), Value::Ints(b)) => Value::Ints(Rc::new([a.as_slice(), b].concat())),
         (Value::Reals(a), Value::Reals(b)) => Value::Reals(Rc::new([a.as_slice(), b].concat())),
         (Value::Bools(a), Value::Bools(b)) => Value::Bools(Rc::new([a.as_slice(), b].concat())),
+        (Value::Rows(a), Value::Rows(b)) => {
+            let mut all = Rows::clone(a);
+            all.append(b);
+            Value::Rows(Rc::new(all))
+        }
         (list, empty) | (empty, list) if empty.is_empty_list() => list.clone(),
         (Value::Bytes(a), Value::Bytes(b)) => raw([a.as_slice(), b].concat()),
         (Value::Floats(a), Value::Floats(b)) => Value::Floats(Rc::new([a.as_slice(), b].concat())),
         _ => unreachable!("can't calculate with {l:?} and {r:?}"),
     })
+}
+
+/// How often a list of this length is repeated, if that is possible.
+fn repeats(len: usize, n: i64, span: Span) -> Run<usize> {
+    match usize::try_from(n) {
+        Ok(times) if times.checked_mul(len).is_some_and(|size| size <= 1 << 30) => Ok(times),
+        _ => fail(span, format!("can't repeat this list {n} times")),
+    }
 }
 
 /// Methods of lists of numbers and bools that are faster without making values of the items.
@@ -1750,6 +1902,11 @@ fn numbers(m: Method, recv: &Value, args: &[Value], span: Span) -> Option<Run<Va
             match (m, args) {
                 (Method::ListContains, [Value::$item(x)]) => Some(Ok(Value::Bool($l.contains(x)))),
                 (Method::ListReverse, _) => made($l.iter().rev().copied().collect()),
+                (Method::ListRepeat, [Value::Int(n)]) => match (repeats($l.len(), *n, span), $l.as_slice()) {
+                    (Err(e), _) => Some(Err(e)),
+                    (Ok(n), [x]) => made(vec![*x; n]),
+                    (Ok(n), _) => made($l.repeat(n)),
+                },
                 (Method::ListSort, _) => {
                     let mut l = Vec::clone($l);
                     l.sort_by($order);
@@ -1772,6 +1929,16 @@ fn numbers(m: Method, recv: &Value, args: &[Value], span: Span) -> Option<Run<Va
         Value::Ints(l) => list!(l, Ints, Int, i64::cmp),
         Value::Reals(l) => list!(l, Reals, Float, float_order),
         Value::Bools(l) => list!(l, Bools, Bool, bool::cmp),
+        Value::Rows(l) => {
+            let made = |l| Some(Ok(Value::Rows(Rc::new(l))));
+            match (m, args) {
+                (Method::ListReverse, _) => made(l.pick((0..l.len()).rev())),
+                (Method::ListSlice, [Value::Int(a), Value::Int(b)]) if *a >= 0 && a <= b && *b <= l.len() as i64 => {
+                    made(l.pick(*a as usize..*b as usize))
+                }
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
@@ -1789,7 +1956,7 @@ fn method(m: Method, recv: Value, args: &[Value], span: Span) -> Run<Value> {
         return v;
     }
     Ok(match (m, &recv, args) {
-        (_, Value::Ints(_) | Value::Reals(_) | Value::Bools(_), _) => {
+        (_, Value::Ints(_) | Value::Reals(_) | Value::Bools(_) | Value::Rows(_), _) => {
             return method(m, Value::List(Rc::new(recv.items().collect())), args, span);
         }
         (Method::StrLen, Value::Str(s), _) => Value::Int(s.chars().count() as i64),
@@ -1847,6 +2014,10 @@ fn method(m: Method, recv: Value, args: &[Value], span: Span) -> Run<Value> {
             text(out)
         }
         (Method::ListReverse, Value::List(l), _) => list(l.iter().rev().cloned().collect()),
+        (Method::ListRepeat, Value::List(l), [Value::Int(n)]) => {
+            let n = repeats(l.len(), *n, span)?;
+            list(std::iter::repeat_n(l.as_slice(), n).flatten().cloned().collect())
+        }
         (Method::ListSort, Value::List(l), _) => {
             let mut l = Vec::clone(l);
             l.sort_by(total_order);
@@ -1921,12 +2092,12 @@ fn method(m: Method, recv: Value, args: &[Value], span: Span) -> Run<Value> {
         (Method::FloatAbs, Value::Float(f), _) => Value::Float(f.abs()),
         (Method::OptIsSome, v, _) => Value::Bool(matches!(v, Value::Some(_))),
         (Method::MapLen, Value::Map(m), _) => Value::Int(m.len() as i64),
-        (Method::MapHas, Value::Map(m), [k]) => Value::Bool(m.get(Key::of(k)).is_some()),
+        (Method::MapHas, Value::Map(m), [k]) => Value::Bool(m.has(Key::of(k))),
         (Method::MapGet, Value::Map(m), [k]) => {
-            m.get(Key::of(k)).map_or(Value::None, |v| Value::Some(Rc::new(v.clone())))
+            m.get(Key::of(k)).map_or(Value::None, |v| Value::Some(Rc::new(v)))
         }
-        (Method::MapKeys, Value::Map(m), _) => list(m.keys().map(|k| k.0.clone()).collect()),
-        (Method::MapValues, Value::Map(m), _) => list(m.values().cloned().collect()),
+        (Method::MapKeys, Value::Map(m), _) => list(m.keys().collect()),
+        (Method::MapValues, Value::Map(m), _) => list(m.values().collect()),
         (Method::OptIsNone, v, _) => Value::Bool(matches!(v, Value::None)),
         _ => unreachable!("{m:?} doesn't work on {recv:?}"),
     })
@@ -1971,7 +2142,7 @@ fn show(p: &Program, v: &Value, quoted: bool, out: &mut String) {
             items(l, out);
             out.push(']');
         }
-        Value::Ints(_) | Value::Reals(_) | Value::Bools(_) => {
+        Value::Ints(_) | Value::Reals(_) | Value::Bools(_) | Value::Rows(_) => {
             out.push('[');
             for (i, v) in v.items().enumerate() {
                 if i > 0 {
@@ -1990,7 +2161,7 @@ fn show(p: &Program, v: &Value, quoted: bool, out: &mut String) {
                 }
                 show(p, &k.0, true, out);
                 out.push_str(": ");
-                show(p, v, true, out);
+                show(p, &v, true, out);
             }
             out.push(']');
         }

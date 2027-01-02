@@ -124,7 +124,7 @@ fn write_map(p: &Program, m: &Map, out: &mut String) -> Result<(), String> {
             k => write_str(&show_text(p, k), out),
         }
         out.push(':');
-        write(p, v, out)
+        write(p, &v, out)
     })
 }
 
@@ -142,7 +142,7 @@ pub fn write(p: &Program, v: &Value, out: &mut String) -> Result<(), String> {
         Value::Str(s) => write_str(s, out),
         Value::Some(v) => write(p, v, out)?,
         Value::List(vs) => write_all(['[', ']'], vs.iter(), out, |v, out| write(p, v, out))?,
-        Value::Ints(_) | Value::Reals(_) | Value::Bools(_) => {
+        Value::Ints(_) | Value::Reals(_) | Value::Bools(_) | Value::Rows(_) => {
             write_all(['[', ']'], v.items(), out, |v, out| write(p, &v, out))?;
         }
         Value::Map(m) => write_map(p, m, out)?,
