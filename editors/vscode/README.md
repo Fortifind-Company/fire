@@ -1,4 +1,4 @@
-# K++ Language
+# K++ (kpplang)
 
 [K++](https://kpplang.vercel.app/) is a small, fast programming language for Windows and Linux. One program makes websites, desktop apps, databases and models that learn.
 

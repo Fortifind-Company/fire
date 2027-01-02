@@ -1,6 +1,6 @@
 {
   "name": "kpp-language",
-  "displayName": "K++ Language",
+  "displayName": "K++ (kpplang)",
   "description": "Colors, error checking and a run button for the K++ programming language (.kpp files)",
   "version": "0.3.1",
   "publisher": "fortifind-company",

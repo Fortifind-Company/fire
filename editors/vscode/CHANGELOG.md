@@ -3,6 +3,7 @@
 ## 0.3.1
 
 - Its links lead to the new website, [kpplang.vercel.app](https://kpplang.vercel.app/).
+- It is called "K++ (kpplang)", because the store has other extensions with similar names.
 
 ## 0.3.0
 
