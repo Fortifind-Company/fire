@@ -569,38 +569,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
-name = "kpp"
-version = "0.10.0"
-dependencies = [
- "argon2",
- "base64",
- "chacha20poly1305",
- "cranelift-codegen",
- "cranelift-frontend",
- "cranelift-jit",
- "cranelift-module",
- "cranelift-native",
- "ed25519-dalek",
- "flate2",
- "foldhash",
- "getrandom 0.4.4",
- "hmac",
- "indexmap",
- "libc",
- "matrixmultiply",
- "md-5",
- "mimalloc",
- "region",
- "rusqlite",
- "rustls",
- "sha1",
- "sha2",
- "ureq",
- "webview2-com",
- "windows",
-]
-
-[[package]]
 name = "flate2"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -819,6 +787,38 @@ checksum = "a1cd2b3c7d559deea925c21c9ec750b70fccb124d77d9d66bdaad54796a61be2"
 dependencies = [
  "getrandom 0.4.4",
  "libc",
+]
+
+[[package]]
+name = "kpp"
+version = "0.10.0"
+dependencies = [
+ "argon2",
+ "base64",
+ "chacha20poly1305",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-module",
+ "cranelift-native",
+ "ed25519-dalek",
+ "flate2",
+ "foldhash",
+ "getrandom 0.4.4",
+ "hmac",
+ "indexmap",
+ "libc",
+ "matrixmultiply",
+ "md-5",
+ "mimalloc",
+ "region",
+ "rusqlite",
+ "rustls",
+ "sha1",
+ "sha2",
+ "ureq",
+ "webview2-com",
+ "windows",
 ]
 
 [[package]]
