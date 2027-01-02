@@ -137,6 +137,7 @@ input, textarea, select { font: inherit; color: inherit; accent-color: var(--acc
 .field > input:not([type=range], [type=color]), textarea, select { width: 100%; min-height: 48px; padding: .6rem .85rem; background: var(--wash); border: 1px solid var(--edge-line); border-radius: min(var(--round), 14px); transition: border-color var(--quick), background-color var(--quick); }
 .field > input:hover, textarea:hover, select:hover { border-color: var(--ink); }
 .field > :is(input, textarea, select):focus-visible { outline-offset: 1px; border-radius: min(var(--round), 14px); }
+select { appearance: none; padding-right: 2.4rem !important; background-image: linear-gradient(45deg, transparent 50%, var(--soft) 50%), linear-gradient(135deg, var(--soft) 50%, transparent 50%); background-size: 5px 5px; background-position: calc(100% - 1.3rem) 52%, calc(100% - 1.3rem + 5px) 52%; background-repeat: no-repeat; }
 select option { background: var(--raised); color: var(--ink); }
 textarea { resize: vertical; line-height: 1.5; }
 ::placeholder { color: var(--soft); opacity: 1; }
@@ -206,7 +207,108 @@ input[type=color] { width: 5rem; height: 48px; padding: 3px; background: var(--w
 }
 :root[data-motion=off]::view-transition-group(*), :root[data-motion=off]::view-transition-old(*), :root[data-motion=off]::view-transition-new(*) { animation: none; }
 :root[data-motion=off] :is(*, ::before, ::after) { transition-duration: .01ms !important; }
-@media print { .top, .backdrop, .toast, .skip { display: none; } [data-reveal] { opacity: 1 !important; } }</style><style>
+@media print { .top, .backdrop, .toast, .skip { display: none; } [data-reveal] { opacity: 1 !important; } }
+:root { --good: color-mix(in oklab, #18a05e 68%, var(--ink)); --bad: color-mix(in oklab, #e5484d 68%, var(--ink)); --faint: color-mix(in oklab, var(--ink) 10%, transparent); }
+.toolbar { display: flex; flex-wrap: wrap; gap: .6rem 1rem; align-items: center; justify-content: space-between; }
+.toolbar h1 { font-size: 1.7rem; line-height: 1.2; letter-spacing: -.01em; max-width: none; }
+.tabs { display: inline-flex; max-width: 100%; overflow-x: auto; scrollbar-width: none; padding: 3px; gap: 2px; background: var(--wash); border-radius: min(var(--round), 10px); }
+.tabs button { flex: 1 0 auto; min-height: 34px; padding: .25rem .95rem; border: 0; border-radius: min(var(--round), 8px); background: none; color: var(--soft); font: 500 .94em/1.2 var(--text-font); cursor: pointer; transition: background-color var(--quick), color var(--quick); }
+.tabs button:hover { color: var(--ink); }
+.tabs button[aria-pressed=true] { background: var(--raised); color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / .18); }
+.trend { display: grid; grid-template-columns: 1fr auto; gap: .45rem .8rem; align-items: center; align-content: start; }
+.trend > .quiet { grid-column: 1 / -1; font-size: .92em; }
+.trend > * { margin: 0 !important; }
+.trend .number { font-size: clamp(1.55rem, 1.3rem + .9vw, 2.1rem); line-height: 1.1; letter-spacing: -.02em; }
+.change { font-size: .84em; font-weight: 600; font-variant-numeric: tabular-nums; padding: .15em .6em; border-radius: 99px; }
+.change.up { color: var(--good); background: color-mix(in oklab, var(--good) 14%, transparent); }
+.change.down { color: var(--bad); background: color-mix(in oklab, var(--bad) 14%, transparent); }
+.chart { min-width: 0; }
+.chart svg { display: block; width: 100%; height: clamp(9rem, 24vh, 15rem); overflow: visible; }
+.chart path { fill: none; vector-effect: non-scaling-stroke; }
+.chart .rule { stroke: var(--faint); }
+.chart .curve { stroke: var(--accent); stroke-width: 2.25; stroke-linecap: round; stroke-linejoin: round; }
+.chart .area { fill: color-mix(in oklab, var(--accent) 15%, transparent); }
+.chart figcaption { display: flex; justify-content: space-between; gap: .5rem; margin-top: .7rem; color: var(--soft); font-size: .82em; white-space: nowrap; overflow: hidden; }
+.toggle { display: flex; align-items: center; justify-content: space-between; gap: 1.2rem; padding-block: .85rem; cursor: pointer; border-bottom: 1px solid var(--faint); }
+.toggle:last-child { border-bottom: 0; }
+.card > .toggle { margin: 0 !important; }
+.card > .toggle:first-child { padding-top: 0; }
+.card > .toggle:last-child { padding-bottom: 0; }
+.about { display: flex; flex-direction: column; min-width: 0; line-height: 1.35; gap: .12rem; }
+.about small { color: var(--soft); font-size: .86em; }
+.about :is(strong, .about > span) { font-weight: 550; overflow-wrap: anywhere; }
+.toggle input { appearance: none; flex: none; width: 2.6rem; height: 1.5rem; margin: 0; padding: 2px; border-radius: 99px; background: color-mix(in oklab, var(--ink) 50%, var(--ground)); cursor: pointer; transition: background-color var(--quick); }
+.toggle input::before { content: ""; display: block; width: calc(1.5rem - 4px); height: calc(1.5rem - 4px); border-radius: 50%; background: var(--ground); transition: translate var(--quick) var(--ease); }
+.toggle input:checked { background: var(--accent); }
+.toggle input:checked::before { translate: 1.1rem 0; background: var(--on); }
+.person { display: flex; align-items: center; gap: .75rem; min-width: 0; }
+.letters { flex: none; display: grid; place-content: center; width: 2.3rem; height: 2.3rem; border-radius: 50%; background: color-mix(in oklab, var(--accent) 24%, var(--raised)); color: var(--ink); font-size: .8em; font-weight: 650; }
+.notice { display: flex; gap: .7rem; align-items: flex-start; padding: .8rem 1rem; border-radius: var(--round); background: color-mix(in oklab, var(--accent) 13%, transparent); }
+.notice .icon { color: var(--accent); margin-top: .12em; }
+.nothing { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .5rem; padding: 3rem 1.5rem; text-align: center; }
+.nothing > .icon { width: 2.4rem; height: 2.4rem; color: var(--soft); stroke-width: 1.4; }
+.nothing .row { margin-top: .7rem; justify-content: center; }
+.price { display: flex; flex-direction: column; }
+.price .cost { display: flex; align-items: baseline; gap: .5rem; }
+.price .number { font-size: 2.6rem; }
+.price ul { flex: 1; padding: 0; list-style: none; }
+.price li { display: flex; gap: .6rem; }
+.price li .icon { color: var(--accent); margin-top: .2em; }
+.price > .button { width: 100%; }
+main:has(> .workspace) { display: block; padding: 0; }
+body:has(main > .workspace) { font-size: .9rem; line-height: 1.5; overflow: hidden; }
+.workspace { display: grid; grid-template-columns: clamp(12rem, 23%, 17rem) minmax(0, 1fr); height: 100dvh; }
+.workspace > * { overflow: auto; min-width: 0; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.workspace > .side { padding: .75rem; background: var(--raised); border-inline-end: 1px solid color-mix(in oklab, var(--ink) 10%, transparent); user-select: none; }
+.workspace .button { min-height: 32px; padding: .3rem .8rem; border-radius: min(var(--round), 8px); font-weight: 500; cursor: default; }
+.workspace .icon-only { width: 34px; padding: 0; background: none; color: var(--soft); }
+.workspace .icon-only:hover { background: var(--wash); color: var(--ink); }
+.side .row { gap: .25rem; }
+.workspace .toolbar h1 { font-size: 1.35rem; font-weight: 650; }
+.workspace .grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 12.5rem), 1fr)); gap: .9rem; }
+.workspace .tabs button { min-height: 26px; cursor: default; }
+.workspace .toggle input { width: 2.15rem; height: 1.25rem; }
+.workspace .toggle input::before { width: calc(1.25rem - 4px); height: calc(1.25rem - 4px); }
+.workspace .toggle input:checked::before { translate: .9rem 0; }
+.workspace .button:not([aria-disabled=true]):hover { translate: none; box-shadow: none; }
+.workspace :is(th, td) { padding-block: .55rem; }
+.workspace .icon { width: 1.25em; height: 1.25em; stroke-width: 1.7; }
+.workspace :is(h1, h2, h3) { letter-spacing: 0; line-height: 1.25; max-width: none; }
+.workspace h1 { font-size: 1.5rem; }
+.workspace h2 { font-size: 1.2rem; }
+.workspace h3 { font-size: 1rem; }
+.workspace :focus-visible { outline-width: 2px; outline-offset: 1px; }
+.workspace .field > input:not([type=range], [type=color]), .workspace select { min-height: 32px; padding: .3rem .65rem; border-color: var(--line); border-radius: min(var(--round), 8px); }
+.workspace .check { min-height: 30px; gap: .55rem; }
+.workspace .check input { width: 1.15rem; height: 1.15rem; border-width: 1.5px; border-radius: 4px; }
+.workspace .check input::before { width: .7rem; height: .7rem; }
+.workspace .card { padding: 1rem; box-shadow: none; border: 1px solid var(--line); }
+.side > * + * { margin-block-start: .9rem; }
+.side > .quiet { padding-inline: .55rem; font-size: .78rem; font-weight: 600; }
+.side > .quiet + .stack { margin-block-start: .3rem; }
+.side > .stack > .button { display: flex; gap: .6rem; justify-content: flex-start;  width: 100%; padding-inline: .55rem; background: none; text-align: start; line-height: 1.6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side > .stack > .button > .icon { color: var(--soft); }
+.side > .stack > .button.primary > .icon { color: var(--accent); }
+.side > .stack > .button:not(.primary):hover { background: var(--wash); }
+.side > .stack > .button.primary { background: color-mix(in oklab, var(--accent) 22%, transparent); color: var(--ink); }
+.side > .stack > .button + .button { margin-block-start: 1px; }
+.work { display: flex; flex-direction: column; gap: .75rem; padding: 1.25rem 1.5rem; }
+.work:has(> .field > textarea) { padding: 0; gap: 0; }
+.work > .field:has(> textarea) { flex: 1; gap: 0; min-height: 8rem; }
+.work > .field:has(> textarea) > span { padding: .6rem 1.5rem; color: var(--soft); font-size: .82rem; border-bottom: 1px solid color-mix(in oklab, var(--ink) 10%, transparent); user-select: none; }
+.work > .field > textarea, .work > .field > textarea:focus-visible { flex: 1; width: 100%; padding: 1.1rem 1.5rem; resize: none; border: 0; border-radius: 0; outline: none; background: none; font: 1rem/1.7 var(--text-font); caret-color: var(--accent); }
+.work:has(> .field > textarea) > p { max-width: none; padding: .35rem 1.5rem; font-size: .78rem; border-top: 1px solid color-mix(in oklab, var(--ink) 10%, transparent); background: var(--raised); user-select: none; }
+@media (max-width: 40rem) {
+body:has(main > .workspace) { overflow: auto; }
+.workspace { display: block; height: auto; min-height: 100dvh; }
+.workspace > .side { position: sticky; top: 0; z-index: 5; display: flex; gap: .5rem; overflow-x: auto; scrollbar-width: none; border: 0; border-bottom: 1px solid var(--faint); padding: .5rem .75rem; }
+.side > * { flex: none; margin: 0 !important; }
+.side > .quiet, .side > .person { display: none; }
+.side > .stack { display: flex; gap: .25rem; }
+.side > .stack > .button { width: auto; min-height: 40px; }
+.work { padding: 1rem; }
+.work:has(> .field > textarea) { min-height: calc(100dvh - 4rem); }
+}</style><style>
     h1, h2, h3, .brand, .number { font-stretch: condensed; }
     h1 { max-width: 13ch; line-height: .94; }
     h2 { max-width: 26ch; }
@@ -541,12 +643,12 @@ a.decode().catch(() => {}).then(() => ghost.animate([{ opacity: 1 }, { opacity: 
 } else a.src = src
 }
 const set = (a, b) => {
-const was = a.getAttribute("value")
+const isLong = a.nodeName === "TEXTAREA", was = isLong ? a.defaultValue : a.getAttribute("value")
 if (a.nodeName === "IMG" && a.getAttribute("src") !== b.getAttribute("src")) swap(a, b.getAttribute("src"))
 for (const { name, value } of b.attributes) if (a.getAttribute(name) !== value) a.setAttribute(name, value)
 for (const { name } of [...a.attributes]) if (!b.hasAttribute(name) && !own.has(name)) a.removeAttribute(name)
-if (a.nodeName === "INPUT") {
-const now = b.getAttribute("value"), sends = "do" in a.dataset
+if (a.nodeName === "INPUT" || isLong) {
+const now = isLong ? b.defaultValue : b.getAttribute("value"), sends = "do" in a.dataset
 if (a.type === "checkbox") { if (sends || a.defaultChecked !== b.defaultChecked) a.checked = b.hasAttribute("checked") }
 else if (now !== was && now !== null && now !== a.sent && !(a === document.activeElement && sends && a.value !== a.sent)) a.value = now
 }
@@ -791,7 +893,7 @@ if ("live" in app.dataset) plan(app.dataset.timers, app.dataset.keys)
   <path fill="url(#outer)" d="M64 124C35 124 14 104 14 77C14 57 25 45 33 32C36 43 40 49 47 52C45 33 55 14 75 4C73 23 82 33 93 45C104 57 114 68 114 83C114 107 92 124 64 124Z"/>
   <path fill="url(#inner)" d="M64 124C47 124 36 113 36 98C36 82 51 76 58 58C72 67 92 79 92 99C92 114 80 124 64 124Z"/>
 </svg>
-Fire</a><div class='links'><a aria-current='true' href='../../docs/'>Docs</a><a href='../../#programs'>Examples</a><a href='../../#speed'>Speed</a><a href='../../#libraries'>Libraries</a><a href='https://github.com/Fortifind-Company/fire'>GitHub</a></div><button aria-label='Dark' class='button icon-only two' data-look-button title='Dark' type='button'><svg aria-hidden='true' class='icon' viewBox='0 0 24 24'><path d='M19 14A8 8 0 0 1 10 5a8 8 0 1 0 9 9z'></path></svg><svg aria-hidden='true' class='icon' viewBox='0 0 24 24'><path d='M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.500 1.500M17.500 17.500L19 19M19 5l-1.500 1.500M6.500 17.500L5 19'></path></svg></button></nav></header><main id='main'><div class='docs'><aside><nav aria-label='Docs' class='contents'><ul><li><a href='../'>Start and commands</a></li></ul><h2>The language</h2><ul><li><a href='../language/'>On one page</a></li><li><a href='../types/'>Types</a></li><li><a href='../errors/'>Errors</a></li><li><a href='../methods/'>Methods</a></li><li><a href='../lists/'>Lists and maps</a></li><li><a href='../services/'>Services</a></li><li><a href='../json/'>JSON</a></li><li><a href='../bits/'>Bits and bytes</a></li><li><a href='../cores/'>All cores</a></li><li><a href='../tests/'>Tests and files</a></li></ul><h2>Libraries</h2><ul><li><a href='../libraries/'>What is there</a></li><li><a href='../dates/'>dates</a></li><li><a href='../patterns/'>patterns</a></li><li><a href='../csv/'>csv</a></li><li><a href='../math/'>math</a></li><li><a href='../collections/'>collections</a></li><li><a href='../text/'>text</a></li><li><a href='../terminal/'>terminal</a></li><li><a href='../database/'>database</a></li><li><a href='../security/'>crypto</a></li><li><a aria-current='page' href='../learning/'>learn</a></li></ul><h2>Apps and websites</h2><ul><li><a href='../pages/'>Pages and windows</a></li><li><a href='../web/'>Servers</a></li><li><a href='../ai/'>AI models</a></li></ul><h2>Other languages</h2><ul><li><a href='../native/'>C, C++ and Rust</a></li><li><a href='../python/'>Python</a></li></ul></nav></aside><details class='menu'><summary>All pages</summary><nav aria-label='Docs' class='contents'><ul><li><a href='../'>Start and commands</a></li></ul><h2>The language</h2><ul><li><a href='../language/'>On one page</a></li><li><a href='../types/'>Types</a></li><li><a href='../errors/'>Errors</a></li><li><a href='../methods/'>Methods</a></li><li><a href='../lists/'>Lists and maps</a></li><li><a href='../services/'>Services</a></li><li><a href='../json/'>JSON</a></li><li><a href='../bits/'>Bits and bytes</a></li><li><a href='../cores/'>All cores</a></li><li><a href='../tests/'>Tests and files</a></li></ul><h2>Libraries</h2><ul><li><a href='../libraries/'>What is there</a></li><li><a href='../dates/'>dates</a></li><li><a href='../patterns/'>patterns</a></li><li><a href='../csv/'>csv</a></li><li><a href='../math/'>math</a></li><li><a href='../collections/'>collections</a></li><li><a href='../text/'>text</a></li><li><a href='../terminal/'>terminal</a></li><li><a href='../database/'>database</a></li><li><a href='../security/'>crypto</a></li><li><a aria-current='page' href='../learning/'>learn</a></li></ul><h2>Apps and websites</h2><ul><li><a href='../pages/'>Pages and windows</a></li><li><a href='../web/'>Servers</a></li><li><a href='../ai/'>AI models</a></li></ul><h2>Other languages</h2><ul><li><a href='../native/'>C, C++ and Rust</a></li><li><a href='../python/'>Python</a></li></ul></nav></details><article><nav aria-label='Where you are' class='crumbs'><ol><li><a href='../../'>Home</a></li><li><a href='../'>Docs</a></li><li>learn</li></ol></nav><h1>Learning: models that train on this computer</h1><p class='lead'>Train models on your own processor.</p><p><code>import &quot;learn&quot;</code> trains models on this computer, on its processor. For numbers in, numbers out, a <code>Network</code> is enough:</p><figure class='box'><figcaption>Fire<button aria-label='Copy this code' class='button icon-only two' data-copy='import &quot;learn&quot;
+Fire</a><div class='links'><a aria-current='true' href='../../docs/'>Docs</a><a href='../../#programs'>Examples</a><a href='../../#speed'>Speed</a><a href='../../#libraries'>Libraries</a><a href='https://github.com/Fortifind-Company/fire'>GitHub</a></div><button aria-label='Dark' class='button icon-only two' data-look-button title='Dark' type='button'><svg aria-hidden='true' class='icon' viewBox='0 0 24 24'><path d='M19 14A8 8 0 0 1 10 5a8 8 0 1 0 9 9z'></path></svg><svg aria-hidden='true' class='icon' viewBox='0 0 24 24'><path d='M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.500 1.500M17.500 17.500L19 19M19 5l-1.500 1.500M6.500 17.500L5 19'></path></svg></button></nav></header><main id='main'><div class='docs'><aside><nav aria-label='Docs' class='contents'><ul><li><a href='../'>Start and commands</a></li></ul><h2>The language</h2><ul><li><a href='../language/'>On one page</a></li><li><a href='../types/'>Types</a></li><li><a href='../errors/'>Errors</a></li><li><a href='../methods/'>Methods</a></li><li><a href='../lists/'>Lists and maps</a></li><li><a href='../services/'>Services</a></li><li><a href='../json/'>JSON</a></li><li><a href='../bits/'>Bits and bytes</a></li><li><a href='../cores/'>All cores</a></li><li><a href='../tests/'>Tests and files</a></li></ul><h2>Libraries</h2><ul><li><a href='../libraries/'>What is there</a></li><li><a href='../dates/'>dates</a></li><li><a href='../patterns/'>patterns</a></li><li><a href='../csv/'>csv</a></li><li><a href='../math/'>math</a></li><li><a href='../collections/'>collections</a></li><li><a href='../text/'>text</a></li><li><a href='../terminal/'>terminal</a></li><li><a href='../database/'>database</a></li><li><a href='../security/'>crypto</a></li><li><a aria-current='page' href='../learning/'>learn</a></li></ul><h2>Apps and websites</h2><ul><li><a href='../pages/'>Pages</a></li><li><a href='../desktop/'>Desktop apps</a></li><li><a href='../web/'>Servers</a></li><li><a href='../ai/'>AI models</a></li></ul><h2>Other languages</h2><ul><li><a href='../native/'>C, C++ and Rust</a></li><li><a href='../python/'>Python</a></li></ul></nav></aside><details class='menu'><summary>All pages</summary><nav aria-label='Docs' class='contents'><ul><li><a href='../'>Start and commands</a></li></ul><h2>The language</h2><ul><li><a href='../language/'>On one page</a></li><li><a href='../types/'>Types</a></li><li><a href='../errors/'>Errors</a></li><li><a href='../methods/'>Methods</a></li><li><a href='../lists/'>Lists and maps</a></li><li><a href='../services/'>Services</a></li><li><a href='../json/'>JSON</a></li><li><a href='../bits/'>Bits and bytes</a></li><li><a href='../cores/'>All cores</a></li><li><a href='../tests/'>Tests and files</a></li></ul><h2>Libraries</h2><ul><li><a href='../libraries/'>What is there</a></li><li><a href='../dates/'>dates</a></li><li><a href='../patterns/'>patterns</a></li><li><a href='../csv/'>csv</a></li><li><a href='../math/'>math</a></li><li><a href='../collections/'>collections</a></li><li><a href='../text/'>text</a></li><li><a href='../terminal/'>terminal</a></li><li><a href='../database/'>database</a></li><li><a href='../security/'>crypto</a></li><li><a aria-current='page' href='../learning/'>learn</a></li></ul><h2>Apps and websites</h2><ul><li><a href='../pages/'>Pages</a></li><li><a href='../desktop/'>Desktop apps</a></li><li><a href='../web/'>Servers</a></li><li><a href='../ai/'>AI models</a></li></ul><h2>Other languages</h2><ul><li><a href='../native/'>C, C++ and Rust</a></li><li><a href='../python/'>Python</a></li></ul></nav></details><article><nav aria-label='Where you are' class='crumbs'><ol><li><a href='../../'>Home</a></li><li><a href='../'>Docs</a></li><li>learn</li></ol></nav><h1>Learning: models that train on this computer</h1><p class='lead'>Train models on your own processor.</p><p><code>import &quot;learn&quot;</code> trains models on this computer, on its processor. For numbers in, numbers out, a <code>Network</code> is enough:</p><figure class='box'><figcaption>Fire<button aria-label='Copy this code' class='button icon-only two' data-copy='import &quot;learn&quot;
 
 fn main() needs { Random } {
     let inputs = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]]
@@ -839,4 +941,4 @@ fn main() {
         }
         print(l.loss &lt; <span class='number'>0</span>.<span class='number'>2</span>)
     }
-}</code></pre></figure><ul><li>Tables: <code>Tensor { rows: int, cols: int, data: floats }</code> <code>table([[1.0]])</code> <code>zeros(rows, cols)</code> <code>random_table(rows, cols, size)</code> <code>t.row_of(i) -&gt; [float]</code> <code>product(a, b)</code> <code>dot(a, b)</code>.</li><li>In a loss (needs <code>Tape</code>, from the layer <code>Recorder</code>): <code>given(tensor)</code> <code>plus</code> <code>minus</code> <code>times</code> (each with a table of the same size or a single row) <code>scaled(x)</code> <code>matmul</code> <code>relu()</code> <code>tanh()</code> <code>sigmoid()</code> <code>silu()</code> <code>normalize()</code> <code>pick_rows([int])</code> <code>reshape(rows, cols)</code> <code>asks.attention(offers, gives, length, heads)</code>, and at the end <code>mean_square(tensor)</code> or <code>surprise([int])</code>, where the answer -1 doesn&#39;t count. <code>Tape.value(v)</code> is the table of a step.</li><li>Learning: <code>learner(weights, rate)</code> <code>l.learn(loss)</code>, or <code>gradients(weights, loss)</code> on several cores with <code>parallel_map</code>, then <code>l.improve(average(parts))</code>. Choosing: <code>chances(scores, heat)</code> <code>choose(chances)</code>.</li><li><code>to_json(l.weights)</code> saves a model. <code>examples/names.fire</code> is a whole small language model.</li></ul><p class='quiet'>In the terminal: <code>fire guide learning</code>. <a href='https://github.com/Fortifind-Company/fire/blob/main/GUIDE.md'>Change this page on GitHub</a></p><nav aria-label='Pages next to this one' class='beside'><a href='../security/'><span class='quiet'>Before</span>crypto</a><a class='next' href='../pages/'><span class='quiet'>Next</span>Pages and windows</a></nav></article></div></main><footer class='bottom'><p>This website is a Fire program, and so is the fire. <a href='https://github.com/Fortifind-Company/fire/tree/main/website'>See how it is made</a></p><p><a href='../../docs/'>Docs</a>  <a href='https://github.com/Fortifind-Company/fire/tree/main/examples'>Examples</a>  <a href='https://github.com/Fortifind-Company/fire/releases'>Releases</a></p></footer></div></body></html>
+}</code></pre></figure><ul><li>Tables: <code>Tensor { rows: int, cols: int, data: floats }</code> <code>table([[1.0]])</code> <code>zeros(rows, cols)</code> <code>random_table(rows, cols, size)</code> <code>t.row_of(i) -&gt; [float]</code> <code>product(a, b)</code> <code>dot(a, b)</code>.</li><li>In a loss (needs <code>Tape</code>, from the layer <code>Recorder</code>): <code>given(tensor)</code> <code>plus</code> <code>minus</code> <code>times</code> (each with a table of the same size or a single row) <code>scaled(x)</code> <code>matmul</code> <code>relu()</code> <code>tanh()</code> <code>sigmoid()</code> <code>silu()</code> <code>normalize()</code> <code>pick_rows([int])</code> <code>reshape(rows, cols)</code> <code>asks.attention(offers, gives, length, heads)</code>, and at the end <code>mean_square(tensor)</code> or <code>surprise([int])</code>, where the answer -1 doesn&#39;t count. <code>Tape.value(v)</code> is the table of a step.</li><li>Learning: <code>learner(weights, rate)</code> <code>l.learn(loss)</code>, or <code>gradients(weights, loss)</code> on several cores with <code>parallel_map</code>, then <code>l.improve(average(parts))</code>. Choosing: <code>chances(scores, heat)</code> <code>choose(chances)</code>.</li><li><code>to_json(l.weights)</code> saves a model. <code>examples/names.fire</code> is a whole small language model.</li></ul><p class='quiet'>In the terminal: <code>fire guide learning</code>. <a href='https://github.com/Fortifind-Company/fire/blob/main/GUIDE.md'>Change this page on GitHub</a></p><nav aria-label='Pages next to this one' class='beside'><a href='../security/'><span class='quiet'>Before</span>crypto</a><a class='next' href='../pages/'><span class='quiet'>Next</span>Pages</a></nav></article></div></main><footer class='bottom'><p>This website is a Fire program, and so is the fire. <a href='https://github.com/Fortifind-Company/fire/tree/main/website'>See how it is made</a></p><p><a href='../../docs/'>Docs</a>  <a href='https://github.com/Fortifind-Company/fire/tree/main/examples'>Examples</a>  <a href='https://github.com/Fortifind-Company/fire/releases'>Releases</a></p></footer></div></body></html>
