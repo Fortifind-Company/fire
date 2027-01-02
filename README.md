@@ -105,7 +105,7 @@ On Windows, linking fails if this folder's full path is very long. Point the bui
 
 ## Editors and Windows
 
-`editors/vscode` is an extension for VS Code and the editors made from it, such as Cursor, Windsurf and Antigravity. It gives K++ code its colors, shows the mistakes that `kpp check` finds, and has a button that runs the program. `bin\kpp run tools/extension.kpp` packs it into `bin/kpp.vsix`, and **Extensions: Install from VSIX...** in the editor installs that file.
+`editors/vscode` is an extension for VS Code and the editors made from it, such as Cursor, Windsurf and Antigravity. It gives K++ code its colors, shows the mistakes that `kpp check` finds, and has a button that runs the program. In VS Code, search the extensions for `kpplang`, or get [K++ (kpplang)](https://marketplace.visualstudio.com/items?itemName=fortifind-company.kpp-language) from the store. `bin\kpp run tools/extension.kpp` packs it into `bin/kpp.vsix`, and **Extensions: Install from VSIX...** in the editor installs that file.
 
 `bin\kpp setup` tells Windows what `.kpp` files are. They get the K++ icon, a double click opens them in your editor, and **Run with K++** is in the menu of the right mouse button. `bin\kpp setup remove` takes it back.
 

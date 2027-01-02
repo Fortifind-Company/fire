@@ -281,7 +281,9 @@ kpp licenses
 
 The extension for VS Code also works in the editors made from it, such as Cursor, Windsurf and Antigravity. It gives K++ code its colors, shows the mistakes that `kpp check` finds when you open or save a file, and adds a button that runs the program.
 
-[Download kpp.vsix](https://github.com/Fortifind-Company/kpp/releases/latest/download/kpp.vsix). In the editor, press `Ctrl+Shift+P`, choose **Extensions: Install from VSIX...** and take that file.
+In VS Code, press `Ctrl+Shift+X`, search for `kpplang` and install [K++ (kpplang)](https://marketplace.visualstudio.com/items?itemName=fortifind-company.kpp-language). VS Code keeps it up to date.
+
+If another editor doesn't find it, [download kpp.vsix](https://github.com/Fortifind-Company/kpp/releases/latest/download/kpp.vsix), press `Ctrl+Shift+P`, choose **Extensions: Install from VSIX...** and take that file.
 
 It finds K++ in your `PATH`, in the folder that this page uses, or where you have run `kpp setup`. If it is somewhere else, write the place into the setting `kpp.path`.
 
