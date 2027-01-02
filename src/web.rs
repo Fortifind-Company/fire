@@ -105,14 +105,52 @@ const MAX_CONNECTIONS: usize = 500;
 const PATIENCE: Duration = Duration::from_secs(30);
 
 /// Starts to listen on a free port, for a page that only this computer's own window should use.
-/// Also returns the address.
-pub fn listen_privately() -> Result<(Receiver<Job>, String), String> {
+/// Also returns the address, and the key that has to follow its `?` the first time.
+pub fn listen_privately() -> Result<(Receiver<Job>, String, String), String> {
     let fail = |e: std::io::Error| format!("can't listen: {e}");
     let listener = TcpListener::bind("127.0.0.1:0").map_err(fail)?;
     let host = listener.local_addr().map_err(fail)?.to_string();
     let (jobs, out) = std::sync::mpsc::channel();
-    accept(listener, jobs, Arc::default(), Some(host.clone().into()));
-    Ok((out, host))
+    let mut key = [0; 16];
+    getrandom::fill(&mut key).map_err(|e| format!("can't make a key for the window: {e}"))?;
+    let key: String = key.iter().map(|b| format!("{b:02x}")).collect();
+    let only = Private { host: host.clone(), key: key.clone() };
+    accept(listener, jobs, Arc::default(), Some(only.into()));
+    Ok((out, host, key))
+}
+
+/// A server for one window. Other programs and people on this computer can reach its address too,
+/// but they don't know the key.
+struct Private {
+    host: String,
+    key: String,
+}
+
+impl Private {
+    /// The name of the cookie. Cookies don't look at the port, so it is part of the name.
+    fn cookie(&self) -> String {
+        format!("fire-key-{}={}", self.host.rsplit(':').next().unwrap_or_default(), self.key)
+    }
+
+    /// What to say to a request that the program shouldn't get.
+    fn refuses(&self, r: &Request) -> Option<Response> {
+        let no = Response { status: 403, body: "this page is private".to_string(), ..Default::default() };
+        if is_foreign(r, &self.host) {
+            return Some(no);
+        }
+        let (cookie, cookies) = (self.cookie(), r.headers.iter().find(|(n, _)| n == "cookie"));
+        if cookies.is_some_and(|(_, all)| all.split(';').any(|c| c.trim() == cookie)) {
+            return None;
+        }
+        if r.url != format!("/?{}", self.key) {
+            return Some(no);
+        }
+        let headers = vec![
+            ("location".to_string(), "/".to_string()),
+            ("set-cookie".to_string(), format!("{cookie}; Path=/; HttpOnly; SameSite=Strict")),
+        ];
+        Some(Response { status: 303, headers, ..Default::default() })
+    }
 }
 
 /// Starts to listen. Connections are read and written in the background, and their requests come
@@ -139,7 +177,7 @@ pub fn listen(address: &str) -> Result<Receiver<Job>, String> {
 }
 
 /// Accepts connections in the background. `open` counts them.
-fn accept(l: TcpListener, jobs: Sender<Job>, open: Arc<AtomicUsize>, only: Option<Arc<str>>) {
+fn accept(l: TcpListener, jobs: Sender<Job>, open: Arc<AtomicUsize>, only: Option<Arc<Private>>) {
     std::thread::spawn(move || {
         for stream in l.incoming() {
             let Ok(stream) = stream else {
@@ -181,8 +219,8 @@ fn is_foreign(r: &Request, host: &str) -> bool {
     get("host") != Some(host) || get("origin").is_some_and(|o| o.strip_prefix("http://") != Some(host))
 }
 
-/// With `only`, requests must be for that host and come from its own pages.
-fn connection(mut stream: TcpStream, jobs: Sender<Job>, only: Option<&str>) -> std::io::Result<()> {
+/// With `only`, requests must come from its window.
+fn connection(mut stream: TcpStream, jobs: Sender<Job>, only: Option<&Private>) -> std::io::Result<()> {
     stream.set_read_timeout(Some(PATIENCE))?;
     stream.set_write_timeout(Some(PATIENCE))?;
     stream.set_nodelay(true)?;
@@ -200,8 +238,7 @@ fn connection(mut stream: TcpStream, jobs: Sender<Job>, only: Option<&str>) -> s
                 return Ok(());
             }
         };
-        if only.is_some_and(|host| is_foreign(&request, host)) {
-            let r = Response { status: 403, body: "this page is private".to_string(), ..Default::default() };
+        if let Some(r) = only.and_then(|o| o.refuses(&request)) {
             return stream.write_all(&encode(&r, false, false));
         }
         // `HEAD` asks for the answer to `GET` without its body.

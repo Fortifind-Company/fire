@@ -149,6 +149,7 @@ input, textarea, select { font: inherit; color: inherit; accent-color: var(--acc
 .field > input:not([type=range], [type=color]), textarea, select { width: 100%; min-height: 48px; padding: .6rem .85rem; background: var(--wash); border: 1px solid var(--edge-line); border-radius: min(var(--round), 14px); transition: border-color var(--quick), background-color var(--quick); }
 .field > input:hover, textarea:hover, select:hover { border-color: var(--ink); }
 .field > :is(input, textarea, select):focus-visible { outline-offset: 1px; border-radius: min(var(--round), 14px); }
+select { appearance: none; padding-right: 2.4rem !important; background-image: linear-gradient(45deg, transparent 50%, var(--soft) 50%), linear-gradient(135deg, var(--soft) 50%, transparent 50%); background-size: 5px 5px; background-position: calc(100% - 1.3rem) 52%, calc(100% - 1.3rem + 5px) 52%; background-repeat: no-repeat; }
 select option { background: var(--raised); color: var(--ink); }
 textarea { resize: vertical; line-height: 1.5; }
 ::placeholder { color: var(--soft); opacity: 1; }
@@ -228,3 +229,109 @@ input[type=color] { width: 5rem; height: 48px; padding: 3px; background: var(--w
 :root[data-motion=off]::view-transition-group(*), :root[data-motion=off]::view-transition-old(*), :root[data-motion=off]::view-transition-new(*) { animation: none; }
 :root[data-motion=off] :is(*, ::before, ::after) { transition-duration: .01ms !important; }
 @media print { .top, .backdrop, .toast, .skip { display: none; } [data-reveal] { opacity: 1 !important; } }
+
+/* Blocks for apps */
+:root { --good: color-mix(in oklab, #18a05e 68%, var(--ink)); --bad: color-mix(in oklab, #e5484d 68%, var(--ink)); --faint: color-mix(in oklab, var(--ink) 10%, transparent); }
+.toolbar { display: flex; flex-wrap: wrap; gap: .6rem 1rem; align-items: center; justify-content: space-between; }
+.toolbar h1 { font-size: 1.7rem; line-height: 1.2; letter-spacing: -.01em; max-width: none; }
+.tabs { display: inline-flex; max-width: 100%; overflow-x: auto; scrollbar-width: none; padding: 3px; gap: 2px; background: var(--wash); border-radius: min(var(--round), 10px); }
+.tabs button { flex: 1 0 auto; min-height: 34px; padding: .25rem .95rem; border: 0; border-radius: min(var(--round), 8px); background: none; color: var(--soft); font: 500 .94em/1.2 var(--text-font); cursor: pointer; transition: background-color var(--quick), color var(--quick); }
+.tabs button:hover { color: var(--ink); }
+.tabs button[aria-pressed=true] { background: var(--raised); color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / .18); }
+.trend { display: grid; grid-template-columns: 1fr auto; gap: .45rem .8rem; align-items: center; align-content: start; }
+.trend > .quiet { grid-column: 1 / -1; font-size: .92em; }
+.trend > * { margin: 0 !important; }
+.trend .number { font-size: clamp(1.55rem, 1.3rem + .9vw, 2.1rem); line-height: 1.1; letter-spacing: -.02em; }
+.change { font-size: .84em; font-weight: 600; font-variant-numeric: tabular-nums; padding: .15em .6em; border-radius: 99px; }
+.change.up { color: var(--good); background: color-mix(in oklab, var(--good) 14%, transparent); }
+.change.down { color: var(--bad); background: color-mix(in oklab, var(--bad) 14%, transparent); }
+.chart { min-width: 0; }
+.chart svg { display: block; width: 100%; height: clamp(9rem, 24vh, 15rem); overflow: visible; }
+.chart path { fill: none; vector-effect: non-scaling-stroke; }
+.chart .rule { stroke: var(--faint); }
+.chart .curve { stroke: var(--accent); stroke-width: 2.25; stroke-linecap: round; stroke-linejoin: round; }
+.chart .area { fill: color-mix(in oklab, var(--accent) 15%, transparent); }
+.chart figcaption { display: flex; justify-content: space-between; gap: .5rem; margin-top: .7rem; color: var(--soft); font-size: .82em; white-space: nowrap; overflow: hidden; }
+.toggle { display: flex; align-items: center; justify-content: space-between; gap: 1.2rem; padding-block: .85rem; cursor: pointer; border-bottom: 1px solid var(--faint); }
+.toggle:last-child { border-bottom: 0; }
+.card > .toggle { margin: 0 !important; }
+.card > .toggle:first-child { padding-top: 0; }
+.card > .toggle:last-child { padding-bottom: 0; }
+.about { display: flex; flex-direction: column; min-width: 0; line-height: 1.35; gap: .12rem; }
+.about small { color: var(--soft); font-size: .86em; }
+.about :is(strong, .about > span) { font-weight: 550; overflow-wrap: anywhere; }
+.toggle input { appearance: none; flex: none; width: 2.6rem; height: 1.5rem; margin: 0; padding: 2px; border-radius: 99px; background: color-mix(in oklab, var(--ink) 50%, var(--ground)); cursor: pointer; transition: background-color var(--quick); }
+.toggle input::before { content: ""; display: block; width: calc(1.5rem - 4px); height: calc(1.5rem - 4px); border-radius: 50%; background: var(--ground); transition: translate var(--quick) var(--ease); }
+.toggle input:checked { background: var(--accent); }
+.toggle input:checked::before { translate: 1.1rem 0; background: var(--on); }
+.person { display: flex; align-items: center; gap: .75rem; min-width: 0; }
+.letters { flex: none; display: grid; place-content: center; width: 2.3rem; height: 2.3rem; border-radius: 50%; background: color-mix(in oklab, var(--accent) 24%, var(--raised)); color: var(--ink); font-size: .8em; font-weight: 650; }
+.notice { display: flex; gap: .7rem; align-items: flex-start; padding: .8rem 1rem; border-radius: var(--round); background: color-mix(in oklab, var(--accent) 13%, transparent); }
+.notice .icon { color: var(--accent); margin-top: .12em; }
+.nothing { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .5rem; padding: 3rem 1.5rem; text-align: center; }
+.nothing > .icon { width: 2.4rem; height: 2.4rem; color: var(--soft); stroke-width: 1.4; }
+.nothing .row { margin-top: .7rem; justify-content: center; }
+.price { display: flex; flex-direction: column; }
+.price .cost { display: flex; align-items: baseline; gap: .5rem; }
+.price .number { font-size: 2.6rem; }
+.price ul { flex: 1; padding: 0; list-style: none; }
+.price li { display: flex; gap: .6rem; }
+.price li .icon { color: var(--accent); margin-top: .2em; }
+.price > .button { width: 100%; }
+
+/* Desktop apps: smaller, calmer, and like the other windows on the screen */
+main:has(> .workspace) { display: block; padding: 0; }
+body:has(main > .workspace) { font-size: .9rem; line-height: 1.5; overflow: hidden; }
+.workspace { display: grid; grid-template-columns: clamp(12rem, 23%, 17rem) minmax(0, 1fr); height: 100dvh; }
+.workspace > * { overflow: auto; min-width: 0; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.workspace > .side { padding: .75rem; background: var(--raised); border-inline-end: 1px solid color-mix(in oklab, var(--ink) 10%, transparent); user-select: none; }
+.workspace .button { min-height: 32px; padding: .3rem .8rem; border-radius: min(var(--round), 8px); font-weight: 500; cursor: default; }
+.workspace .icon-only { width: 34px; padding: 0; background: none; color: var(--soft); }
+.workspace .icon-only:hover { background: var(--wash); color: var(--ink); }
+.side .row { gap: .25rem; }
+.workspace .toolbar h1 { font-size: 1.35rem; font-weight: 650; }
+.workspace .grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 12.5rem), 1fr)); gap: .9rem; }
+.workspace .tabs button { min-height: 26px; cursor: default; }
+.workspace .toggle input { width: 2.15rem; height: 1.25rem; }
+.workspace .toggle input::before { width: calc(1.25rem - 4px); height: calc(1.25rem - 4px); }
+.workspace .toggle input:checked::before { translate: .9rem 0; }
+.workspace .button:not([aria-disabled=true]):hover { translate: none; box-shadow: none; }
+.workspace :is(th, td) { padding-block: .55rem; }
+.workspace .icon { width: 1.25em; height: 1.25em; stroke-width: 1.7; }
+.workspace :is(h1, h2, h3) { letter-spacing: 0; line-height: 1.25; max-width: none; }
+.workspace h1 { font-size: 1.5rem; }
+.workspace h2 { font-size: 1.2rem; }
+.workspace h3 { font-size: 1rem; }
+.workspace :focus-visible { outline-width: 2px; outline-offset: 1px; }
+.workspace .field > input:not([type=range], [type=color]), .workspace select { min-height: 32px; padding: .3rem .65rem; border-color: var(--line); border-radius: min(var(--round), 8px); }
+.workspace .check { min-height: 30px; gap: .55rem; }
+.workspace .check input { width: 1.15rem; height: 1.15rem; border-width: 1.5px; border-radius: 4px; }
+.workspace .check input::before { width: .7rem; height: .7rem; }
+.workspace .card { padding: 1rem; box-shadow: none; border: 1px solid var(--line); }
+.side > * + * { margin-block-start: .9rem; }
+.side > .quiet { padding-inline: .55rem; font-size: .78rem; font-weight: 600; }
+.side > .quiet + .stack { margin-block-start: .3rem; }
+.side > .stack > .button { display: flex; gap: .6rem; justify-content: flex-start;  width: 100%; padding-inline: .55rem; background: none; text-align: start; line-height: 1.6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side > .stack > .button > .icon { color: var(--soft); }
+.side > .stack > .button.primary > .icon { color: var(--accent); }
+.side > .stack > .button:not(.primary):hover { background: var(--wash); }
+.side > .stack > .button.primary { background: color-mix(in oklab, var(--accent) 22%, transparent); color: var(--ink); }
+.side > .stack > .button + .button { margin-block-start: 1px; }
+.work { display: flex; flex-direction: column; gap: .75rem; padding: 1.25rem 1.5rem; }
+/* One long text that is the whole document */
+.work:has(> .field > textarea) { padding: 0; gap: 0; }
+.work > .field:has(> textarea) { flex: 1; gap: 0; min-height: 8rem; }
+.work > .field:has(> textarea) > span { padding: .6rem 1.5rem; color: var(--soft); font-size: .82rem; border-bottom: 1px solid color-mix(in oklab, var(--ink) 10%, transparent); user-select: none; }
+.work > .field > textarea, .work > .field > textarea:focus-visible { flex: 1; width: 100%; padding: 1.1rem 1.5rem; resize: none; border: 0; border-radius: 0; outline: none; background: none; font: 1rem/1.7 var(--text-font); caret-color: var(--accent); }
+.work:has(> .field > textarea) > p { max-width: none; padding: .35rem 1.5rem; font-size: .78rem; border-top: 1px solid color-mix(in oklab, var(--ink) 10%, transparent); background: var(--raised); user-select: none; }
+@media (max-width: 40rem) {
+  body:has(main > .workspace) { overflow: auto; }
+  .workspace { display: block; height: auto; min-height: 100dvh; }
+  .workspace > .side { position: sticky; top: 0; z-index: 5; display: flex; gap: .5rem; overflow-x: auto; scrollbar-width: none; border: 0; border-bottom: 1px solid var(--faint); padding: .5rem .75rem; }
+  .side > * { flex: none; margin: 0 !important; }
+  .side > .quiet, .side > .person { display: none; }
+  .side > .stack { display: flex; gap: .25rem; }
+  .side > .stack > .button { width: auto; min-height: 40px; }
+  .work { padding: 1rem; }
+  .work:has(> .field > textarea) { min-height: calc(100dvh - 4rem); }
+}

@@ -1,0 +1,66 @@
+// The library `desktop`: programs with a real window, menus, dialogs and an icon next to the clock.
+// The pages come from `import "ui"`.
+
+struct AppWindow {
+    title: str
+    width: int
+    height: int
+    least_width: int
+    least_height: int
+    fixed: bool
+    dark: bool
+    menus: [AppMenu]
+    has_tray: bool
+    tray: [AppCommand]
+    on_close: str
+}
+struct AppMenu { name: str, commands: [AppCommand] }
+struct AppCommand { words: str, keys: str, message: str, what: str }
+
+// How the window looks at first. Later it opens with the size that the person gave it.
+fn window(title: str, width: int, height: int) -> AppWindow {
+    AppWindow {
+        title: title, width: width, height: height, least_width: 320, least_height: 200, fixed: false, dark: false
+        menus: [], has_tray: false, tray: [], on_close: ""
+    }
+}
+
+fn with_least_size(window: AppWindow, width: int, height: int) -> AppWindow {
+    AppWindow { ..window, least_width: width, least_height: height }
+}
+
+// Nobody can change the size.
+fn with_fixed_size(window: AppWindow) -> AppWindow { AppWindow { ..window, fixed: true } }
+
+// For apps with a dark theme: what the system draws around the page is dark too, where it can be.
+fn with_dark_frame(window: AppWindow) -> AppWindow { AppWindow { ..window, dark: true } }
+
+// One more menu at the top of the window, such as "File".
+fn with_menu(window: AppWindow, name: str, commands: [AppCommand]) -> AppWindow {
+    AppWindow { ..window, menus: window.menus + [AppMenu { name: name, commands: commands }] }
+}
+
+// An icon next to the clock, with a menu. Closing the window then leaves the app running there.
+fn with_tray(window: AppWindow, commands: [AppCommand]) -> AppWindow { AppWindow { ..window, has_tray: true, tray: commands } }
+
+// The app gets this message in place of being closed, and calls `Desktop.close()` when it is ready.
+fn with_close<M: Json>(window: AppWindow, message: M) -> AppWindow { AppWindow { ..window, on_close: to_json(message) } }
+
+// Something in a menu that gives the app a message, as `button` does on a page. `keys` is a shortcut
+// like "Ctrl+S", or "".
+fn command<M: Json>(words: str, keys: str, message: M) -> AppCommand {
+    AppCommand { words: words, keys: keys, message: to_json(message), what: "send" }
+}
+
+private fn plain_command(words: str, keys: str, what: str) -> AppCommand {
+    AppCommand { words: words, keys: keys, message: "", what: what }
+}
+
+fn menu_line() -> AppCommand { plain_command("", "", "line") }
+fn quit_command(words: str) -> AppCommand { plain_command(words, "Ctrl+Q", "quit") }
+fn fullscreen_command(words: str) -> AppCommand { plain_command(words, "F11", "fullscreen") }
+
+// Shows an `app` or `saved_app` in the window, until it is closed.
+fn run_app(window: AppWindow, app: fn(Request) -> Response) -> Result<(), str> needs { Desktop } {
+    Desktop.show(to_json(window), app)
+}

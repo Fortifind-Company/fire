@@ -119,13 +119,36 @@ true",
     );
 }
 
+/// The parts for apps, with values at the edges.
+#[test]
+fn app_blocks() {
+    program(
+        r##"import "ui"
+enum M { A, B(int) }
+fn main() {
+    print(to_html(nav_button(.Home, "Start", M.A, true)).contains("aria-current='page'"))
+    print(to_html(tabs(["a", "b"], [M.B(1), M.B(2)], 1)).split("aria-pressed='true'").len())
+    print(to_html(trend("Sales", "9", -3.25)).contains("↓ 3.3%"))
+    for values in [[], [5.0], [0.0, 0.0], [-2.0, 4.0]] { print(to_html(line_chart(["x"], values)).contains("NaN")) }
+    print(to_html(line_chart(["x", "y"], [1.0, 3.0])).contains("aria-label='x 1.0, y 3.0'"))
+    print(to_html(toggle("Sound", "", "s", true)))
+    print([to_html(person("ada van winter", "")), to_html(person("", ""))].map(h => h.contains(">AV<")))
+    print(to_html(long_field("T", "t").value("\na")))
+}"##,
+        "true\n2\ntrue\nfalse\nfalse\nfalse\nfalse\ntrue
+<label class='toggle'><span class='about'><span>Sound</span></span><input checked name='s' role='switch' type='checkbox'></label>
+[true, false]
+<label class='field'><span>T</span><textarea name='t' required rows='3'>\n\na</textarea></label>",
+    );
+}
+
 /// Text on buttons can be read in every theme.
 #[test]
 fn readable_themes() {
     program(
         "import \"ui\"
 fn main() {
-    for look in [Look.Dusk, .Paper, .Bloom, .Signal, .Plum, .Meadow] {
+    for look in [Look.Dusk, .Paper, .Bloom, .Signal, .Plum, .Meadow, .Night, .Day, .Aurora, .Sand] {
         let t = theme(look)
         let css = page_html(page(\"x\", t, []))
         let at = (css.find(\"--on-color:\") ?? 0) + 11

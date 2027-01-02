@@ -247,9 +247,9 @@ const BYTES: Type = Type::Packed(Packed::Bytes);
 const FLOATS: Type = Type::Packed(Packed::Floats);
 
 /// How many services `fire run` provides, counted from the top of the prelude.
-pub const REAL_SERVICES: usize = 10;
+pub const REAL_SERVICES: usize = 11;
 pub const REAL_NAMES: [&str; REAL_SERVICES] =
-    ["Console", "Fs", "Clock", "Random", "Env", "Http", "Server", "Window", "Process", "Net"];
+    ["Console", "Fs", "Clock", "Random", "Env", "Http", "Server", "Window", "Process", "Net", "Desktop"];
 /// `Console`, `Clock` and `Random` can do no harm. One bit for each service.
 pub const ALWAYS_SAFE: u32 = 0b1101;
 /// The bit for libraries in other languages, which can do anything.

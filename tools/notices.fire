@@ -67,6 +67,7 @@ fn chosen(files: [str], license: str) -> [str] {
 fn stand_in(name: str) -> str? {
     if name.starts_with("cranelift-") || name.starts_with("wasmtime-") { return some("cranelift-codegen") }
     if name == "mimalloc" { return some("libmimalloc-sys") }
+    if name == "webview2-com" { return some("webview2-com-sys") }
     none
 }
 
@@ -74,6 +75,8 @@ fn texts_of(p: Package) -> [str] needs { Fs } {
     let folder = p.manifest_path.replace("\\", "/").replace("/Cargo.toml", "")
     let mut files = chosen(Fs.list(folder) ?? [], p.license ?? "")
     if p.name == "libmimalloc-sys" { files.push("mimalloc/LICENSE") }
+    // It has a part by Microsoft, and both licenses are kept here.
+    if p.name == "webview2-com-sys" { return [Fs.read_text("tools/licenses/webview2.txt") ?? panic("tools/licenses/webview2.txt is missing")] }
     files.map(f => Fs.read_text("${folder}/${f}") ?? panic("can't read ${f} of ${p.name}"))
 }
 

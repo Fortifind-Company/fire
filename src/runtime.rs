@@ -15,7 +15,7 @@ use crate::matrix::{self, Matrix};
 use crate::parallel::{self, Pool};
 use crate::system;
 use crate::text::{Short, Text};
-use crate::window::{self, Window};
+use crate::{desktop, window};
 use crate::bytes;
 use std::alloc::Layout;
 use std::borrow::Cow;
@@ -630,7 +630,8 @@ impl<'p> Vm<'p> {
         r
     }
 
-    /// Services in prelude order: Console, Fs, Clock, Random, Env, Http, Server, Window.
+    /// Services in prelude order: Console, Fs, Clock, Random, Env, Http, Server, Window,
+    /// Process, Net, Desktop.
     #[inline(never)]
     fn real_service(&mut self, service: usize, method: usize, args: &[Value], span: Span) -> Run<Value> {
         let some = |s: String| Value::Some(Rc::new(Value::Str(Text::from(s))));
@@ -701,9 +702,9 @@ impl<'p> Vm<'p> {
             },
             (7, 0, [Value::Int(width), Value::Int(height), handle]) => {
                 let window = web::listen_privately()
-                    .and_then(|(jobs, host)| Ok((jobs, window::open(&format!("http://{host}/"), *width, *height)?)));
+                    .and_then(|(jobs, host, key)| Ok((jobs, window::open(&format!("http://{host}/?{key}"), *width, *height)?)));
                 match window {
-                    Ok((jobs, window)) => self.serve(jobs, handle, Some(window), span),
+                    Ok((jobs, mut window)) => self.serve(jobs, handle, Some(&mut || window.is_closed()), span),
                     Err(e) => result(Err(e)),
                 }
             }
@@ -727,6 +728,45 @@ impl<'p> Vm<'p> {
                 Value::Unit
             }
             (9, 4, [Value::Str(name)]) => result(system::lookup(name).map(texts)),
+            (10, 0, [Value::Str(look), handle]) => {
+                let opened = web::listen_privately().and_then(|(jobs, host, key)| Ok((jobs, desktop::open(look, format!("http://{host}/"), &key)?)));
+                match opened {
+                    Ok((jobs, window)) => {
+                        let r = self.serve(jobs, handle, Some(&mut || window.is_closed()), span);
+                        window.take_error().map_or(r, |e| result(Err(e)))
+                    }
+                    Err(e) => result(Err(e)),
+                }
+            }
+            (10, _, args) => {
+                self.flush();
+                self.desktop(method, args).or_else(|e| fail(span, e))?
+            }
+            _ => unreachable!("prelude services have checked signatures"),
+        })
+    }
+
+    /// Everything that a desktop app does besides showing its window.
+    fn desktop(&self, method: usize, args: &[Value]) -> Result<Value, String> {
+        use desktop::{Change, Pick};
+        let kinds = |v: &Value| v.items().map(|k| to_text(&k)).collect::<Vec<_>>();
+        let first = |found: Vec<String>| found.into_iter().next().map_or(Value::None, |p| Value::Some(Rc::new(text(p))));
+        let nothing = |_| Value::Unit;
+        Ok(match (method, args) {
+            (1, [Value::Str(title), k]) => first(desktop::pick(Pick::File, title, kinds(k), "")?),
+            (2, [Value::Str(title), k]) => texts(desktop::pick(Pick::Files, title, kinds(k), "")?),
+            (3, [Value::Str(title)]) => first(desktop::pick(Pick::Folder, title, vec![], "")?),
+            (4, [Value::Str(title), Value::Str(name), k]) => first(desktop::pick(Pick::Save, title, kinds(k), name)?),
+            (5, [Value::Str(title), Value::Str(words)]) => Value::Bool(desktop::say(title, words, true)?),
+            (6, [Value::Str(title), Value::Str(words)]) => desktop::say(title, words, false).map(|_| Value::Unit)?,
+            (7, [Value::Str(title), Value::Str(words)]) => desktop::notify(title, words).map(nothing)?,
+            (8, [Value::Str(words)]) => desktop::copy(words).map(nothing)?,
+            (9, []) => desktop::paste()?.map_or(Value::None, |t| Value::Some(Rc::new(text(t)))),
+            (10, []) => desktop::change(Change::Minimize).map(nothing)?,
+            (11, []) => desktop::change(Change::Maximize).map(nothing)?,
+            (12, []) => desktop::change(Change::Fullscreen).map(nothing)?,
+            (13, []) => desktop::change(Change::Close).map(nothing)?,
+            (14, [Value::Str(address)]) => Value::Bool(desktop::open_outside(address)),
             _ => unreachable!("prelude services have checked signatures"),
         })
     }
@@ -746,13 +786,13 @@ impl<'p> Vm<'p> {
 
     /// Answers requests until the program is stopped or its window is closed. A failure only ends
     /// the request it happens in.
-    fn serve(&mut self, jobs: Receiver<web::Job>, handle: &Value, mut window: Option<Window>, span: Span) -> Value {
+    fn serve(&mut self, jobs: Receiver<web::Job>, handle: &Value, mut is_closed: Option<&mut dyn FnMut() -> bool>, span: Span) -> Value {
         self.flush();
         loop {
-            let job = match &mut window {
+            let job = match &mut is_closed {
                 None => jobs.recv().map_err(|_| RecvTimeoutError::Disconnected),
-                Some(w) => {
-                    if w.is_closed() {
+                Some(is_closed) => {
+                    if is_closed() {
                         return result(Ok(Value::Unit));
                     }
                     jobs.recv_timeout(std::time::Duration::from_millis(100))

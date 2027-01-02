@@ -110,13 +110,21 @@ pub fn open(url: &str, width: i64, height: i64) -> Result<Window, String> {
             }
         }
     }
+    match open_outside(url.as_ref()) {
+        true => Ok(Window { browser: None, _lock: None }),
+        false => Err("can't open a window: there is no browser".to_string()),
+    }
+}
+
+/// Opens an address or a file with the program that is usual for it.
+pub fn open_outside(address: &std::ffi::OsStr) -> bool {
     let (opener, args): (&str, &[&str]) = match std::env::consts::OS {
         "windows" => ("rundll32", &["url.dll,FileProtocolHandler"]),
         "macos" => ("open", &[]),
         _ => ("xdg-open", &[]),
     };
-    match quiet(Command::new(opener).args(args).arg(url)) {
-        Ok(_) => Ok(Window { browser: None, _lock: None }),
-        Err(e) => Err(format!("can't open a window: {e}")),
-    }
+    let Ok(mut child) = quiet(Command::new(opener).args(args).arg(address)) else { return false };
+    // Somebody has to take note of its end.
+    std::thread::spawn(move || child.wait());
+    true
 }

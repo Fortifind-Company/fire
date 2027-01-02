@@ -1,7 +1,7 @@
 //! Source files, spans and error rendering.
 
 /// Files with a lower number are part of Fire: the prelude and the libraries.
-pub const BUILT_IN: u32 = 14;
+pub const BUILT_IN: u32 = 15;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Span {

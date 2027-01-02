@@ -6,6 +6,7 @@ mod check;
 mod crash;
 mod crypto;
 mod database;
+mod desktop;
 mod diag;
 mod dll;
 #[cfg(unix)]
@@ -56,6 +57,7 @@ Usage:
   fire run <file> [args]    check a program and run its `main`
   fire test <file> [text]   run its tests, or only those with `text` in the name
   fire check <file>         look for errors without running anything
+  fire new [kind] [file]    start with a template: landing, dashboard, settings or editor
   fire build <file> [app]   make a program that runs on computers without Fire
   fire guide [topic]        how to write Fire, on two pages. A topic, such as `web` or `sort_by`,
                             tells more, and `all` everything
@@ -80,7 +82,10 @@ const STACK_SIZE: usize = 1 << 30;
 fn main() -> ExitCode {
     let thread = std::thread::Builder::new().stack_size(STACK_SIZE).spawn(start);
     match thread.map(|t| t.join()) {
-        Ok(Ok(code)) => code,
+        Ok(Ok(code)) => {
+            desktop::leave(code == ExitCode::SUCCESS);
+            code
+        }
         Ok(Err(_)) => ExitCode::from(101),
         Err(e) => {
             eprintln!("error: can't start: {e}");
@@ -113,6 +118,9 @@ fn start() -> ExitCode {
         ["test", file, filter] => test(&disk, file, filter, check::LIBRARIES),
         ["build", file] => build(file, None),
         ["build", file, app] => build(file, Some(app)),
+        ["new"] => templates(),
+        ["new", kind] => new(kind, None),
+        ["new", kind, file] => new(kind, Some(file)),
         ["check", file] => check(&disk, file),
         ["mcp", args @ ..] => return mcp::serve(args),
         ["mcp-job"] => return mcp::job(),
@@ -158,11 +166,49 @@ fn prelude(sources: &mut Sources) -> Vec<Item> {
     items
 }
 
+/// Programs to start with: their name, what they are for, and their text.
+const TEMPLATES: [(&str, &str, &str); 4] = [
+    ("landing", "a website for a product, with prices and questions", include_str!("../templates/landing.fire")),
+    ("dashboard", "numbers, a chart and lists, as a desktop app or website", include_str!("../templates/dashboard.fire")),
+    ("settings", "a desktop app with settings that are kept in a file", include_str!("../templates/settings.fire")),
+    ("editor", "a desktop app for text files, with menus and dialogs", include_str!("../examples/notes.fire")),
+];
+
+fn templates() -> bool {
+    println!("Start with one of these, as in `fire new dashboard`:\n");
+    for (name, about, _) in TEMPLATES {
+        println!("  {name:10} {about}");
+    }
+    true
+}
+
+/// Writes a template into a new file.
+fn new(kind: &str, file: Option<&str>) -> bool {
+    let Some((name, _, text)) = TEMPLATES.iter().find(|t| t.0 == kind) else {
+        eprintln!("error: there is no template `{kind}`");
+        templates();
+        return false;
+    };
+    let file = file.map_or(format!("{name}.fire"), str::to_string);
+    let file = if file.ends_with(".fire") { file } else { file + ".fire" };
+    let stem = Path::new(&file).file_stem().unwrap_or_default().to_string_lossy();
+    // The lines at the top that say how to run it name the new file.
+    let text = text.replace("examples/notes.fire", &file).replace("notes.exe", &format!("{stem}.exe")).replace("notes.png", &format!("{stem}.png"));
+    let text = text.replace(&format!(" {name}.fire"), &format!(" {file}"));
+    let made = std::fs::File::create_new(&file).and_then(|mut f| f.write_all(text.as_bytes()));
+    match &made {
+        Ok(_) => println!("made {file}\n\nTry it with: fire run {file}"),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => eprintln!("error: {file} is there already, and stays as it is"),
+        Err(e) => eprintln!("error: can't write {file}: {e}"),
+    }
+    made.is_ok()
+}
+
 /// The names in these files give way to those of a program.
 const _: () = assert!(LIBRARIES.len() as u32 + 1 == diag::BUILT_IN);
 
 /// `import "ui"` adds a library that is part of Fire and written in it.
-const LIBRARIES: [(&str, fn() -> String); 13] = [
+const LIBRARIES: [(&str, fn() -> String); 14] = [
     ("ui", ui_library),
     ("crypto", || include_str!("crypto.fire").to_string()),
     ("learn", || include_str!("learn.fire").to_string()),
@@ -175,6 +221,7 @@ const LIBRARIES: [(&str, fn() -> String); 13] = [
     ("terminal", || include_str!("lib/terminal.fire").to_string()),
     ("memory", || include_str!("lib/memory.fire").to_string()),
     ("python", || include_str!("lib/python.fire").to_string()),
+    ("desktop", || include_str!("lib/desktop.fire").to_string()),
     ("database", || include_str!("lib/database.fire").to_string()),
 ];
 
@@ -366,8 +413,8 @@ fn build(file: &str, app: Option<&str>) -> bool {
         to.set_extension(std::env::consts::EXE_EXTENSION);
     }
     // An app with a window of its own needs no console.
-    let windowed = p.main_needs.iter().any(|(s, _)| check::REAL_NAMES.get(*s) == Some(&"Window"));
-    match files.write_app(&to, windowed) {
+    let windowed = p.main_needs.iter().any(|(s, _)| check::REAL_NAMES.get(*s).is_some_and(|n| ["Window", "Desktop"].contains(n)));
+    match files.write_app(&to, windowed, files.icon(&name)) {
         Ok(()) => println!("made {}", to.display()),
         Err(e) => {
             eprintln!("error: {e}");
@@ -427,6 +474,7 @@ fn run(files: &Files, file: &str, args: &[&str], real: u32) -> bool {
     if !p.libraries.is_empty() {
         crash::watch(&p, &sources);
     }
+    let _ = desktop::PROGRAM.set(desktop::Program { icon: files.icon(file), is_app: files.is_app() });
     let report = |e: &RunError| eprint!("{}", show_error(&sources, e));
     let mut vm = Vm::new(&p, real);
     vm.report = Some(&report);

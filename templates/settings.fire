@@ -1,0 +1,94 @@
+// A desktop app with settings that are kept in settings.json.
+//   fire run settings.fire
+//   fire build settings.fire
+
+import "ui"
+import "desktop"
+
+enum Place { General, Notes, Account }
+struct Profile { name: str, mail: str }
+struct State { place: Place, is_dark: bool, starts_early: bool, language: str, mails: bool, sounds: bool, volume: int, profile: Profile, saved: bool }
+enum Msg { Show(Place), Dark(bool), Early(bool), Language(str), Mails(bool), Sounds(bool), Volume(int), Save(Profile) }
+
+fn first() -> State {
+    State {
+        place: .General, is_dark: true, starts_early: false, language: "English", mails: true, sounds: false, volume: 60
+        profile: Profile { name: "", mail: "" }, saved: false
+    }
+}
+
+fn update(old: State, msg: Msg) -> State {
+    let state = State { ..old, saved: false }
+    match msg {
+        .Show(place) => State { ..state, place: place }
+        .Dark(on) => State { ..state, is_dark: on }
+        .Early(on) => State { ..state, starts_early: on }
+        .Language(name) => State { ..state, language: name }
+        .Mails(on) => State { ..state, mails: on }
+        .Sounds(on) => State { ..state, sounds: on }
+        .Volume(n) => State { ..state, volume: n }
+        .Save(profile) => State { ..state, profile: profile, saved: true }
+    }
+}
+
+fn general(s: State) -> [Ui] {
+    [
+        toolbar("General", [])
+        , panel([
+            toggle("Dark colors", "Easier on the eyes in the evening.", "dark", s.is_dark).sends(Msg.Dark(false))
+            , toggle("Start with the computer", "The app is ready as soon as you are.", "early", s.starts_early).sends(Msg.Early(false))
+        ])
+        , panel([choice("Language", "language", ["English", "Deutsch", "Español", "Français"]).value(s.language).sends(Msg.Language(""))])
+    ]
+}
+
+fn notes(s: State) -> [Ui] {
+    let sound = toggle("Sounds", "A short tone when something arrives.", "sounds", s.sounds).sends(Msg.Sounds(false))
+    [
+        toolbar("Notifications", [])
+        , panel([toggle("Mail", "Once a day, and only if there is news.", "mails", s.mails).sends(Msg.Mails(false)), sound])
+        , if s.sounds { panel([slider("Volume, ${s.volume}%", "volume", 0, 100).value(str(s.volume)).sends(Msg.Volume(0))]) } else { notice(.Pause, "Everything is quiet while sounds are off.") }
+    ]
+}
+
+fn account(s: State) -> [Ui] {
+    [
+        toolbar("Account", [])
+        , if s.saved { notice(.Check, "Saved. Hello, ${s.profile.name}!") } else { row([]) }
+        , panel([form(Msg.Save(s.profile), [
+            field("Name", "name").value(s.profile.name).example("Ada Winter")
+            , field("Mail", "mail").kind("email").value(s.profile.mail).example("ada@example.com"), submit("Save")
+        ])])
+    ]
+}
+
+fn view(s: State) -> Page {
+    let at = (which: Icon, words: str, place: Place) => nav_button(which, words, Msg.Show(place), s.place == place)
+    let name = if s.profile.name == "" { "New here" } else { s.profile.name }
+    page("Settings", theme(if s.is_dark { .Night } else { .Day }), [
+        workspace([
+            person(name, "On this computer"), stack([at(.Gear, "General", .General), at(.Mail, "Notifications", .Notes), at(.Person, "Account", .Account)])
+        ], match s.place {
+            .General => general(s)
+            .Notes => notes(s)
+            .Account => account(s)
+        })
+    ])
+}
+
+fn main() needs { Desktop, Fs, Random } {
+    let look = window("Settings", 820, 600).with_least_size(560, 420).with_menu("File", [quit_command("Quit")])
+    match run_app(look, saved_app("settings.json", first(), update, view)) {
+        .Ok(_) => {}
+        .Err(why) => print(why)
+    }
+}
+
+test "settings change what is shown" {
+    let s = update(update(first(), .Show(.Notes)), .Sounds(true))
+    assert shows(view(s), "Volume, 60%")
+    assert view(update(s, .Dark(false))).theme.ground == theme(.Day).ground
+    let named = update(update(s, .Show(.Account)), .Save(Profile { name: "Ada", mail: "a@example.com" }))
+    assert shows(view(named), "Hello, Ada!")
+    assert !update(named, .Show(.General)).saved
+}

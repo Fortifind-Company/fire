@@ -163,11 +163,11 @@ test \"files\" { provide { MemFs } {
 fn examples_pass() {
     for f in std::fs::read_dir("examples").unwrap() {
         let f = f.unwrap().path();
-        if f.is_dir() {
+        if f.extension().is_none_or(|e| e != "fire") {
             continue;
         }
         // These run until they are stopped, or need the internet or something else, so only their tests run here.
-        let alone = ["site.fire", "shop.fire", "cafe.fire", "tasks.fire", "weather.fire", "guard.fire", "tidy.fire", "computer.fire", "linux.fire", "piano.fire", "python.fire"].iter().any(|n| f.ends_with(n));
+        let alone = ["site.fire", "shop.fire", "cafe.fire", "tasks.fire", "weather.fire", "guard.fire", "tidy.fire", "computer.fire", "linux.fire", "notes.fire", "piano.fire", "python.fire"].iter().any(|n| f.ends_with(n));
         for cmd in if alone { &["test"][..] } else { &["test", "run"] } {
             let mut args = vec![*cmd, f.to_str().unwrap()];
             if *cmd == "run" && f.ends_with("names.fire") {
@@ -178,6 +178,29 @@ fn examples_pass() {
             assert!(o.status.success(), "{cmd} {f:?}\n{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
         }
     }
+}
+
+/// `fire new` writes programs that work, and never over something else.
+#[test]
+fn templates() {
+    let dir = std::env::temp_dir().join(format!("fire-test-{}-new", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let list = String::from_utf8(fire(&["new"], "").stdout).unwrap();
+    for kind in ["landing", "dashboard", "settings", "editor"] {
+        assert!(list.contains(kind));
+        let file = dir.join(format!("my {kind}.fire"));
+        let name = file.to_str().unwrap();
+        assert!(fire(&["new", kind, name], "").status.success());
+        let o = fire(&["test", name], "");
+        assert!(o.status.success(), "{kind}: {}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("examples/"), "{kind}");
+        let o = fire(&["new", kind, name], "");
+        assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("is there already"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    }
+    assert!(!fire(&["new", "nothing"], "").status.success());
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -732,7 +755,7 @@ fn website() {
     assert!(folder.join("blaze.png").exists() && folder.join("coffee.png").exists());
     // Every library that it names is there, and none is missing.
     let names: Vec<&str> = page.split("<dt>").skip(1).map(|p| p.split('<').next().unwrap()).filter(|n| !["Fire", "Node", "Python"].contains(n)).collect();
-    assert_eq!(names.len(), 13, "{names:?}");
+    assert_eq!(names.len(), 14, "{names:?}");
     for name in names {
         let (ok, _, err) = on("check", &format!("import \"{name}\"\nfn main() {{ }}"));
         assert!(ok, "{name}: {err}");

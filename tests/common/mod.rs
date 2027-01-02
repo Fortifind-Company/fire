@@ -76,7 +76,9 @@ impl Drop for Running {
 pub fn free_port() -> u16 {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     loop {
-        let n = std::process::id() / 4 * 16 + NEXT.fetch_add(1, Ordering::Relaxed);
+        // Processes of Windows have every fourth number.
+        let own = std::process::id() / if cfg!(windows) { 4 } else { 1 };
+        let n = own * 16 + NEXT.fetch_add(1, Ordering::Relaxed);
         let port = 10_000 + (n % 32_000) as u16;
         if TcpListener::bind(("127.0.0.1", port)).is_ok() {
             return port;

@@ -100,7 +100,7 @@ Also `Fs.read_text(path) -> str?`, `Fs.write_text(path, text) -> bool`, `Random.
 
 ## Topics
 
-`fire guide <topic>` tells more, `fire guide sort_by` finds where a word is explained, and `fire guide all` gives everything. With tools, call `fire_guide` with a `topic`: `types` (your own, generic ones), `errors`, `methods` (all of them), `lists` (and maps), `services` (files, tests without real ones), `json`, `libraries` (what comes with Fire), `dates`, `patterns` (search in text), `csv`, `math`, `collections` (sets, queues), `text`, `terminal`, `database` (keep and find data, SQL), `native` (use libraries in C, C++, Rust and others), `python` (use its libraries), `pages` (websites and apps that look good, without HTML), `web` (servers and APIs), `ai` (ask AI models), `security`, `learning` (train models), `bits` (bytes, fast numbers), `cores` (use all processors), `tests` (tests, several files, making an `.exe`).
+`fire guide <topic>` tells more, `fire guide sort_by` finds where a word is explained, and `fire guide all` gives everything. With tools, call `fire_guide` with a `topic`: `types` (your own, generic ones), `errors`, `methods` (all of them), `lists` (and maps), `services` (files, tests without real ones), `json`, `libraries` (what comes with Fire), `dates`, `patterns` (search in text), `csv`, `math`, `collections` (sets, queues), `text`, `terminal`, `database` (keep and find data, SQL), `native` (use libraries in C, C++, Rust and others), `python` (use its libraries), `pages` (websites and apps that look good, without HTML), `desktop` (apps with a window, menus and dialogs), `web` (servers and APIs), `ai` (ask AI models), `security`, `learning` (train models), `bits` (bytes, fast numbers), `cores` (use all processors), `tests` (tests, several files, making an `.exe`).
 
 ## Types of your own
 
@@ -263,6 +263,7 @@ test "counts lines" {
 | `Http` | `get(url) -> Result<str, str>` `send(request) -> Result<Response, str>` | `FakeHttp(["https://a.com": "text"])` |
 | `Server` | `listen(address, handle) -> Result<(), str>` | call `handle` yourself |
 | `Window` | `show(width, height, handle) -> Result<(), str>` | call `handle` yourself |
+| `Desktop` | files, questions, notes, clipboard and the window itself: `fire guide desktop` | `FakeDesktop(["notes.txt", "yes"])` |
 | `Process` | `run(program, args) -> Result<Output, str>` `run_in(folder, program, args, input) -> Result<Output, str>` | `FakeProcess(["git status": "clean"])` |
 | `Net` | `connect(host, port, timeout_ms) -> Result<Connection, str>` `send(connection, data) -> Result<(), str>` `receive(connection, max, timeout_ms) -> Result<bytes, str>` `close(connection)` `lookup(name) -> Result<[str], str>` | `FakeNet(["localhost:80": "hello"])` |
 | `Ai` | `ask(question) -> Result<str, str>` `chat(messages) -> Result<str, str>` | `FakeAi(answers)` |
@@ -717,20 +718,23 @@ test "adds a task" {
 ```
 
 - `app(start, update, view)` gives every visitor values of their own, until the program stops. `saved_app("file.json", start, update, view)` (needs `Fs` too) keeps one value for everybody in a file.
-- In place of `Server.listen`, `Window.show(800, 600, tasks)` opens a desktop window and returns when it is closed. `fire build` turns that into an app for others.
+- For a desktop app, give `tasks` to `run_app` in place of `Server.listen`: see `fire guide desktop`.
+- `fire new` lists programs to start with. `fire new dashboard` writes one into a file: `landing`, `dashboard`, `settings` or `editor`.
 - A page without buttons that change something needs no app: `page_reply(200, page(...))` in any `handle`. `page_html(page)` gives the whole page as one HTML file.
 - `update` and `view` may need services, for example to ask an AI model or read a file.
 
 **Page:** `page(title, theme, blocks)`, then `.with_nav("Name", [link("Prices", "/prices")])` `.with_footer(blocks)` `.with_backdrop(.Glow)` (`.Embers` `.Stars` `.Waves` `.Plain`) `.with_icon("🔥")` `.with_about(text)` `.with_css(text)` `.with_script(text)`. In apps also `.every(1000, Msg.Tick)` and `.on_key("ArrowLeft", Msg.Left)`.
 
-**Themes:** `theme(.Dusk)` (dark blue and orange) `.Paper` (light, serif, green) `.Bloom` (pink, round) `.Signal` (white, sharp, blue) `.Plum` (dark violet and yellow) `.Meadow` (dark green and lime). Your own: `Theme { ..theme(.Paper), accent: "#b3261e", round: 12, motion: .Lively }`. The fields are `ground` `raised` `ink` `soft` `accent` `title_font` `text_font` `round` `motion` (`.Off` `.Calm` `.Lively`).
+**Themes:** `theme(.Dusk)` (dark blue and orange) `.Paper` (light, serif, green) `.Bloom` (pink, round) `.Signal` (white, sharp, blue) `.Plum` (dark violet and yellow) `.Meadow` (dark green and lime) `.Aurora` (dark indigo and mint) `.Sand` (warm and light, serif) `.Night` and `.Day` (quiet, for desktop apps). Your own: `Theme { ..theme(.Paper), accent: "#b3261e", round: 12, motion: .Lively }`. The fields are `ground` `raised` `ink` `soft` `accent` `title_font` `text_font` `round` `motion` (`.Off` `.Calm` `.Lively`).
 
 **Blocks:**
 - Text: `heading(s)` `small_heading(s)` `text(s)` `lead(s)` `quiet(s)` `code(s)` `bullets([s])` `steps([s])` `quote(words, who)` `badge(s)` `ticker([s])`, and `line([Ui.Text("See "), link("this", url), bold("now")])`
 - Layout: `section(title, blocks)` `row(blocks)` `stack(blocks)` `grid(blocks)` `split(left, right)` `band(blocks)` (a colored stripe) `panel(blocks)` `card(title, words)` `item(blocks)` (one line of a list)
 - Larger: `hero(title, words, buttons)` `stat("98%", words)` `question(ask, answer)` `table(columns, rows)` `bars(names, values)` `progress(0.5, words)` `image(url, words)` `drawing(picture, words)` `icon(.Star)`
+- For apps: `workspace(side, main)` (fills the window, with a panel at the side) `nav_button(icon, words, msg, is_on)` (for that panel, inside a `stack`) `toolbar(title, buttons)` `tabs(names, messages, on)` `trend("Income", "$15,080", 12.4)` (a number and its change in percent) `line_chart(names, values)` `person(name, about)` `notice(icon, words)` `nothing_yet(icon, title, words, buttons)` (in place of an empty list)
+- For websites also `price(name, "$9", "a month", points, go("Buy", "/buy"))`
 - Actions: `button(words, msg)` `icon_button(icon, words, msg)` `go(words, url)` (a link like a button) `submit(words)`. Add `.primary()` to the most important one, and `.off(condition)` to one that can't be used now.
-- Fields: `field(label, name)` `long_field(label, name)` `choice(label, name, options)` `slider(label, name, low, high)` `check(label, name, on)`, with `.value(s)` `.kind("email")` `.optional()` `.limit(80)` `.example(s)`. In a `form`, or with `.sends(msg)`, which sends the message at every change with the new value as its last part.
+- Fields: `field(label, name)` `long_field(label, name)` `choice(label, name, options)` `slider(label, name, low, high)` `check(label, name, on)` `toggle(label, about, name, on)` (a switch), with `.value(s)` `.kind("email")` `.optional()` `.limit(80)` `.example(s)`. In a `form`, or with `.sends(msg)`, which sends the message at every change with the new value as its last part.
 
 **For any block:** `.reveal(.Up)` (`.Left` `.Right` `.Fade` `.Grow` `.Still`) says how it comes in when it is scrolled to, `.hover(.Lift)` (`.Glow` `.Tilt` `.Grow`) what it does under the mouse, and `.drift(0.3)` moves it slower than the page, for depth. `.key(name)` lets the items of a list glide when their order changes. `.id("prices")` is for links to `/#prices`, and `.announced()` reads changes to people who can't see them. `.css("max-width: 30rem")` `.class(name)` `.attr(name, value)` and `tag(name, blocks)` are for everything else.
 
@@ -739,6 +743,65 @@ Icons: `Arrow` `Back` `Check` `Cross` `Plus` `Minus` `Search` `Star` `Heart` `Bo
 Text in blocks is always shown as it is, so it is safe with words from visitors; don't use `html_escape` with it. Animations stop by themselves for people who asked their computer for less motion. Buttons, fields and links work with the keyboard.
 
 A program can draw: `Picture { width: 2, colors: ["#000000", "#ff8a3d"], points: [0, 1, 1, 0] }` has up to 256 colors and the number of one for every point, row by row. `drawing(picture, "words").picks("words", Msg.Click(Point { x: 0.0, y: 0.0 }))` sends where it was clicked, from 0.0 to 1.0.
+
+## Desktop apps with their own window
+
+`import "desktop"` opens a real window, with menus, shortcuts and dialogs of the system. The pages come from `import "ui"`. This is a whole app:
+
+```fire
+import "ui"
+import "desktop"
+
+struct State { text: str, path: str? }
+enum Msg { Open, Save, Write(str) }
+
+fn update(state: State, msg: Msg) -> State needs { Desktop, Fs } {
+    match msg {
+        .Open => match Desktop.open_file("Open a text", ["txt"]) {
+            some(path) => State { path: some(path), text: Fs.read_text(path) ?? "" }
+            none => state                           // the person changed their mind
+        }
+        .Save => {
+            let path = state.path ?? Desktop.save_file("Save the text", "new.txt", ["txt"]) ?? ""
+            if path == "" { return state }
+            if !Fs.write_text(path, state.text) { Desktop.tell("Not saved", "${path} can't be written.") }
+            State { ..state, path: some(path) }
+        }
+        .Write(text) => State { ..state, text: text }
+    }
+}
+
+fn view(state: State) -> Page {
+    page(state.path ?? "New text", theme(.Night), [      // also the title of the window
+        workspace([stack([nav_button(.Folder, "Open", Msg.Open, false), nav_button(.Save, "Save", Msg.Save, false)])],
+            [long_field("Text", "text").value(state.text).sends(Msg.Write(""))])
+    ])
+}
+
+fn start() needs { Desktop, Fs, Random } {
+    let look = window("Texts", 900, 640).with_dark_frame()
+        .with_menu("File", [command("Open...", "Ctrl+O", Msg.Open), command("Save", "Ctrl+S", Msg.Save), menu_line(), quit_command("Quit")])
+    match run_app(look, app(State { text: "", path: none }, (s, m) => update(s, m), view)) {
+        .Ok(_) => {}                                // the window was closed
+        .Err(why) => print(why)
+    }
+}
+
+test "opens a text" {
+    provide { MemFs, FakeDesktop(["a.txt"]) } {
+        Fs.write_text("a.txt", "hello")
+        assert update(State { text: "", path: none }, .Open).text == "hello"
+    }
+}
+```
+
+- An `update` that needs services goes into `app` as `(s, m) => update(s, m)`.
+- **The window:** `window(title, width, height)`, then `.with_least_size(400, 300)` `.with_fixed_size()` `.with_dark_frame()` `.with_menu(name, commands)` `.with_tray(commands)` (an icon next to the clock; closing then only hides the window, so put `quit_command("Quit")` into it) `.with_close(Msg.Close)` (the app gets this message in place of being closed, and calls `Desktop.close()` itself). It opens with the size it had last time.
+- **Commands:** `command(words, "Ctrl+Shift+S", Msg.SaveAs)` gives the app a message, like a button. `""` means no shortcut. Also `menu_line()` `quit_command(words)` `fullscreen_command(words)`.
+- **`Desktop`:** `open_file(title, kinds) -> str?` `open_files(title, kinds) -> [str]` `open_folder(title) -> str?` `save_file(title, name, kinds) -> str?` `ask(title, text) -> bool` `tell(title, text)` `notify(title, text)` `copy(text)` `paste() -> str?` `minimize()` `maximize()` `fullscreen()` `close()` `open_outside(address) -> bool` (a website or file, in its usual program). `kinds` are the ends of file names, like `["png", "jpg"]`, or `[]` for all.
+- **The icon** is a picture with the name of the program next to it: `notes.png` for `notes.fire`, 256 by 256 points. `fire build notes.fire` makes one file with everything in it.
+- Links to other websites open in the browser. A program has one window.
+- Windows draws the page with WebView2, which is part of Windows 11 and comes to Windows 10 with updates. Linux needs WebKitGTK (`sudo apt install libwebkit2gtk-4.1-0`). Without it, `run_app` gives an error that says so.
 
 ## Web: servers and APIs
 

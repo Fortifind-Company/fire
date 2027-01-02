@@ -59,6 +59,7 @@ bin\fire run examples/hello.fire
 | `bin\fire run examples/hello.fire` | Runs a program |
 | `bin\fire check examples/shapes.fire` | Finds all mistakes and says what to write instead |
 | `bin\fire test examples/services.fire` | Runs the tests in a file |
+| `bin\fire new dashboard` | Starts with a template: `landing`, `dashboard`, `settings` or `editor` |
 | `bin\fire build examples/words.fire` | Makes `words.exe`, or `words` on Linux, which runs on such computers without Fire |
 | `bin\fire guide` | The language on two pages. `guide web` or `guide sort_by` tells more |
 | `bin\fire mcp` | Says how to connect AI apps |
@@ -82,7 +83,7 @@ On Windows, linking fails if this folder's full path is very long. Point the bui
 | | Try |
 |---|---|
 | **Animated websites** | `fire run examples/cafe.fire`, then open http://localhost:8080. Pages, themes and motion |
-| **Desktop apps** | `fire run examples/tasks.fire` opens a window, and `fire build examples/tasks.fire` makes a program of it. On Linux the window needs Chrome, Chromium or Edge; without them the page opens in your browser |
+| **Desktop apps** | `fire run examples/notes.fire` opens a real window with menus, shortcuts and dialogs, and `fire build examples/notes.fire` makes one file of it, with its icon. See [Desktop apps](#desktop-apps) |
 | **Apps with a database** | `fire run examples/shop.fire` keeps the stock and the sales of a shop |
 | **APIs and handmade pages** | `fire run examples/site.fire`. `fire run examples/weather.fire` asks a website |
 | **Models that learn** | `fire run examples/names.fire` trains a small language model in a few seconds, and it makes up names of its own. Everything in it, from attention to training, is written in Fire |
@@ -102,11 +103,12 @@ On Windows, linking fails if this folder's full path is very long. Point the bui
 
 ## Libraries
 
-Thirteen libraries are part of Fire. `fire guide <name>` tells what each one has.
+Fourteen libraries are part of Fire. `fire guide <name>` tells what each one has.
 
 | Import | For |
 |---|---|
-| `"ui"` | pages and apps: blocks such as `hero`, `card`, `form` and `button`, six themes, animations, and `app` for pages that change |
+| `"ui"` | pages and apps: blocks such as `hero`, `card`, `form` and `button`, ten themes, animations, and `app` for pages that change |
+| `"desktop"` | windows, menus, shortcuts, file dialogs, an icon next to the clock |
 | `"database"` | data in a file, found again with SQL. [SQLite](https://sqlite.org) is part of Fire, and `fire check` compares the SQL with the tables and structs of the program |
 | `"learn"` | tables of numbers, gradients, attention and training on the processor |
 | `"crypto"` | fingerprints, password storage, encryption and signatures, built on the RustCrypto and dalek projects |
@@ -119,6 +121,21 @@ Thirteen libraries are part of Fire. `fire guide <name>` tells what each one has
 | `"terminal"` | command line options, colors, tables, questions |
 | `"python"` | everything that is installed for Python, such as numpy and pandas |
 | `"memory"` | reading and writing at addresses, for libraries in C |
+
+### Desktop apps
+
+<img src="assets/dashboard.png" width="100%" alt="A dark desktop app with a panel at the side, three numbers, a line chart and a table of orders">
+
+`fire new dashboard` writes this app, in about 130 lines without HTML, CSS or JavaScript. The window, its menus and its dialogs belong to the system, and the system's own web view draws the page: WebView2 on Windows, WebKitGTK on Linux.
+
+| | Fire | Electron |
+|---|---|---|
+| Draws the page with | what the system has | a copy of Chromium in every app |
+| An app is | one file of about 15 MB | a folder, usually more than 100 MB |
+| Looks the same everywhere | nearly: two engines draw it | yes |
+| Several windows, updates by itself, macOS | not yet | yes |
+
+`fire guide desktop` tells how it works.
 
 ### Libraries in other languages
 
@@ -275,7 +292,7 @@ Your program answers one web request at a time, so `handle` never has to think a
 
 ## Not there yet
 
-- **Packages:** there is no store of ready-made libraries like npm or PyPI, only the thirteen libraries that come with Fire, your own files, and libraries of other languages.
+- **Packages:** there is no store of ready-made libraries like npm or PyPI, only the fourteen libraries that come with Fire, your own files, and libraries of other languages.
 - **Editors:** no colors, hints or debugger in editors such as VS Code yet.
 - **Models:** they train on the processor. Large ones need graphics cards, which Fire can't use.
 - **Waiting for several things at once:** `parallel_map` shares calculations, but services such as `Http` do one thing at a time. Answers from AI models come in one piece.
@@ -284,7 +301,7 @@ Your program answers one web request at a time, so `handle` never has to think a
 
 ## How it works
 
-`lexer.rs` → `parser.rs` → `check.rs` (types and services, with `exhaustive.rs` for `match`) → `jit.rs` (machine code, made in memory each time a program starts, with [Cranelift](https://cranelift.dev); `moves.rs` finds the last use of each variable, so that its value moves on instead of being copied) → `runtime.rs` (what that code calls for text, maps, services and errors), with the containers for structs and maps in `values.rs`, texts in `text.rs` and the allocator in `memory.rs`. Small functions that only use numbers become part of the code that calls them. `parallel.rs` gives every processor core the whole program for itself, so nothing is shared while they work. The built-in services and layers are declared in `prelude.fire`. JSON is in `json.rs`, bytes in `bytes.rs`, files, programs and connections in `system.rs`, the library `crypto` in `crypto.fire` and `crypto.rs`, the library `learn` in `learn.fire` and `matrix.rs`, the library `database` in `lib/database.fire` and `database.rs`, the libraries for everyday work in `lib/`, libraries in other languages in `check/library.rs` (their declarations), `dll.rs` (finding and loading, with `elf.rs` for what is inside the files of Linux), `foreign.rs` (calls there and back) and `crash.rs`, the web client and server in `web.rs`, app windows in `window.rs`, pages and apps in `ui/` (most of it is Fire), apps made by `fire build` in `files.rs`, the connection for AI apps in `mcp.rs`, and the guide by topic in `guide.rs`.
+`lexer.rs` → `parser.rs` → `check.rs` (types and services, with `exhaustive.rs` for `match`) → `jit.rs` (machine code, made in memory each time a program starts, with [Cranelift](https://cranelift.dev); `moves.rs` finds the last use of each variable, so that its value moves on instead of being copied) → `runtime.rs` (what that code calls for text, maps, services and errors), with the containers for structs and maps in `values.rs`, texts in `text.rs` and the allocator in `memory.rs`. Small functions that only use numbers become part of the code that calls them. `parallel.rs` gives every processor core the whole program for itself, so nothing is shared while they work. The built-in services and layers are declared in `prelude.fire`. JSON is in `json.rs`, bytes in `bytes.rs`, files, programs and connections in `system.rs`, the library `crypto` in `crypto.fire` and `crypto.rs`, the library `learn` in `learn.fire` and `matrix.rs`, the library `database` in `lib/database.fire` and `database.rs`, the libraries for everyday work in `lib/`, libraries in other languages in `check/library.rs` (their declarations), `dll.rs` (finding and loading, with `elf.rs` for what is inside the files of Linux), `foreign.rs` (calls there and back) and `crash.rs`, the web client and server in `web.rs`, app windows in `window.rs`, pages and apps in `ui/` (most of it is Fire), real windows in `desktop/`, apps made by `fire build` in `files.rs`, the connection for AI apps in `mcp.rs`, and the guide by topic in `guide.rs`.
 
 `cargo test` runs everything.
 

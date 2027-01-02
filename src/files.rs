@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 
 const MARK: &[u8; 8] = b"FIRE\0APP";
 
+/// The name for the picture of an app. No file of a program can have it.
+const ICON: &str = "\0icon";
+
 #[derive(Default)]
 pub struct Files {
     /// Names are relative to this folder.
@@ -31,6 +34,18 @@ impl Files {
     pub fn given(files: HashMap<String, String>) -> Files {
         let files = files.into_iter().enumerate().map(|(i, (name, text))| (tidy(&name), (i as u64, text)));
         Files { app: Some(files.collect()), given: true, ..Default::default() }
+    }
+
+    pub fn is_app(&self) -> bool {
+        self.app.is_some()
+    }
+
+    /// The picture of a program: `notes.png` next to `notes.fire`.
+    pub fn icon(&self, main: &str) -> Option<Vec<u8>> {
+        match &self.app {
+            Some(app) => crate::bytes::from_base64(&app.get(ICON)?.1),
+            None => std::fs::read(self.root.join(main).with_extension("png")).ok().filter(|b| b.starts_with(b"\x89PNG")),
+        }
     }
 
     /// The text of a file, and a path that is the same for every name of this file.
@@ -64,7 +79,7 @@ impl Files {
 
     /// Writes `fire` and the files that were read as one program. The first file is the main one.
     /// A `windowed` app starts without a console on Windows.
-    pub fn write_app(&self, to: &Path, windowed: bool) -> std::result::Result<(), String> {
+    pub fn write_app(&self, to: &Path, windowed: bool, icon: Option<Vec<u8>>) -> std::result::Result<(), String> {
         if to.exists() && !matches!(open(to), Ok(Some(_))) {
             return Err(format!("{} exists and wasn't made by `fire build`, so it stays as it is", to.display()));
         }
@@ -73,8 +88,15 @@ impl Files {
         if windowed && cfg!(windows) {
             hide_console(&mut out);
         }
+        #[cfg(windows)]
+        if let Some(png) = &icon {
+            out = crate::desktop::with_icon(&out, to, png)?;
+        }
         let start = out.len();
-        let read = self.read.borrow();
+        let mut read = self.read.borrow().clone();
+        if let Some(png) = icon {
+            read.push((ICON.to_string(), PathBuf::from(ICON), crate::bytes::to_base64(&png)));
+        }
         for (name, id, text) in read.iter() {
             let number = read.iter().position(|(_, i, _)| i == id).expect("it is in the list") as u64;
             out.extend(number.to_le_bytes());

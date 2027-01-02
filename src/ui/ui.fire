@@ -24,7 +24,7 @@ struct Theme {
     motion: Motion
 }
 
-enum Look { Dusk, Paper, Bloom, Signal, Plum, Meadow }
+enum Look { Dusk, Paper, Bloom, Signal, Plum, Meadow, Night, Day, Aurora, Sand }
 enum Motion { Off, Calm, Lively }
 enum Backdrop { Plain, Glow, Embers, Stars, Waves }
 enum Reveal { Still, Up, Left, Right, Fade, Grow }
@@ -82,6 +82,23 @@ fn theme(look: Look) -> Theme {
         .Meadow => Theme {
             ground: "#14392c", raised: "#1e4d3c", ink: "#f0f5e4", soft: "#b3cbb9", accent: "#c9ee67"
             title_font: display, text_font: plain, round: 10, motion: .Calm
+        }
+        .Aurora => Theme {
+            ground: "#0d1020", raised: "#181c33", ink: "#eef0fb", soft: "#a9afd0", accent: "#7ce0c3"
+            title_font: display, text_font: plain, round: 16, motion: .Calm
+        }
+        .Sand => Theme {
+            ground: "#f6f1e7", raised: "#fffdf8", ink: "#2b2118", soft: "#6b5a49", accent: "#a8431f"
+            title_font: book, text_font: plain, round: 12, motion: .Calm
+        }
+        // Quiet ones for desktop apps, where the work has the color.
+        .Night => Theme {
+            ground: "#1c1d21", raised: "#26272c", ink: "#e9eaee", soft: "#a3a6b0", accent: "#ff8a3d"
+            title_font: plain, text_font: plain, round: 7, motion: .Calm
+        }
+        .Day => Theme {
+            ground: "#ffffff", raised: "#f4f4f6", ink: "#1d1e22", soft: "#5d606a", accent: "#c2410c"
+            title_font: plain, text_font: plain, round: 7, motion: .Calm
         }
     }
 }
@@ -159,6 +176,12 @@ fn grid(blocks: [Ui]) -> Ui { tag("div", blocks).class("grid") }
 
 // Two halves, one below the other on a phone.
 fn split(left: Ui, right: Ui) -> Ui { tag("div", [left, right]).class("split") }
+
+// The whole window of a desktop app: a panel at the side, and the rest. Each scrolls by itself.
+// A `long_field` right in `main` takes all the room that is left.
+fn workspace(side: [Ui], main: [Ui]) -> Ui {
+    tag("div", [tag("aside", side).class("side stack"), tag("div", main).class("work")]).class("workspace")
+}
 
 // A stripe over the whole width, in the color of the buttons.
 fn band(blocks: [Ui]) -> Ui { tag("section", [tag("div", blocks).class("inner")]).class("band") }
@@ -263,6 +286,7 @@ fn ticker(items: [str]) -> Ui {
 enum Icon {
     Arrow, Back, Check, Cross, Plus, Minus, Search, Star, Heart, Bolt, Flame, Shield, Lock, Clock, Calendar, Mail
     Person, Home, Gear, Chart, Code, Globe, Play, Pause, Trash, Pencil, Download, Sun, Moon, Cloud, Warning, Eye
+    Folder, Save, Copy
 }
 
 fn icon(which: Icon) -> Ui {
@@ -298,6 +322,9 @@ fn icon(which: Icon) -> Ui {
         .Moon => "M19 14A8 8 0 0 1 10 5a8 8 0 1 0 9 9z"
         .Cloud => "M7 18a4 4 0 0 1 0-8 5.500 5.500 0 0 1 10.500 1A3.500 3.500 0 0 1 17 18z"
         .Warning => "M12 4l9 16H3zM12 10v4M12 17v.1"
+        .Folder => "M3 6h6l2 3h10v10H3z"
+        .Save => "M5 4h11l3 3v13H5zM8 4v5h7V4M8 20v-6h8v6"
+        .Copy => "M9 9h11v11H9zM5 15H4V4h11v1"
         .Eye => "M3 12c3-5 6-6 9-6s6 1 9 6c-3 5-6 6-9 6s-6-1-9-6zM12 9.500a2.500 2.500 0 1 1 0 5 2.500 2.500 0 0 1 0-5z"
     }
     let shape = tag("path", []).attr("d", path)
@@ -401,7 +428,8 @@ private fn on_input(ui: Ui, change: fn(Ui) -> Ui) -> Ui {
 // What a field has in it at first.
 fn value(ui: Ui, value: str) -> Ui {
     on_input(ui, input => match input {
-        .Tag("textarea", attrs, _) => .Tag("textarea", attrs, [Ui.Text(value)])
+        // A browser leaves out a line break at the start.
+        .Tag("textarea", attrs, _) => .Tag("textarea", attrs, [Ui.Text(if value.starts_with("\n") { "\n${value}" } else { value })])
         .Tag("select", attrs, options) => .Tag("select", attrs, options.map(o => match o {
             .Tag(name, own, inside) => if own.get("value") == some(value) { o.attr("selected", "") } else { o }
             other => other
@@ -439,6 +467,96 @@ fn sends<M>(ui: Ui, message: M) -> Ui { on_input(ui, input => input.attr("data-d
 fn picks<M>(ui: Ui, words: str, message: M) -> Ui {
     tag("button", [ui]).attr("type", "button").attr("data-do", to_json(message)).attr("data-pick", "")
         .attr("aria-label", words).class("pick")
+}
+
+// ---- blocks for apps ----
+
+// A place in the app, for the panel at the side of a `workspace`. `on` marks the one that is shown.
+fn nav_button<M>(which: Icon, words: str, message: M, on: bool) -> Ui {
+    let b = tag("button", [icon(which), tag("span", [Ui.Text(words)])]).attr("type", "button").attr("data-do", to_json(message)).class("button")
+    if on { b.primary().attr("aria-current", "page") } else { b }
+}
+
+// The name of a place, with buttons on the other side.
+fn toolbar(title: str, actions: [Ui]) -> Ui {
+    tag("header", [tag("h1", [Ui.Text(title)]), tag("div", actions).class("row")]).class("toolbar")
+}
+
+// A few choices next to each other. `on` is the number of the one that is chosen, from 0.
+fn tabs<M>(names: [str], messages: [M], on: int) -> Ui {
+    let mut all: [Ui] = []
+    for i, name in names {
+        all.push(tag("button", [Ui.Text(name)]).attr("type", "button").attr("data-do", to_json(messages[i])).attr("aria-pressed", if i == on { "true" } else { "false" }))
+    }
+    tag("div", all).class("tabs").attr("role", "group")
+}
+
+// A number in a card, and by how many percent it changed.
+fn trend(words: str, value: str, change: float) -> Ui {
+    let shown = (change.abs() * 10.0).round() / 10.0
+    let way = if change < 0.0 { "down" } else { "up" }
+    tag("div", [
+        tag("span", [Ui.Text(words)]).class("quiet")
+        , tag("span", [Ui.Text(value)]).class("number").attr("data-count", "")
+        , tag("span", [Ui.Text("${if change < 0.0 { "↓" } else { "↑" }} ${shown}%")]).class("change ${way}").attr("aria-label", "${way} ${shown} percent")
+    ]).class("card trend").reveal(.Up)
+}
+
+// Values over time, as a line.
+fn line_chart(names: [str], values: [float]) -> Ui {
+    let top = [values.max() ?? 0.0, 0.0].max() ?? 0.0
+    let low = [values.min() ?? 0.0, 0.0].min() ?? 0.0
+    let room = if top == low { 1.0 } else { top - low }
+    let step = if values.len() > 1 { 600.0 / (values.len() - 1).to_float() } else { 600.0 }
+    let x = (i: int) => (i.to_float() * step * 10.0).round() / 10.0
+    let y = (v: float) => (1880.0 - (v - low) / room * 1760.0).round() / 10.0
+    let mut path = ""
+    for i, v in values {
+        // Each part starts and ends flat, so the line never goes higher than the values.
+        path += if i == 0 { "M${x(0)} ${y(v)}" } else {
+            let half = ((x(i - 1) + x(i)) * 5.0).round() / 10.0
+            "C${half} ${y(values[i - 1])} ${half} ${y(v)} ${x(i)} ${y(v)}"
+        }
+    }
+    let mut said: [str] = []
+    for i, v in values { said.push("${if i < names.len() { names[i] } else { str(i + 1) }} ${v}") }
+    let area = if values.len() > 0 { "${path}L${x(values.len() - 1)} 200L0 200Z" } else { "" }
+    let lines = range(0, 4).map(i => tag("path", []).attr("d", "M0 ${12 + i * 44}H600").class("rule"))
+    let all = lines + [tag("path", []).attr("d", area).class("area"), tag("path", []).attr("d", path).class("curve")]
+    tag("figure", [
+        tag("svg", all).attr("viewBox", "0 0 600 200").attr("preserveAspectRatio", "none").attr("role", "img").attr("aria-label", said.join(", "))
+        , tag("figcaption", names.map(n => tag("span", [Ui.Text(n)]))).attr("aria-hidden", "true")
+    ]).class("chart").reveal(.Fade)
+}
+
+// Something that is on or off, with a sentence about it. It sends its message at once with `sends`.
+fn toggle(label: str, about: str, name: str, on: bool) -> Ui {
+    let box = tag("input", []).attr("type", "checkbox").attr("role", "switch").attr("name", name)
+    let words = [tag("span", [Ui.Text(label)])] + if about == "" { [] } else { [tag("small", [Ui.Text(about)])] }
+    tag("label", [tag("span", words).class("about"), if on { box.attr("checked", "") } else { box }]).class("toggle")
+}
+
+// Someone, with the first letters of the name in a circle.
+fn person(name: str, about: str) -> Ui {
+    let letters = name.split(" ").filter(w => w != "").slice(0, [name.split(" ").filter(w => w != "").len(), 2].min() ?? 0).map(w => w.slice(0, 1).upper()).join("")
+    tag("div", [
+        tag("span", [Ui.Text(letters)]).class("letters").attr("aria-hidden", "true")
+        , tag("span", [tag("strong", [Ui.Text(name)]), tag("small", [Ui.Text(about)])]).class("about")
+    ]).class("person")
+}
+
+// A short note that should be seen.
+fn notice(which: Icon, words: str) -> Ui { tag("div", [icon(which), tag("p", [Ui.Text(words)])]).class("notice").attr("role", "status") }
+
+// What to show in place of a list without anything in it.
+fn nothing_yet(which: Icon, title: str, words: str, actions: [Ui]) -> Ui {
+    tag("div", [icon(which), small_heading(title), quiet(words), tag("div", actions).class("row")]).class("nothing")
+}
+
+// What something costs: `price("Team", "$12", "a month", ["Ten people"], go("Start", "/start"))`.
+fn price(name: str, cost: str, per: str, points: [str], action: Ui) -> Ui {
+    let list = tag("ul", points.map(p => tag("li", [icon(.Check), tag("span", [Ui.Text(p)])])))
+    panel([small_heading(name), tag("p", [tag("span", [Ui.Text(cost)]).class("number"), tag("span", [Ui.Text(per)]).class("quiet")]).class("cost"), list, action]).class("price")
 }
 
 // ---- changes to any part ----

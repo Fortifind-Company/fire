@@ -165,12 +165,12 @@
   }
 
   const set = (a, b) => {
-    const was = a.getAttribute("value")
+    const isLong = a.nodeName === "TEXTAREA", was = isLong ? a.defaultValue : a.getAttribute("value")
     if (a.nodeName === "IMG" && a.getAttribute("src") !== b.getAttribute("src")) swap(a, b.getAttribute("src"))
     for (const { name, value } of b.attributes) if (a.getAttribute(name) !== value) a.setAttribute(name, value)
     for (const { name } of [...a.attributes]) if (!b.hasAttribute(name) && !own.has(name)) a.removeAttribute(name)
-    if (a.nodeName === "INPUT") {
-      const now = b.getAttribute("value"), sends = "do" in a.dataset
+    if (a.nodeName === "INPUT" || isLong) {
+      const now = isLong ? b.defaultValue : b.getAttribute("value"), sends = "do" in a.dataset
       if (a.type === "checkbox") { if (sends || a.defaultChecked !== b.defaultChecked) a.checked = b.hasAttribute("checked") }
       else if (now !== was && now !== null && now !== a.sent && !(a === document.activeElement && sends && a.value !== a.sent)) a.value = now
     }

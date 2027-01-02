@@ -1,5 +1,5 @@
 // Services and test layers that every Fire program can use.
-// The first ten services must stay in this order: `fire run` provides real versions of them.
+// The first eleven services must stay in this order: `fire run` provides real versions of them.
 // Programs can use all names here for something else, except `Result`.
 
 // A value, or the reason there is none. It must stay the first enum, because `?` looks for it.
@@ -131,6 +131,29 @@ service Net {
     fn close(connection: Connection)
     // The addresses of a name.
     fn lookup(name: str) -> Result<[str], str>
+}
+
+// What a desktop app can do. Paths are `none` or `[]` when the person changed their mind.
+service Desktop {
+    // `run_app` from `import "desktop"` calls this.
+    fn show(window: str, handle: fn(Request) -> Response) -> Result<(), str>
+    // `kinds` are the ends of file names, like `["png", "jpg"]`. All files can be chosen with `[]`.
+    fn open_file(title: str, kinds: [str]) -> str?
+    fn open_files(title: str, kinds: [str]) -> [str]
+    fn open_folder(title: str) -> str?
+    fn save_file(title: str, name: str, kinds: [str]) -> str?
+    fn ask(title: str, text: str) -> bool
+    fn tell(title: str, text: str)
+    // A note in the corner of the screen.
+    fn notify(title: str, text: str)
+    fn copy(text: str)
+    fn paste() -> str?
+    fn minimize()
+    fn maximize()
+    fn fullscreen()
+    fn close()
+    // A website, file or folder, in the program that is usual for it.
+    fn open_outside(address: str) -> bool
 }
 
 // What is said in a conversation with an AI model.
@@ -310,6 +333,47 @@ layer FakeNet(answers: [str: str]): Net {
     fn lookup(name: str) -> Result<[str], str> {
         if answers.keys().any(a => a.starts_with("${name}:")) { .Ok(["127.0.0.1"]) } else { .Err("can't find ${name}") }
     }
+}
+
+// A person who answers every dialog with the next of these: a path, "yes" or "no", or "" for none.
+layer FakeDesktop(answers: [str]): Desktop {
+    let mut next = 0
+    let mut copied: str? = none
+    fn show(window: str, handle: fn(Request) -> Response) -> Result<(), str> { .Ok(()) }
+    fn open_file(title: str, kinds: [str]) -> str? {
+        if next >= answers.len() { panic("FakeDesktop has no more answers, and `${title}` needs one") }
+        next += 1
+        if answers[next - 1] == "" { none } else { some(answers[next - 1]) }
+    }
+    fn open_files(title: str, kinds: [str]) -> [str] {
+        if next >= answers.len() { panic("FakeDesktop has no more answers, and `${title}` needs one") }
+        next += 1
+        if answers[next - 1] == "" { [] } else { [answers[next - 1]] }
+    }
+    fn open_folder(title: str) -> str? {
+        if next >= answers.len() { panic("FakeDesktop has no more answers, and `${title}` needs one") }
+        next += 1
+        if answers[next - 1] == "" { none } else { some(answers[next - 1]) }
+    }
+    fn save_file(title: str, name: str, kinds: [str]) -> str? {
+        if next >= answers.len() { panic("FakeDesktop has no more answers, and `${title}` needs one") }
+        next += 1
+        if answers[next - 1] == "" { none } else { some(answers[next - 1]) }
+    }
+    fn ask(title: str, text: str) -> bool {
+        if next >= answers.len() { panic("FakeDesktop has no more answers, and `${title}` needs one") }
+        next += 1
+        answers[next - 1] == "yes"
+    }
+    fn tell(title: str, text: str) {}
+    fn notify(title: str, text: str) {}
+    fn copy(text: str) { copied = some(text) }
+    fn paste() -> str? { copied }
+    fn minimize() {}
+    fn maximize() {}
+    fn fullscreen() {}
+    fn close() {}
+    fn open_outside(address: str) -> bool { true }
 }
 
 // A clock that only moves when the program sleeps.

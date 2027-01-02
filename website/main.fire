@@ -116,6 +116,7 @@ fn race(r: Race) -> Ui {
 fn libraries() -> [[str]] {
     [
         ["ui", "Pages and apps that look good, with themes and motion"],
+        ["desktop", "Apps with a window, menus and dialogs of their own"],
         ["database", "Data in a file, found again with SQL"],
         ["learn", "Tables of numbers, gradients, attention and training"],
         ["crypto", "Fingerprints, passwords, encryption and signatures"],
