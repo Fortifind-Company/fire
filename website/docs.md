@@ -325,4 +325,4 @@ jobs:
       - run: .\kpp.exe test main.kpp
 ```
 
-It always takes the newest K++. To stay with one, write `releases/download/v0.9.0/kpp.exe` in the address.
+It always takes the newest K++. To stay with one, write `releases/download/v0.10.0/kpp.exe` in the address.
